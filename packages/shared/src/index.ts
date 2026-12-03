@@ -1,0 +1,120 @@
+import { z } from 'zod';
+
+/** 发布协议版本；服务端拒绝不认识的版本，避免新旧插件静默不兼容。 */
+export const PROTOCOL_VERSION = 1;
+
+/** 服务端和插件共用的稳定错误码。 */
+export const API_ERROR_CODES = [
+  'AUTH_REQUIRED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'INVALID_MANIFEST',
+  'DEVICE_REVOKED',
+  'EPOCH_STALE',
+  'BASE_CONFLICT',
+  'SPACE_INSUFFICIENT',
+  'EXPORT_FAILED',
+  'RATE_LIMITED',
+  'INTERNAL_ERROR',
+] as const;
+
+export const apiErrorCodeSchema = z.enum(API_ERROR_CODES);
+export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>;
+
+export const sha256HexSchema = z.string().regex(/^[a-f0-9]{64}$/, '必须是 64 位小写十六进制 SHA-256');
+
+export const documentIdSchema = z
+  .string()
+  .regex(/^\d{14}-[a-z0-9]{7}$/, '思源文档 ID 格式不正确');
+
+/**
+ * 只允许发布清单里的相对路径。
+ * 拒绝绝对路径、反斜杠、空段和 `..`，防止插件或中间人借清单做路径穿越。
+ */
+export function isSafeRelativePath(value: string): boolean {
+  if (!value || value.startsWith('/') || value.includes('\\') || value.includes('\0')) {
+    return false;
+  }
+  return value.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+export const safeRelativePathSchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(isSafeRelativePath, '必须是安全的相对路径');
+
+export const assetRefSchema = z.object({
+  path: safeRelativePathSchema,
+  hash: sha256HexSchema,
+  size: z.number().int().nonnegative(),
+  mime: z.string().min(1).max(255),
+});
+export type AssetRef = z.infer<typeof assetRefSchema>;
+
+export const avSnapshotSchema = z.object({
+  avId: z.string().min(1),
+  viewType: z.string().min(1),
+  columns: z.array(z.record(z.unknown())),
+  rows: z.array(z.record(z.unknown())),
+});
+export type AvSnapshot = z.infer<typeof avSnapshotSchema>;
+
+export const manifestDocumentSchema = z
+  .object({
+    documentId: documentIdSchema,
+    title: z.string().min(1).max(512),
+    hpath: z.string().startsWith('/'),
+    html: z.string().optional(),
+    htmlPath: safeRelativePathSchema.optional(),
+    digest: sha256HexSchema,
+    assets: z.array(assetRefSchema).max(10_000).default([]),
+    av: z.array(avSnapshotSchema).max(100).default([]),
+    tags: z.array(z.string().min(1).max(128)).max(100).default([]),
+    summary: z.string().max(2_000).optional(),
+    sourceUpdatedAt: z.number().int().nonnegative(),
+  })
+  .refine((doc) => (doc.html === undefined) !== (doc.htmlPath === undefined), {
+    message: 'html 和 htmlPath 必须且只能提供一个',
+  });
+export type ManifestDocument = z.infer<typeof manifestDocumentSchema>;
+
+export const publishTargetSchema = z.object({
+  documentId: documentIdSchema,
+  notebookId: z.string().min(1),
+  scope: z.enum(['doc', 'tree', 'notebook']),
+  rootPath: z.string().startsWith('/'),
+});
+export type PublishTarget = z.infer<typeof publishTargetSchema>;
+
+export const publishManifestSchema = z
+  .object({
+    protocol: z.literal(PROTOCOL_VERSION),
+    jobId: z.string().uuid(),
+    deviceId: z.string().min(1),
+    deviceEpoch: z.number().int().nonnegative(),
+    kind: z.enum(['share', 'post']),
+    target: publishTargetSchema,
+    baseRevisionId: z.string().nullable(),
+    sourceUpdatedAt: z.number().int().nonnegative(),
+    documents: z.array(manifestDocumentSchema).min(1).max(1_000),
+  })
+  .superRefine((manifest, ctx) => {
+    // 单篇分享只能提交一个文档；树/整本分享才允许多篇。
+    if (manifest.kind === 'share' && manifest.target.scope === 'doc' && manifest.documents.length !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['documents'],
+        message: '单篇分享必须且只能包含一个文档',
+      });
+    }
+  });
+export type PublishManifest = z.infer<typeof publishManifestSchema>;
+
+export const apiResponseSchema = <T extends z.ZodTypeAny>(data: T) =>
+  z.object({
+    code: z.number().int(),
+    message: z.string(),
+    data: data.nullable(),
+    requestId: z.string(),
+  });

@@ -1,0 +1,25 @@
+{
+  "name": "siyuan-publish",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @siyuan-publish/shared build && pnpm -r test",
+    "lint": "eslint .",
+    "dev:server": "pnpm --filter @siyuan-publish/server dev",
+    "start:server": "pnpm --filter @siyuan-publish/server start"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "eslint": "^9.0.0",
+    "typescript": "^5.9.0",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^3.2.0"
+  }
+}

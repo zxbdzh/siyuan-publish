@@ -1,0 +1,19 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: siyuan-publish:local
+    ports:
+      - "8080:8080"
+    environment:
+      NODE_ENV: production
+      SITE_URL: ${SITE_URL:-https://publish.example.com}
+      DATA_DIR: /data
+      LOG_LEVEL: info
+    volumes:
+      - siyuan-publish-data:/data
+    restart: unless-stopped
+
+volumes:
+  siyuan-publish-data:

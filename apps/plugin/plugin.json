@@ -1,0 +1,24 @@
+{
+  "name": "siyuan-publish",
+  "author": "zxbdzh",
+  "url": "https://github.com/zxbdzh/siyuan-publish",
+  "version": "0.1.0",
+  "minAppVersion": "3.8.11",
+  "backends": ["all"],
+  "frontends": ["desktop", "mobile"],
+  "displayName": {
+    "default": "思源发布站",
+    "zh_CN": "思源发布站"
+  },
+  "description": {
+    "default": "把思源文档发布为独立网页和博客。",
+    "zh_CN": "把思源文档发布为独立网页和博客。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh_CN": "README.md"
+  },
+  "funding": {
+    "custom": []
+  }
+}

@@ -1,0 +1,57 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { openDatabase } from '../src/db.js';
+
+let dataDir: string | undefined;
+
+afterEach(async () => {
+  if (dataDir) {
+    await rm(dataDir, { recursive: true, force: true });
+    dataDir = undefined;
+  }
+});
+
+describe('数据库迁移', () => {
+  it('创建发布、版本、评论与搜索所需的表', async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-publish-'));
+    const db = await openDatabase(dataDir);
+
+    const names = (db
+      .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
+      .all() as Array<{ name: string }>).map((row) => row.name);
+
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'author_account',
+        'devices',
+        'publish_state',
+        'blog_roots',
+        'publications',
+        'revisions',
+        'assets',
+        'comments',
+        'visits_daily',
+        'publish_jobs',
+        'backup_snapshots',
+        'av_snapshots',
+        'post_fts',
+      ]),
+    );
+
+    db.close();
+  });
+
+  it('重复打开不会重复应用迁移', async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-publish-'));
+
+    const first = await openDatabase(dataDir);
+    first.close();
+
+    const second = await openDatabase(dataDir);
+    const count = second.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get() as { n: number };
+    expect(count.n).toBe(1);
+    second.close();
+  });
+});
