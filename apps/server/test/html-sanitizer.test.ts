@@ -1,0 +1,27 @@
+import { describe, expect, it } from 'vitest';
+import { sanitizeDocumentHtml } from '../src/publish/html-sanitizer.js';
+
+describe('思源正文清洗', () => {
+  it('保留块结构、引用、表格和代码文字', () => {
+    const input = '<div class="p" data-node-id="20261203120000-abcdefg" data-type="NodeParagraph"><p>正文 <span data-type="block-ref" data-ref-id="20261203120000-bcdefgh">引用</span></p></div><table><tbody><tr><td colspan="2">表格</td></tr></tbody></table><pre><code data-language="html">&lt;div&gt;示例&lt;/div&gt;</code></pre>';
+    expect(sanitizeDocumentHtml(input)).toBe(input);
+  });
+
+  it('移除编辑器工具栏且保留正文', () => {
+    expect(sanitizeDocumentHtml('<div class="p" contenteditable="true" spellcheck="false" draggable="true"><div class="protyle-attr">属性栏</div><span class="protyle-action__drag">拖动</span><svg><use xlink:href="#iconCopy"></use></svg><p>正文</p></div>')).toBe('<div class="p"><p>正文</p></div>');
+  });
+
+  it('清除非正文元素和不允许的属性', () => {
+    expect(sanitizeDocumentHtml('<script>example</script><style>p { color: red }</style><iframe>预览</iframe><form><input><button>提交</button></form><p style="color:red" onclick="example" data-private="hidden">正文</p>')).toBe('<p>正文</p>');
+  });
+
+  it('保留后续改写需要的资源和引用地址，只接受允许的链接类型', () => {
+    expect(sanitizeDocumentHtml('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a href="unknown:example">未知链接</a><img src="assets/picture.png" alt="图片">')).toBe('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a>未知链接</a><img src="assets/picture.png" alt="图片" />');
+  });
+
+  it('标题和文内跳转使用同一个前缀，其他元素不保留 id', () => {
+    const output = sanitizeDocumentHtml('<a href=" #章节 ">跳转</a><h2 id="章节">标题</h2><p id="editor">正文</p>');
+    expect(output).toBe('<a href="#article-章节">跳转</a><h2 id="article-章节">标题</h2><p>正文</p>');
+    expect(sanitizeDocumentHtml(output)).toBe(output);
+  });
+});
