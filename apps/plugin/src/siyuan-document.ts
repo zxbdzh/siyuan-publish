@@ -1,0 +1,225 @@
+import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
+
+export type SourceDocument = {
+  documentId: string;
+  notebookId: string;
+  title: string;
+  hpath: string;
+  sourceUpdatedAt: number;
+  html: string;
+  assets: { path: string; blob: Blob }[];
+};
+
+const siyuanId = /^\d{14}-[a-z0-9]{7}$/;
+const sameOrigin = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } as const;
+const mib = 1024 * 1024;
+// 正文解析比纯字节占用更多内存；总量也为服务端 50 MiB 上限留出清单和 multipart 开销。
+const maxHtml = 4 * mib;
+const maxPreview = 20 * mib;
+const maxAsset = 20 * mib;
+const maxSource = 48 * mib;
+const maxAssets = 99; // 服务端 100 个文件的位置中还需预留正文。
+const nonBodyTags = new Set(['script', 'style', 'textarea', 'option', 'xmp', 'noscript', 'iframe',
+  'object', 'embed', 'form', 'input', 'button', 'select', 'svg', 'math', 'template']);
+
+type AssetLink = { encoded: string; boxScoped: boolean };
+
+function assetPath(encoded: string): string | undefined {
+  try {
+    // 与服务端一致：逐段解码一次，分隔符必须出现在原始路径中。
+    const segments = encoded.split('/').map(decodeURIComponent);
+    if (segments.some((part) => !part || part === '.' || part === '..' || /[/\\:\u0000-\u001f\u007f]/u.test(part))) return;
+    const path = segments.join('/');
+    if (path.length <= 1024) return path;
+  } catch { /* 畸形的百分号转义不作为附件。 */ }
+}
+
+function collectAssets(html: string, notebookId: string) {
+  let elements = 0;
+  const root = parseFragment(html, {
+    sourceCodeLocationInfo: true,
+    treeAdapter: {
+      ...defaultTreeAdapter,
+      createElement(...args) {
+        // 限制解析器创建的节点数，避免大量短标签让小正文也消耗过多内存。
+        if (++elements > 50_000) throw new Error('思源正文结构超过大小上限。');
+        return defaultTreeAdapter.createElement(...args);
+      },
+    },
+  });
+  const paths = new Map<string, AssetLink>();
+  const edits: { start: number; end: number; value: string }[] = [];
+  const stack: DefaultTreeAdapterTypes.ChildNode[] = [];
+  const visitChildren = (node: DefaultTreeAdapterTypes.ParentNode) => {
+    for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]!);
+  };
+  visitChildren(root);
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (!('tagName' in node) || node.namespaceURI !== htmlConstants.NS.HTML || nonBodyTags.has(node.tagName)) continue;
+    if (node.attrs.some(({ name, value }) =>
+      (name === 'class' && /(?:^|\s)protyle-(?:attr|action|icons)(?:__[-\w]+)?(?=\s|$)/.test(value)) ||
+      (name === 'data-type' && /(?:^|\s)(?:tag|block-ref)(?=\s|$)/.test(value)))) continue;
+    visitChildren(node);
+    const attribute = node.tagName === 'img' ? 'src' : node.tagName === 'a' ? 'href' : undefined;
+    if (!attribute) continue;
+    const address = node.attrs.find(({ name }) => name === attribute)?.value.replace(/[\t\r\n]/g, '').trim();
+    if (!address || !/^(?:\.\/|\/)?assets\//.test(address)) continue;
+    const [location] = address.split(/[?#]/, 1);
+    const path = assetPath(location!.replace(/^(?:\.\/|\/)/, ''));
+    const source = node.sourceCodeLocation?.attrs?.[attribute];
+    if (!path || !source) continue;
+    const query = address.slice(location!.length).split('#', 1)[0];
+    const boxes = new URLSearchParams(query).getAll('box');
+    if (boxes.some((box) => box !== notebookId)) {
+      // 同一清单路径可能也有有效引用；去掉跨笔记本地址，避免服务端按路径把它改写为本篇附件。
+      edits.push({ start: source.startOffset, end: source.endOffset, value: '' });
+      continue;
+    }
+    if (boxes.length && path.includes('?')) {
+      // box 解析器会再把解码后的问号视为查询分隔符，不能让它误读同名前缀附件。
+      throw new Error('思源附件路径有歧义，无法安全导出。');
+    }
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+    const boxScoped = boxes.length > 0;
+    const previous = paths.get(path);
+    // 清单只有一个路径键，不能把两个作用域下可能不同的字节合并为同一个附件。
+    if (previous && previous.boxScoped !== boxScoped) throw new Error('思源附件路径有歧义，无法安全导出。');
+    paths.set(path, { encoded, boxScoped });
+    edits.push({ start: source.startOffset, end: source.endOffset, value: `${attribute}="${encoded}"` });
+  }
+  // 只替换引用属性，保持思源导出的其余 HTML 和实体原样交给服务端清洗。
+  const parts: string[] = [];
+  let offset = 0;
+  for (const { start, end, value } of edits.sort((a, b) => a.start - b.start)) {
+    if (start < offset) continue; // HTML 容错解析可能为同一源码节点创建多个副本。
+    parts.push(html.slice(offset, start), value);
+    offset = end;
+  }
+  parts.push(html.slice(offset));
+  return { html: parts.join(''), paths };
+}
+
+function cancelBody(body: ReadableStream | null) {
+  void body?.cancel().catch(() => undefined);
+}
+
+async function readChunks(response: Response, limit: number, message: string): Promise<ArrayBuffer[]> {
+  const chunks: ArrayBuffer[] = [];
+  if (Number(response.headers.get('content-length')) > limit) {
+    cancelBody(response.body);
+    throw new Error(message);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return chunks;
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return chunks;
+      size += chunk.value.byteLength;
+      if (size > limit) {
+        // 缺少长度、压缩传输或长度不准时，实际读到的字节仍不能超过上限。
+        void reader.cancel().catch(() => undefined);
+        throw new Error(message);
+      }
+      // 传输可返回带偏移的视图，不能把整个底层缓冲区写进附件。
+      chunks.push(new Uint8Array(chunk.value).buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+async function readAsset(transport: typeof fetch, path: string, link: AssetLink, notebookId: string, directory: string, remaining: number) {
+  // 普通附件走 dataPath 精确读取，避免无作用域的 /assets 从其他笔记本命中同名文件。
+  // 带 box 的是内核的笔记本作用域（含加密附件），不能降级到普通目录。
+  const locations = link.boxScoped ? [{ box: notebookId }] : [path, `${directory}/${path}`, `${notebookId}/${path}`]
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .map((dataPath) => ({ dataPath }));
+  for (const scope of locations) {
+    const query = new URLSearchParams({ download: 'true', ...scope });
+    const response = await transport(`/${link.encoded}?${query}`, {
+      ...sameOrigin, method: 'GET', signal: AbortSignal.timeout(30_000),
+    });
+    if (response.status !== 200) {
+      cancelBody(response.body);
+      if (response.status === 404) continue;
+      throw new Error(`思源附件读取失败（${response.status}）。`);
+    }
+    const limit = Math.min(maxAsset, remaining);
+    const chunks = await readChunks(response, limit, limit === maxAsset ? '思源附件大小超过 20 MiB。' : '思源正文与附件总大小超过 48 MiB。');
+    // 清单与 multipart 都只接收媒体类型的主体，不包含 charset 等参数。
+    const type = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
+    return new Blob(chunks, { type: type.length <= 255 && mimePattern.test(type) ? type : 'application/octet-stream' });
+  }
+  throw new Error('思源附件不存在，未能导出文档。');
+}
+
+async function kernelJson(transport: typeof fetch, path: string, body: object): Promise<unknown> {
+  const response = await transport(path, {
+    ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    cancelBody(response.body);
+    throw new Error(`思源请求失败（${response.status}）。`);
+  }
+  const preview = path === '/api/export/exportPreviewHTML';
+  const chunks = await readChunks(response, preview ? maxPreview : 64 * 1024,
+    preview ? '思源预览响应超过大小上限。' : '思源文档元数据超过大小上限。');
+  const result = JSON.parse(await new Blob(chunks).text()) as { code?: unknown; data?: unknown } | null;
+  if (result?.code !== 0) throw new Error('思源未能导出文档。');
+  return result.data;
+}
+
+function sourceTimestamp(value: unknown): number {
+  const parts = typeof value === 'string' && /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$/.exec(value);
+  if (!parts) return 0;
+  const [year, month, day, hour, minute, second] = parts.slice(1).map(Number) as [number, number, number, number, number, number];
+  // IAL 的时间是本地时间，没有时区。缺失或非法时用 0 标记未知，不制造一次新修改。
+  const date = new Date(year, month - 1, day, hour, minute, second);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day ||
+      date.getHours() !== hour || date.getMinutes() !== minute || date.getSeconds() !== second) return 0;
+  return Math.max(0, date.getTime());
+}
+
+export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch): Promise<SourceDocument> {
+  if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) throw new Error('思源文档或笔记本 ID 无效。');
+  const id = { id: documentId };
+  const location = await kernelJson(transport, '/api/filetree/getPathByID', id) as { notebook?: unknown; path?: unknown } | null;
+  const path = location?.path;
+  if (location?.notebook !== notebookId || typeof path !== 'string' ||
+      !path.endsWith(`/${documentId}.sy`) || !path.slice(1, -3).split('/').every((part) => siyuanId.test(part)) || !path.startsWith('/')) {
+    throw new Error('文档与当前思源笔记本不匹配。');
+  }
+  const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', id);
+  if (typeof hpath !== 'string' || !hpath.startsWith('/')) throw new Error('思源未返回有效的文档路径。');
+  const preview = await kernelJson(transport, '/api/export/exportPreviewHTML', {
+    ...id, addTitle: false, merge: false, keepJSEmbed: false,
+  }) as { id?: unknown; type?: unknown; content?: unknown; name?: unknown; attrs?: { title?: unknown; updated?: unknown } } | null;
+  if (preview?.id !== documentId || preview.type !== 'NodeDocument' || typeof preview.content !== 'string') {
+    throw new Error('思源未返回有效的根文档预览。');
+  }
+  // attrs.title 已经由内核解码。阅读页按纯文本转义，文件名 name 只作兜底。
+  const title = [preview.attrs?.title, hpath.split('/').at(-1), preview.name]
+    .find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? '无标题';
+  if (title.length > 512) throw new Error('文档标题超过发布上限（512 字符）。');
+  const encoder = new TextEncoder();
+  if (encoder.encode(preview.content).byteLength > maxHtml) throw new Error('思源正文超过 4 MiB。');
+  const { html, paths } = collectAssets(preview.content, notebookId);
+  const htmlBytes = encoder.encode(html).byteLength;
+  if (htmlBytes > maxHtml) throw new Error('思源正文超过 4 MiB。');
+  if (paths.size > maxAssets) throw new Error('思源附件数量超过 99 个。');
+  const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
+  const assets: SourceDocument['assets'] = [];
+  let remaining = maxSource - htmlBytes;
+  for (const [path, link] of paths) {
+    const blob = await readAsset(transport, path, link, notebookId, directory, remaining);
+    remaining -= blob.size;
+    assets.push({ path, blob });
+  }
+  return { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets };
+}

@@ -1,0 +1,183 @@
+import { expect, it, vi } from 'vitest';
+import { exportDocument } from '../src/siyuan-document.js';
+
+const documentId = '20261203120000-abcdefg';
+const notebookId = '20261203110000-hijklmn';
+const parentId = '20261203113000-opqrstu';
+const hpath = '/父文档/A & B <示例> &amp;';
+const content = '<p>正文 &amp; 示例</p>';
+
+function kernel(html = content, preview: Record<string, unknown> = {}, readAsset?: typeof fetch) {
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.startsWith('/assets/') && readAsset) return readAsset(input, init);
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(String(init?.body));
+    expect(body.id).toBe(documentId);
+    const success = (data: unknown) => Response.json({ code: 0, msg: '', data });
+    switch (url) {
+      case '/api/export/exportPreviewHTML':
+        expect(body).toMatchObject({ addTitle: false, merge: false, keepJSEmbed: false });
+        return success({ id: documentId, name: 'A & B 示例', type: 'NodeDocument', content: html,
+          attrs: { title: 'A & B <示例> &amp;', updated: '20261203123456' }, ...preview });
+      case '/api/filetree/getHPathByID': return success(hpath);
+      case '/api/filetree/getPathByID': return success({ notebook: notebookId, path: `/${parentId}/${documentId}.sy` });
+      default: throw new Error(`意外的合成请求 ${url}`);
+    }
+  });
+}
+
+it('从根文档导出纯文本标题、正文和本地 IAL 更新时间', async () => {
+  const transport = kernel();
+  await expect(exportDocument(documentId, notebookId, transport)).resolves.toEqual({
+    documentId, notebookId, title: 'A & B <示例> &amp;', hpath,
+    sourceUpdatedAt: new Date(2026, 11, 3, 12, 34, 56).getTime(), html: content, assets: [],
+  });
+  expect(transport.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
+    '/api/export/exportPreviewHTML', '/api/filetree/getHPathByID', '/api/filetree/getPathByID',
+  ]));
+  for (const [url, init] of transport.mock.calls) {
+    expect(String(url)).toMatch(/^\/api\//);
+    expect(init).toMatchObject({ mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
+  }
+});
+
+it('只读取正文引用的本地附件，并为服务端保留可解码的相对地址', async () => {
+  const html = '<IMG SRC="/assets/组/一%20张%23图.png" alt="插图">' +
+    '<a href="./assets/说明%25&amp;表.pdf#page=2">附件 &amp; 文本</a>' +
+    '<img src="assets/%E7%BB%84/一%20张%23图.png">' +
+    '<img src="https://example.test/assets/out.png" srcset="assets/ignore.png 2x">' +
+    '<!-- <img src="assets/comment.png"> --><template><img src="assets/template.png"></template>' +
+    '<div class="protyle-action"><img src="assets/editor.png"></div>' +
+    '<a href="//example.test/assets/out.pdf">外链</a><p>&lt;img src="assets/text.png"&gt;</p>' +
+    '<img src="assets/../private.png"><img src="assets/%2E%2E/private.png">' +
+    '<img src="assets/a%2Fb.png"><img src="assets/a%5Cb.png"><img src="assets/坏%.png">';
+  const read = vi.fn<typeof fetch>(async (input, init) => {
+    const url = new URL(String(input), 'https://siyuan.test');
+    expect(init).toMatchObject({ method: 'GET', mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
+    expect(url.searchParams.get('download')).toBe('true');
+    const path = decodeURI(url.pathname);
+    switch (url.searchParams.get('dataPath')) {
+      case 'assets/组/一 张#图.png':
+        expect(path).toBe('/assets/组/一 张%23图.png');
+        return new Response(new Uint8Array([1, 2]), { headers: { 'content-type': 'image/png' } });
+      case 'assets/说明%&表.pdf': return new Response(null, { status: 404 });
+      case `${notebookId}/${parentId}/assets/说明%&表.pdf`:
+        return new Response('PDF', { headers: { 'content-type': 'application/pdf; charset=utf-8' } });
+      default: throw new Error(`不应读取 ${input}`);
+    }
+  });
+  const result = await exportDocument(documentId, notebookId, kernel(html, {}, read));
+  expect(result.assets.map(({ path, blob }) => [path, blob.type, blob.size])).toEqual([
+    ['assets/组/一 张#图.png', 'image/png', 2], ['assets/说明%&表.pdf', 'application/pdf', 3],
+  ]);
+  expect(new Uint8Array(await result.assets[0]!.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2]));
+  expect(result.html).toContain('src="assets/%E7%BB%84/%E4%B8%80%20%E5%BC%A0%23%E5%9B%BE.png"');
+  expect(result.html).toContain('href="assets/%E8%AF%B4%E6%98%8E%25%26%E8%A1%A8.pdf"');
+  expect(result.html).toContain('附件 &amp; 文本');
+  expect(result.html).toContain('https://example.test/assets/out.png');
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it('附件数量超限时，在发送任何附件请求前失败', async () => {
+  const html = Array.from({ length: 100 }, (_, i) => `<img src="assets/${i}.png">`).join('');
+  const read = vi.fn<typeof fetch>(async () => new Response('图片'));
+  await expect(exportDocument(documentId, notebookId, kernel(html, {}, read))).rejects.toThrow('附件数量');
+  expect(read).not.toHaveBeenCalled();
+});
+
+const mib = 1024 * 1024;
+
+it('附件超限时取消响应，Content-Length 缺失或偏小也受实际字节数限制', async () => {
+  for (const length of [String(20 * mib + 1), '4', undefined]) {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(20 * mib + 1)); },
+      cancel,
+    }), { headers: length ? { 'content-length': length } : undefined });
+    const read = vi.fn<typeof fetch>(async () => response);
+    await expect(exportDocument(documentId, notebookId, kernel('<img src="assets/big.png">', {}, read)))
+      .rejects.toThrow('附件大小');
+    expect(cancel).toHaveBeenCalledOnce();
+  }
+});
+
+it('累计超限后停止读取后续附件', async () => {
+  const html = [1, 2, 3, 4].map((i) => `<img src="assets/${i}.png">`).join('');
+  const read = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(17 * mib)); controller.close(); },
+  })));
+  await expect(exportDocument(documentId, notebookId, kernel(html, {}, read))).rejects.toThrow('总大小');
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it('解析正文前拒绝过大的思源预览响应', async () => {
+  const cancel = vi.fn();
+  const response = new Response(new ReadableStream({ cancel }), { headers: { 'content-length': String(21 * mib) } });
+  const transport = kernel();
+  const oversized: typeof fetch = (input, init) => String(input) === '/api/export/exportPreviewHTML'
+    ? Promise.resolve(response) : transport(input, init);
+  await expect(exportDocument(documentId, notebookId, oversized)).rejects.toThrow('预览响应');
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+it('解析前限制 HTML 节点数量，避免短标签堆积消耗过多内存', async () => {
+  const read = vi.fn<typeof fetch>();
+  await expect(exportDocument(documentId, notebookId, kernel('<p>'.repeat(100_001), {}, read)))
+    .rejects.toThrow('正文结构');
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each([undefined, '20260230123456', 'not-a-date'])('缺失或无效的更新时间 %s 以 0 表示', async (updated) => {
+  await expect(exportDocument(documentId, notebookId, kernel('', { attrs: { updated } })))
+    .resolves.toMatchObject({ sourceUpdatedAt: 0, title: 'A & B <示例> &amp;', html: '', assets: [] });
+});
+
+it('根文档或笔记本不匹配、内核返回错误时不读取正文附件', async () => {
+  const wrongBook = kernel();
+  await expect(exportDocument(documentId, parentId, wrongBook)).rejects.toThrow('笔记本不匹配');
+  expect(wrongBook.mock.calls.map(([url]) => url)).toEqual(['/api/filetree/getPathByID']);
+  await expect(exportDocument(documentId, notebookId, kernel(content, { type: 'NodeParagraph' })))
+    .rejects.toThrow('根文档预览');
+  const transport = kernel();
+  const failed: typeof fetch = (input, init) => String(input) === '/api/export/exportPreviewHTML'
+    ? Promise.resolve(Response.json({ code: -1, msg: '导出失败', data: null })) : transport(input, init);
+  await expect(exportDocument(documentId, notebookId, failed)).rejects.toThrow('未能导出文档');
+});
+
+it('按当前笔记本读取显式 box 附件，隔离其他 box 并补齐未知 MIME', async () => {
+  const backing = Buffer.from([0, 1, 9]);
+  const read = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input), 'https://siyuan.test');
+    expect(url.pathname).toBe('/assets/file.bin');
+    expect(url.searchParams.get('box')).toBe(notebookId);
+    expect(url.searchParams.get('dataPath')).toBeNull();
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(backing.subarray(1, 2)); controller.close(); },
+    }));
+  });
+  const result = await exportDocument(documentId, notebookId, kernel(
+    `<a href="assets/file.bin?box=${parentId}">其他笔记本</a><a href="assets/file.bin?box=${notebookId}">本笔记本</a>`, {}, read));
+  expect(result.html).not.toMatch(/href[^>]*>其他笔记本/);
+  expect(result.html).toContain('href="assets/file.bin">本笔记本');
+  expect(result.assets[0]?.blob.type).toBe('application/octet-stream');
+  expect(new Uint8Array(await result.assets[0]!.blob.arrayBuffer())).toEqual(new Uint8Array([1]));
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('找不到本篇引用的附件时报告失败，避免发布缺图的版本', async () => {
+  const read = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }));
+  await expect(exportDocument(documentId, notebookId, kernel('<img src="assets/missing.png">', {}, read)))
+    .rejects.toThrow('附件不存在');
+  expect(read.mock.calls.every(([input]) => new URL(String(input), 'https://siyuan.test').searchParams.has('dataPath')))
+    .toBe(true);
+});
+
+it.each([
+  `<img src="assets/a.png"><img src="assets/a.png?box=${notebookId}">`,
+  `<img src="assets/a%3Fb.png?box=${notebookId}">`,
+])('存在歧义的附件路径不会发起读取：%s', async (html) => {
+  const read = vi.fn<typeof fetch>(async () => new Response('图片'));
+  await expect(exportDocument(documentId, notebookId, kernel(html, {}, read))).rejects.toThrow('附件路径有歧义');
+  expect(read).not.toHaveBeenCalled();
+});

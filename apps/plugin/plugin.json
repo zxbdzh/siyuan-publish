@@ -5,7 +5,8 @@
   "version": "0.1.0",
   "minAppVersion": "3.8.11",
   "backends": ["all"],
-  "frontends": ["desktop", "mobile"],
+  "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile"],
+  "disabledInPublish": true,
   "displayName": {
     "default": "思源发布站",
     "zh_CN": "思源发布站"

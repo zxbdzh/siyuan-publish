@@ -1,0 +1,35 @@
+.syp-dialog {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px 20px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.syp-dialog .syp-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.syp-dialog input { width: 100%; min-width: 0; box-sizing: border-box; }
+.syp-dialog button { min-height: 32px; }
+.syp-dialog .syp-section {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--b3-border-color);
+}
+/* 宿主和本插件都有 display 规则，隐藏状态须覆盖布局样式。 */
+.syp-dialog [hidden] { display: none !important; }
+.syp-dialog .syp-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.syp-dialog p { margin: 0; }
+.syp-dialog .syp-document { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.syp-dialog .syp-status { min-height: 1.5em; color: var(--b3-theme-on-surface); }
+.syp-dialog a { color: var(--b3-theme-primary); text-decoration: underline; justify-self: start; }
+.syp-dialog code { margin-inline-start: 8px; font-size: 15px; font-weight: 600; letter-spacing: .08em; }
+@media (max-width: 400px) {
+  .syp-dialog { padding-inline: 14px; }
+  .syp-dialog .syp-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .syp-dialog .syp-row label { grid-column: 1 / -1; }
+  .syp-dialog [data-device] { grid-column: 1; }
+}
