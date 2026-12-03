@@ -20,9 +20,9 @@ beforeEach(async () => {
   app = buildApp({ db, setupToken: 'fixture-setup', logger: false,
     config: { nodeEnv: 'production', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
       siteUrl: origin, githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret' },
-    githubFetch: vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ access_token: 'fixture-access' }))
-      .mockResolvedValueOnce(Response.json({ id: 42, login: 'author' })),
+    // 按请求地址区分令牌交换与身份查询，便于同一实例内重复登录。
+    githubFetch: vi.fn<typeof fetch>(async (input) => String(input).includes('access_token')
+      ? Response.json({ access_token: 'fixture-access' }) : Response.json({ id: 42, login: 'author' })),
   });
   expect((await app.inject({ method: 'POST', url: '/api/setup', payload: { setupToken: 'fixture-setup', githubLogin: 'author' } })).statusCode).toBe(303);
   const start = await app.inject('/auth/github');
@@ -92,4 +92,41 @@ it('作者管理提供博客根目录入口，访客打开该页需要先登录'
   expect(page.statusCode).toBe(200);
   expect(page.headers['cache-control']).toBe('no-store');
   expect(page.body).toContain('<h1>博客根目录</h1>');
+});
+
+it('思源右键来源经登录往返保留，确认页不再手填来源', async () => {
+  const source = new URLSearchParams({ notebook: notebookId, path: `${parent}.sy`, name: '随笔' });
+  const anonymous = await app.inject(`/admin/blog-roots?${source}`);
+  expect(anonymous.statusCode).toBe(302);
+  const login = new URL(anonymous.headers.location!, origin);
+  expect(login.pathname).toBe('/auth/github');
+  expect(login.searchParams.get('next')).toBe('blog-roots');
+  expect(login.searchParams.get('notebook')).toBe(notebookId);
+
+  const start = await app.inject(`/auth/github?next=blog-roots&${source}`);
+  const state = new URL(start.headers.location!).searchParams.get('state');
+  const callback = await app.inject({ url: `/auth/github/callback?state=${state}&code=fixture-code`,
+    headers: { cookie: String(start.headers['set-cookie']).split(';')[0]! } });
+  expect(callback.statusCode).toBe(303);
+  const destination = new URL(callback.headers.location!, origin);
+  expect(destination.pathname).toBe('/admin/blog-roots');
+  expect(destination.searchParams.get('notebook')).toBe(notebookId);
+  // 站点内部路径统一去掉 .sy，重建后的参数也应是规范形式。
+  expect(destination.searchParams.get('path')).toBe(parent);
+  expect(destination.searchParams.get('name')).toBe('随笔');
+
+  const page = await app.inject({ url: `/admin/blog-roots?${source}`, headers: { cookie } });
+  expect(page.body).toContain('来自思源文档树');
+  expect(page.body).toContain(parent);
+  // 来源由思源提供，页面不得再出现手填笔记本 ID 的输入框。
+  expect(page.body).not.toContain('name="notebookId"');
+});
+
+it('非法来源参数不会被带出确认页或登录跳转', async () => {
+  const invalid = new URLSearchParams({ notebook: 'not-a-notebook', path: '/显示标题', name: '伪造' });
+  const page = await app.inject({ url: `/admin/blog-roots?${invalid}`, headers: { cookie } });
+  expect(page.statusCode).toBe(200);
+  expect(page.body).not.toContain('来自思源文档树');
+  const anonymous = await app.inject(`/admin/blog-roots?${invalid}`);
+  expect(new URL(anonymous.headers.location!, origin).searchParams.has('notebook')).toBe(false);
 });

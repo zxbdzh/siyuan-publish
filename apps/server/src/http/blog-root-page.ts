@@ -1,4 +1,19 @@
-export function blogRootManagementPage(nonce: string): string {
+import type { BlogRootSource } from './blog-source.js';
+
+/** 服务端渲染的来源字段一律转义，导航名可能来自思源文档标题。 */
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+function describeSource(source: BlogRootSource): string {
+  return `来自思源文档树：笔记本 ${source.notebookId}` + (source.path === '/' ? ' / 整本笔记本' : ` / 子目录 ${source.path.slice(1)}`);
+}
+
+export function blogRootManagementPage(nonce: string, source?: BlogRootSource): string {
+  const sourceFields = source ? `
+<input id="source-notebook" type="hidden" value="${escapeHtml(source.notebookId)}">
+<input id="source-path" type="hidden" value="${escapeHtml(source.path)}">
+<input id="source-name" type="hidden" value="${escapeHtml(source.navName ?? '')}">` : '';
   return `<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -45,32 +60,32 @@ button:disabled { cursor: default; opacity: .6; }
 <main>
 <h1>博客根目录</h1>
 <p class="muted">同一篇文档可被多个启用的根目录覆盖，仍只算一篇博客文章。</p>
-<section aria-labelledby="form-title">
+<p id="source-hint" class="muted" hidden>在思源文档树右键笔记本或文档，选择「设为博客根目录」。</p>
+${sourceFields}
+<section id="form-section" aria-labelledby="form-title" hidden>
 <h2 id="form-title">添加根目录</h2>
-<form id="root-form">
-  <div class="field" id="notebook-field"><label for="notebook">笔记本 ID</label>
-    <input id="notebook" name="notebookId" maxlength="22" autocomplete="off" spellcheck="false" required></div>
-  <div class="field" id="path-field"><label for="path">根路径</label>
-    <input id="path" name="path" aria-describedby="path-help" maxlength="1024" placeholder="留空使用整本笔记本" autocomplete="off" spellcheck="false"></div>
-  <p class="muted" id="path-help">指定子目录时填写思源内部路径，例如 <code>/20261203000000-example.sy</code>。</p>
+${source ? `<p id="source-line" class="source muted">${escapeHtml(describeSource(source))}</p>` : ''}<form id="root-form">
   <div class="field"><label for="nav-name">导航名称</label>
     <input id="nav-name" name="navName" maxlength="100" required></div>
   <div class="field"><label for="sort-order">导航顺序</label>
     <input id="sort-order" name="sortOrder" type="number" min="0" max="9999" value="0" required></div>
-  <div class="actions"><button id="cancel-edit" type="button" hidden>取消编辑</button>
-    <button class="primary" id="save" type="submit">添加根目录</button></div>
+  <div class="actions"><button id="cancel-edit" type="button" hidden>取消</button>
+    <button class="primary" id="save" type="submit">确认添加</button></div>
 </form>
 </section>
 <p id="status" role="status"></p>
 <section aria-labelledby="list-title">
 <h2 id="list-title">已配置根目录</h2>
-<p id="empty" class="muted" hidden>还没有根目录。添加一个笔记本或指定目录作为博客来源。</p>
+<p id="empty" class="muted" hidden>还没有根目录。在思源文档树右键笔记本或文档，选择「设为博客根目录」。</p>
 <ul id="roots" class="roots"></ul>
 </section>
 </main>
 <script nonce="${nonce}">
 const form = document.querySelector('#root-form');
 const field = (name) => form.elements.namedItem(name);
+const section = document.querySelector('#form-section');
+const sourceLine = document.querySelector('#source-line');
+const hint = document.querySelector('#source-hint');
 const list = document.querySelector('#roots');
 const status = document.querySelector('#status');
 const save = document.querySelector('#save');
@@ -78,9 +93,54 @@ const cancel = document.querySelector('#cancel-edit');
 let editing;
 let busy = false;
 
+// 来源由服务端校验后随页面下发；页面只沿用，不接受手工改写。
+const notebookField = document.querySelector('#source-notebook');
+let source = notebookField ? {
+  notebookId: notebookField.value,
+  path: document.querySelector('#source-path').value,
+  navName: document.querySelector('#source-name').value,
+} : undefined;
+
 function say(text, error = false) {
   status.textContent = text;
   status.classList.toggle('error', error);
+}
+
+// 编辑既有根目录只陈述来源，不暗示本次由右键带入。
+function describe(notebookId, path) {
+  return '来源：笔记本 ' + notebookId + (path === '/' ? ' / 整本笔记本' : ' / 子目录 ' + path.slice(1));
+}
+
+function showAdd() {
+  editing = undefined;
+  form.reset();
+  document.querySelector('#form-title').textContent = '添加根目录';
+  save.textContent = '确认添加';
+  cancel.hidden = true;
+  section.hidden = !source;
+  hint.hidden = !!source;
+  if (sourceLine) {
+    sourceLine.hidden = !source;
+    sourceLine.textContent = source ? describe(source.notebookId, source.path) : '';
+  }
+  if (source) field('navName').value = source.navName;
+}
+
+function edit(root) {
+  editing = root.id;
+  form.reset();
+  section.hidden = false;
+  hint.hidden = true;
+  document.querySelector('#form-title').textContent = '编辑根目录';
+  save.textContent = '保存修改';
+  cancel.hidden = false;
+  if (sourceLine) {
+    sourceLine.hidden = false;
+    sourceLine.textContent = describe(root.notebookId, root.path);
+  }
+  field('navName').value = root.navName;
+  field('sortOrder').value = root.sortOrder;
+  field('navName').focus();
 }
 
 async function api(url, method = 'GET', payload) {
@@ -100,22 +160,6 @@ async function run(work) {
   try { await work(); } catch (error) { say(error.message, true); } finally {
     busy = false;
     for (const button of document.querySelectorAll('main button')) button.disabled = false;
-  }
-}
-
-function edit(root) {
-  editing = root?.id;
-  form.reset();
-  document.querySelector('#form-title').textContent = editing ? '编辑根目录' : '添加根目录';
-  save.textContent = editing ? '保存修改' : '添加根目录';
-  cancel.hidden = !editing;
-  for (const id of ['notebook-field', 'path-field', 'path-help']) document.getElementById(id).hidden = !!editing;
-  field('notebookId').disabled = !!editing;
-  field('path').disabled = !!editing;
-  if (root) {
-    field('navName').value = root.navName;
-    field('sortOrder').value = root.sortOrder;
-    field('navName').focus();
   }
 }
 
@@ -157,19 +201,27 @@ async function refresh() {
   document.querySelector('#empty').hidden = roots.length > 0;
 }
 
-cancel.addEventListener('click', () => { edit(); field('notebookId').focus(); });
+cancel.addEventListener('click', showAdd);
 form.addEventListener('submit', (event) => {
   event.preventDefault();
   run(async () => {
-    const values = { navName: field('navName').value, sortOrder: field('sortOrder').valueAsNumber };
-    const id = editing;
-    if (id) await api('/api/blog-roots/' + encodeURIComponent(id), 'PATCH', values);
-    else await api('/api/blog-roots', 'POST', { ...values, notebookId: field('notebookId').value, path: field('path').value });
-    edit();
+    const values = { navName: field('navName').value.trim(), sortOrder: field('sortOrder').valueAsNumber };
+    if (!values.navName) { say('请填写导航名称。', true); return; }
+    if (!editing && !source) return;
+    const wasEditing = !!editing;
+    if (wasEditing) await api('/api/blog-roots/' + encodeURIComponent(editing), 'PATCH', values);
+    else {
+      await api('/api/blog-roots', 'POST', { ...values, notebookId: source.notebookId, path: source.path });
+      // 来源是一次确认，提交后从地址栏移除，刷新页面不会重复提交。
+      history.replaceState(null, '', '/admin/blog-roots');
+      source = undefined;
+    }
     await refresh();
-    say(id ? '已保存修改。' : '已添加根目录。');
+    say(wasEditing ? '已保存修改。' : '已添加根目录。');
+    showAdd();
   });
 });
+showAdd();
 run(refresh);
 </script>
 </html>`;

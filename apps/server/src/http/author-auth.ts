@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
+import { blogRootSourceQuery, readBlogRootSource } from './blog-source.js';
 import { GITHUB_LOGIN_PATTERN } from './setup.js';
 
 export const GITHUB_CALLBACK_PATH = '/auth/github/callback';
@@ -29,7 +30,7 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
   const sessionCookie = secure ? '__Host-siyuan-session' : 'siyuan-session';
   const stateCookie = secure ? '__Host-siyuan-oauth' : 'siyuan-oauth';
   // 单实例只保留短期登录请求，重启后须重新发起；限制数量避免匿名入口无限占用内存。
-  const pending = new Map<string, { verifierHash: string; expiresAt: number; destination: '/admin' | '/admin/devices' | '/admin/blog-roots' }>();
+  const pending = new Map<string, { verifierHash: string; expiresAt: number; destination: string }>();
 
   function setCookie(reply: FastifyReply, name: string, value: string, maxAge: number): void {
     reply.header('set-cookie', `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
@@ -82,7 +83,7 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     return true;
   });
 
-  app.get<{ Querystring: { next?: unknown } }>('/auth/github', async (request, reply) => {
+  app.get<{ Querystring: Record<string, unknown> }>('/auth/github', async (request, reply) => {
     noStore(reply);
     if (!configured) {
       return authError(request, reply, 503, 'OAUTH_CONFIG_REQUIRED', 'GitHub 登录配置无效，请检查 SITE_URL 和 OAuth App 凭据。');
@@ -98,9 +99,11 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     const state = randomToken();
     const verifier = randomToken();
     const verifierHash = hashToken(verifier);
-    // 只允许回到站内固定页面，回调不接受任意跳转地址。
+    // 只允许回到站内固定页面，回调不接受任意跳转地址；博客根目录页只放行校验过的来源参数。
+    const source = readBlogRootSource(request.query);
     const destination = request.query.next === 'devices' ? '/admin/devices'
-      : request.query.next === 'blog-roots' ? '/admin/blog-roots' : '/admin';
+      : request.query.next === 'blog-roots'
+        ? `/admin/blog-roots${source ? `?${blogRootSourceQuery(source)}` : ''}` : '/admin';
     pending.set(hashToken(state), { verifierHash, expiresAt: now + STATE_TTL_SECONDS * 1000, destination });
     setCookie(reply, stateCookie, verifier, STATE_TTL_SECONDS);
 

@@ -6,6 +6,7 @@ import type { AppDatabase } from '../db.js';
 import { blogRootsOverlap, normalizeBlogPath, type BlogRootScope } from '../publish/blog-coverage.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
 import { randomToken } from './auth-tokens.js';
+import { blogRootSourceQuery, readBlogRootSource } from './blog-source.js';
 import { blogRootManagementPage } from './blog-root-page.js';
 
 const rootFields = z.object({
@@ -60,12 +61,16 @@ export function registerBlogRootRoutes(app: FastifyInstance, db: AppDatabase,
     return undefined;
   }
 
-  app.get('/admin/blog-roots', async (request, reply) => {
+  app.get<{ Querystring: Record<string, unknown> }>('/admin/blog-roots', async (request, reply) => {
     reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
-    if (!authorAuth.getAuthor(request)) return reply.redirect('/auth/github?next=blog-roots');
+    const source = readBlogRootSource(request.query);
+    if (!authorAuth.getAuthor(request)) {
+      // 登录往返必须带回来源，否则作者确认前要先重新右键一次。
+      return reply.redirect(`/auth/github?next=blog-roots${source ? `&${blogRootSourceQuery(source)}` : ''}`);
+    }
     const nonce = randomToken();
     return reply.header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
-      .type('text/html; charset=utf-8').send(blogRootManagementPage(nonce));
+      .type('text/html; charset=utf-8').send(blogRootManagementPage(nonce, source));
   });
 
   app.get('/api/blog-roots', async (request, reply) => {
