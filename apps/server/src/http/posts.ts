@@ -29,8 +29,9 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
         unavailableText: '这篇文章尚未发布或已撤下。',
       }));
     }
+    const body = prepareArticleHtml(post.html);
     return reply.send(renderArticlePage({
-      title: post.title, html: prepareArticleHtml(post.html), nonce, ...page, showSiteName: true,
+      title: post.title, html: body.html, features: body.features, nonce, ...page, showSiteName: true,
     }));
   });
 }

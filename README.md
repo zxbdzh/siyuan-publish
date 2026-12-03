@@ -44,6 +44,8 @@ pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan"
 
 资源按内容哈希写入 `<数据目录>/static/`，当前版本记录在 `static/manifest.json`，`/static/...` 直接对外提供。容器部署时对挂载的数据目录执行同一命令，或在容器内运行 `node dist/cli/import-static.js`（需把思源目录挂载进容器）。旧的哈希目录会保留，便于回滚。
 
+阅读页默认使用 `daylight` / `midnight` 主题和 `github` / `base16/dracula` 代码高亮，可用 `THEME`、`DARK_THEME`、`CODE_THEME`、`CODE_DARK_THEME` 覆盖。公式在服务端预渲染，代码高亮与图表在浏览器执行，失败时保留源码。
+
 ### 配置作者登录
 
 1. [创建 GitHub OAuth App](https://github.com/settings/applications/new)。Homepage URL 填站点根地址，Authorization callback URL 填 `https://你的站点域名/auth/github/callback`。在本机开发时，回调使用实际地址和端口，例如 `http://127.0.0.1:18088/auth/github/callback`。
@@ -52,4 +54,4 @@ pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan"
 
 如果使用反向代理，请在 `/auth/github/callback` 的访问日志中省略查询参数，避免记录 GitHub 授权码。
 
-M0—M2 已完成可运行切片：工作区与容器、单篇分享与设备授权、博客根目录、文档树发布与草稿继承。阅读页主题、博客首页与搜索订阅在后续里程碑实现。
+M0—M2 已完成可运行切片：工作区与容器、单篇分享与设备授权、博客根目录、文档树发布与草稿继承，以及复用思源主题与渲染资源的阅读页。博客首页、数据库视图与搜索订阅在后续里程碑实现。

@@ -71,6 +71,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     manifest: readStaticManifest(options.config.dataDir),
     theme: options.config.theme ?? 'daylight',
     darkTheme: options.config.darkTheme ?? 'midnight',
+    codeTheme: options.config.codeTheme ?? 'github',
+    codeDarkTheme: options.config.codeDarkTheme ?? 'base16/dracula',
     siteName: options.config.siteName,
   };
   registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page);

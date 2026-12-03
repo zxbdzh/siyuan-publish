@@ -122,12 +122,31 @@ export function readStaticManifest(dataDir: string): StaticManifest {
  */
 export async function importStaticAssets(options: ImportStaticOptions): Promise<StaticManifest> {
   const staticDir = path.join(options.dataDir, 'static');
-  const baseSource = path.join(options.siyuanDir, 'resources/stage/build/export/base.css');
+  const exportDir = path.join(options.siyuanDir, 'resources/stage/build/export');
+  const baseSource = path.join(exportDir, 'base.css');
+
+  // base.css 用 ../../../appearance 引用等宽字体，站点没有这个目录，导入时改到 /static 下。
+  const fontsSource = path.join(options.siyuanDir, 'resources/appearance/fonts');
+  let fontPrefix = '';
+  try {
+    const files = await listFiles(fontsSource);
+    const fontVersion = await digest(fontsSource, files);
+    await copyInto(fontsSource, path.join(staticDir, 'appearance', fontVersion, 'fonts'));
+    fontPrefix = `/static/appearance/${fontVersion}/`;
+  } catch {
+    // 缺少字体不阻断导入，回落到系统等宽字体。
+  }
 
   let base: string;
   try {
-    const version = await digest(path.dirname(baseSource), ['base.css']);
-    await copyInto(baseSource, path.join(staticDir, 'base', version, 'base.css'));
+    const css = (await readFile(baseSource, 'utf8'))
+      .replace(/\.\.\/\.\.\/\.\.\/appearance\//g, fontPrefix || '../../../appearance/');
+    // 哈希基于改写后的内容，保证地址和实际响应一致。
+    const version = createHash('sha256').update(css).digest('hex').slice(0, 8);
+    const target = path.join(staticDir, 'base', version, 'base.css');
+    await rm(path.dirname(target), { recursive: true, force: true });
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, css);
     base = `base/${version}/base.css`;
   } catch {
     throw new Error(`思源安装目录缺少 base.css：${baseSource}`);

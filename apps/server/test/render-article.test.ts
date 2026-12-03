@@ -1,0 +1,53 @@
+import { expect, it } from 'vitest';
+import { prepareArticleHtml } from '../src/render/article-body.js';
+
+// 结构与思源 3.8.11 exportHTML 的实际输出保持一致。
+const inlineMath = '<p>前<span data-type="inline-math" data-subtype="math" data-content="x^2" class="render-node"></span>后</p>';
+const mathBlock = '<div data-type="NodeMathBlock" data-subtype="math" data-content="a+b" class="render-node"><div spin="1"></div></div>';
+const codeBlock = '<div data-type="NodeCodeBlock" class="code-block"><div class="protyle-action">'
+  + '<span class="protyle-action__language">javascript</span></div>'
+  + '<div class="hljs"><div></div><div contenteditable="false">const a = 1;</div></div></div>';
+const mermaid = '<div data-type="NodeCodeBlock" data-subtype="mermaid" data-content="graph TD;A-->B" class="render-node"></div>';
+
+it('行内公式渲染为 KaTeX 并保留源码', () => {
+  const result = prepareArticleHtml(inlineMath);
+  expect(result.html).toContain('class="katex');
+  expect(result.html).toContain('data-math-source="x^2"');
+  expect(result.features.math).toBe(true);
+});
+
+it('公式块使用显示模式', () => {
+  expect(prepareArticleHtml(mathBlock).html).toContain('katex-display');
+});
+
+it('坏公式保留原始 TeX 并标记错误', () => {
+  const result = prepareArticleHtml('<span data-type="inline-math" data-content="\\frac{1"></span>');
+  expect(result.html).toContain('math-error');
+  expect(result.html).toContain('\\frac{1');
+});
+
+it('没有公式时原样返回，不做 DOM 改写', () => {
+  const html = '<p>纯文本</p>';
+  const result = prepareArticleHtml(html);
+  expect(result.html).toBe(html);
+  expect(result.features).toEqual({ math: false, code: false, mermaid: false });
+});
+
+it('分别识别代码块与 mermaid 图表', () => {
+  expect(prepareArticleHtml(codeBlock).features).toEqual({ math: false, code: true, mermaid: false });
+  // mermaid 也是 NodeCodeBlock，但走图表渲染，不该再加载代码高亮。
+  expect(prepareArticleHtml(mermaid).features).toEqual({ math: false, code: false, mermaid: true });
+});
+
+it('表格包裹可聚焦的横向滚动容器', () => {
+  const result = prepareArticleHtml('<table><tbody><tr><td>1</td></tr></tbody></table>');
+  expect(result.html).toContain('<div class="table-scroll"');
+  expect(result.html).toContain('tabindex="0"');
+});
+
+it('分享凭据只补到站内资源地址上', () => {
+  const result = prepareArticleHtml('<p><img src="/assets/abc/1.png"><a href="https://example.test">外链</a></p>',
+    { share: 'share-id-123' });
+  expect(result.html).toContain('/assets/abc/1.png?share=share-id-123');
+  expect(result.html).toContain('href="https://example.test"');
+});

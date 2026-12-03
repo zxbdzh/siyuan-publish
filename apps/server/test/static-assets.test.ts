@@ -71,6 +71,19 @@ it('把思源的基础样式、默认主题与渲染脚本按内容哈希导入�
   expect(JSON.parse(await readFile(path.join(dataDir, 'static/manifest.json'), 'utf8'))).toEqual(manifest);
 });
 
+it('把基础样式里的外观字体改到 /static 下', async () => {
+  await fixture(path.join(siyuanDir, 'resources/stage/build/export/base.css'),
+    '@font-face{src:url("../../../appearance/fonts/JetBrainsMono-2.304/JetBrainsMono-Regular.woff2")}');
+  await fixture(path.join(siyuanDir, 'resources/appearance/fonts/JetBrainsMono-2.304/JetBrainsMono-Regular.woff2'), 'font');
+
+  const manifest = await importStaticAssets({ siyuanDir, dataDir });
+  const css = await app.inject(`/static/${manifest.base}`);
+  expect(css.body).not.toContain('../../../appearance');
+  const match = /\/static\/(appearance\/[a-f0-9]{8}\/fonts\/JetBrainsMono-2\.304\/JetBrainsMono-Regular\.woff2)/.exec(css.body);
+  expect(match).not.toBeNull();
+  expect((await app.inject(`/static/${match![1]}`)).statusCode).toBe(200);
+});
+
 it('重复导入同一份资源得到相同目录，避免缓存失效', async () => {
   const first = await importStaticAssets({ siyuanDir, dataDir });
   const second = await importStaticAssets({ siyuanDir, dataDir });

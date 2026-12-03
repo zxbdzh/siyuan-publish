@@ -1,7 +1,8 @@
 import sanitizeHtml from 'sanitize-html';
 import { documentIdSchema } from '@siyuan-publish/shared';
 
-const editorClasses = /^(?:protyle-attr|protyle-action|protyle-icons)(?:__[-\w]+)?$/;
+// 编辑器控件连同子内容丢弃；列表序号、任务标记和代码语言标签要留给阅读页。
+const editorClasses = /^(?:protyle-attr|protyle-icons|protyle-action__(?!language$)[-\w]+)$/;
 const heading = /^h[1-6]$/;
 const anchor = /^[\p{L}\p{N}_-]{1,128}$/u;
 const blockLink = /^siyuan:\/\/blocks\/\d{14}-[a-z0-9]{7}$/;

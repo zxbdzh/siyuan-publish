@@ -1,4 +1,7 @@
 import type { StaticManifest } from '../static-assets.js';
+import { highlightScript, mermaidScript } from './article-scripts.js';
+
+export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
 
 export type ArticlePageOptions = {
   title: string;
@@ -9,6 +12,11 @@ export type ArticlePageOptions = {
   /** 亮色主题名与暗色主题名；同名表示该主题自带亮暗两套变量。 */
   theme: string;
   darkTheme: string;
+  /** 正文实际用到的渲染能力；缺省时只输出基础外壳。 */
+  features?: ArticleFeatures;
+  /** highlight.js 主题名，对应导出的 styles/<name>.min.css。 */
+  codeTheme?: string | undefined;
+  codeDarkTheme?: string | undefined;
   siteName?: string | undefined;
   showSiteName?: boolean;
   unavailableText?: string;
@@ -43,6 +51,24 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .protyle-wysiwyg { outline: none; }
 .protyle-wysiwyg img { max-inline-size: 100%; height: auto; }
 .protyle-wysiwyg .table-scroll { overflow-x: auto; }
+.protyle-wysiwyg .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* 思源编辑器里代码块的换行和任务框靠内联样式与 SVG，导出后需要补等价样式。 */
+.protyle-wysiwyg .code-block .hljs > div:last-child { display: block; white-space: pre-wrap;
+  word-break: break-word; }
+.protyle-wysiwyg .protyle-action--task::after { content: ""; box-sizing: border-box;
+  border: 1px solid var(--b3-theme-on-surface-light, rgba(154, 160, 166, .68));
+  background: var(--b3-theme-background, #fff); }
+.protyle-wysiwyg .protyle-task--done > .protyle-action--task::after {
+  border-color: var(--b3-theme-primary, #3574f0); background: var(--b3-theme-primary, #3574f0); }
+.protyle-wysiwyg .protyle-task--done > .protyle-action--task::before { content: "";
+  position: absolute; inset: 0; margin: auto; z-index: 1; inline-size: .45em; block-size: .25em;
+  border-inline-start: 2px solid var(--b3-theme-background, #fff);
+  border-block-end: 2px solid var(--b3-theme-background, #fff);
+  transform: rotate(-45deg) translateY(-.05em); }
+/* 公式与图表渲染失败时保留源码，按代码样式展示方便对照。 */
+.protyle-wysiwyg .math-error, .protyle-wysiwyg .mermaid-error { display: block; white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--b3-theme-error, #d23f31); }
+.protyle-wysiwyg [data-subtype="mermaid"] { overflow-x: auto; }
 .unavailable { min-block-size: 60svh; display: grid; align-content: center; text-align: center; }
 `.trim();
 
@@ -66,8 +92,17 @@ function themeLinks(manifest: StaticManifest, theme: string, darkTheme: string):
   ].join('\n');
 }
 
-function articleBody(html: string): string {
-  // 思源导出的片段可能已自带 protyle-wysiwyg，避免重复包裹。
+/** highlight.js 主题 CSS 与它同目录下的 styles/ 并列，由脚本地址推导。 */
+function highlightLinks(scriptUrl: string, theme: string, darkTheme: string): string {
+  const dir = scriptUrl.slice(0, scriptUrl.lastIndexOf('/'));
+  const link = (name: string, mode: string, media?: string) =>
+    `<link rel="stylesheet" href="/static/${dir}/styles/${name}.min.css"${media ? ` media="${media}"` : ''} data-theme-link="${mode}">`;
+  if (theme === darkTheme) return link(theme, 'both');
+  return [link(theme, 'light', '(prefers-color-scheme: light)'),
+    link(darkTheme, 'dark', '(prefers-color-scheme: dark)')].join('\n');
+}
+
+function articleBody(html: string): string {  // 思源导出的片段可能已自带 protyle-wysiwyg，避免重复包裹。
   const inner = /class="[^"]*\bprotyle-wysiwyg\b/.test(html) ? html : `<div class="protyle-wysiwyg" id="article">${html}</div>`;
   return `<article class="protyle">${inner}</article>`;
 }
@@ -75,9 +110,23 @@ function articleBody(html: string): string {
 /** 分享页与博客文章页共用的阅读外壳。 */
 export function renderArticlePage(options: ArticlePageOptions): string {
   const title = escapeHtml(options.title);
+  const features = options.features ?? { math: false, code: false, mermaid: false };
+  const vendor = options.manifest.vendor;
+  const katex = features.math ? vendor.katex : undefined;
+  const highlight = features.code ? vendor.highlight : undefined;
+  const mermaid = features.mermaid ? vendor.mermaid : undefined;
+
   const head = [
     options.manifest.base ? `<link rel="stylesheet" href="/static/${options.manifest.base}">` : '',
     themeLinks(options.manifest, options.theme, options.darkTheme),
+    katex ? `<link rel="stylesheet" href="/static/${katex}">` : '',
+    highlight ? highlightLinks(highlight, options.codeTheme ?? 'github', options.codeDarkTheme ?? 'base16/dracula') : '',
+  ].filter(Boolean).join('\n');
+
+  // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
+  const scripts = [
+    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
+    mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
   ].filter(Boolean).join('\n');
 
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
@@ -108,6 +157,7 @@ ${head}
 <body>
 ${bar}
 ${main}
+${scripts}
 <script nonce="${options.nonce}">${toggleScript}</script>
 </body>
 </html>`;

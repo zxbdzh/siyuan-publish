@@ -27,6 +27,20 @@ describe('思源正文清洗', () => {
     expect(sanitizeDocumentHtml('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a href="unknown:example">未知链接</a><img src="assets/picture.png" alt="图片">')).toBe('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a>未知链接</a><img src="assets/picture.png" alt="图片" />');
   });
 
+  it('保留列表序号、任务标记与代码语言标签', () => {
+    const output = sanitizeDocumentHtml('<div class="li protyle-task--done" data-subtype="t" data-type="NodeListItem">'
+      + '<div class="protyle-action protyle-action--task" data-task="X" contenteditable="false"><svg><use xlink:href="#iconCheck"></use></svg></div>'
+      + '<div class="p"><div>已完成</div></div></div>'
+      + '<div class="protyle-action"><span class="protyle-action__language">javascript</span>'
+      + '<span class="protyle-action__copy"><svg></svg></span></div>'
+      + '<div class="protyle-attr">属性栏</div>');
+    expect(output).toContain('class="protyle-action protyle-action--task" data-task="X"');
+    expect(output).toContain('protyle-task--done');
+    expect(output).toContain('>javascript<');
+    expect(output).not.toContain('protyle-action__copy');
+    expect(output).not.toContain('protyle-attr');
+  });
+
   it('标题和文内跳转使用同一个前缀，其他元素不保留 id', () => {
     const output = sanitizeDocumentHtml('<a href=" #章节 ">跳转</a><h2 id="章节">标题</h2><p id="editor">正文</p>');
     expect(output).toBe('<a href="#article-章节">跳转</a><h2 id="article-章节">标题</h2><p>正文</p>');

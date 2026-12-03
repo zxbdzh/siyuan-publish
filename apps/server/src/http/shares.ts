@@ -23,6 +23,8 @@ export type PageContext = {
   manifest: StaticManifest;
   theme: string;
   darkTheme: string;
+  codeTheme: string;
+  codeDarkTheme: string;
   siteName?: string | undefined;
 };
 
@@ -57,8 +59,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
         title: '分享不可用', html: null, nonce, ...page, unavailableText: '请向分享者获取有效链接。',
       }));
     }
+    const body = prepareArticleHtml(share.html, { share: shortId });
     return reply.send(renderArticlePage({
-      title: share.title, html: prepareArticleHtml(share.html, { share: shortId }), nonce, ...page,
+      title: share.title, html: body.html, features: body.features, nonce, ...page,
     }));
   });
 

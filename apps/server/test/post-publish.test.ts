@@ -77,7 +77,11 @@ async function seedStatic() {
       daylight: { url: 'themes/daylight/abc12345/theme.css', modes: ['light'] },
       midnight: { url: 'themes/midnight/abc12345/theme.css', modes: ['dark'] },
     },
-    vendor: {},
+    vendor: {
+      katex: 'vendor/katex/abc12345/katex.min.css',
+      highlight: 'vendor/highlight/abc12345/highlight.min.js',
+      mermaid: 'vendor/mermaid/abc12345/mermaid.min.js',
+    },
   }));
 }
 
@@ -265,6 +269,31 @@ it('文章页套用思源主题外壳并渲染正文', async () => {
   // 主题样式来自 /static，内联样式与脚本必须带 nonce 才允许执行。
   expect(page.headers['content-security-policy']).toContain("style-src 'self'");
   expect(page.headers['content-security-policy']).toContain('script-src');
+});
+
+it('公式、代码与图表按需加载思源渲染资源', async () => {
+  const rich = '<p>公式<span data-type="inline-math" data-subtype="math" data-content="x^2" class="render-node"></span></p>'
+    + '<div data-type="NodeCodeBlock" class="code-block"><div class="protyle-action">'
+    + '<span class="protyle-action__language">javascript</span></div>'
+    + '<div class="hljs"><div></div><div contenteditable="false">const a = 1;</div></div></div>'
+    + '<div data-type="NodeCodeBlock" data-subtype="mermaid" data-content="graph TD;A-->B" class="render-node"><div spin="1"></div></div>';
+  const batch = manifest([{ ...docs[1]!, text: rich }]);
+  textById.set(childId, rich);
+  expect((await upload(batch)).statusCode).toBe(202);
+  const done = await finished(batch.jobId);
+  const alias = (done.posts as Array<{ alias: string }>)[0]!.alias;
+
+  const page = await app.inject(`/blog/${alias}`);
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('class="katex');
+  expect(page.body).toContain('/static/vendor/katex/abc12345/katex.min.css');
+  expect(page.body).toContain('/static/vendor/highlight/abc12345/styles/github.min.css');
+  expect(page.body).toContain('/static/vendor/highlight/abc12345/styles/base16/dracula.min.css');
+  expect(page.body).toContain('src="/static/vendor/highlight/abc12345/highlight.min.js"');
+  expect(page.body).toContain('src="/static/vendor/mermaid/abc12345/mermaid.min.js"');
+  // 公式与图表输出内联样式，CSP 必须放行；脚本仍只认 nonce 与同源地址。
+  expect(page.headers['content-security-policy']).toContain("style-src 'self' 'unsafe-inline'");
+  expect(page.headers['content-security-policy']).toContain("script-src 'self' 'nonce-");
 });
 
 it('未知或已撤下的文章地址返回可读的 404 页面', async () => {

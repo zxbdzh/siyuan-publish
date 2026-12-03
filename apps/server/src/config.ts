@@ -11,6 +11,9 @@ const envSchema = z.object({
   SITE_NAME: z.string().min(1).optional(),
   THEME: z.string().min(1).default('daylight'),
   DARK_THEME: z.string().min(1).default('midnight'),
+  // 代码高亮主题名对应思源内置 highlight.js 的 styles 目录，可带子目录（如 base16/dracula）。
+  CODE_THEME: z.string().min(1).default('github'),
+  CODE_DARK_THEME: z.string().min(1).default('base16/dracula'),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
 });
@@ -25,6 +28,9 @@ export type Config = {
   /** 阅读页主题；测试可以省略，app 会回退到默认主题。 */
   theme?: string | undefined;
   darkTheme?: string | undefined;
+  /** 代码高亮主题；测试可以省略，页面回退到内置默认值。 */
+  codeTheme?: string | undefined;
+  codeDarkTheme?: string | undefined;
   siteName?: string | undefined;
   githubClientId: string | undefined;
   githubClientSecret: string | undefined;
@@ -47,6 +53,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     siteUrl: parsed.data.SITE_URL,
     theme: parsed.data.THEME,
     darkTheme: parsed.data.DARK_THEME,
+    codeTheme: parsed.data.CODE_THEME,
+    codeDarkTheme: parsed.data.CODE_DARK_THEME,
     siteName: parsed.data.SITE_NAME,
     githubClientId: parsed.data.GITHUB_CLIENT_ID,
     githubClientSecret: parsed.data.GITHUB_CLIENT_SECRET,

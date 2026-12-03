@@ -1,11 +1,19 @@
 import { load } from 'cheerio';
+import { renderMath } from './math.js';
+
+export type PreparedBody = {
+  html: string;
+  /** 页面是否需要额外加载公式、代码高亮或图表资源。 */
+  features: { math: boolean; code: boolean; mermaid: boolean };
+};
 
 /**
- * 把清洗后的正文整理成阅读结构：表格可横向滚动，附件地址补上访问凭据。
+ * 把清洗后的正文整理成阅读结构：先渲染公式，再补表格与附件地址。
  * 分享页需要凭据；博客文章的资源按文章授权，不需要 query。
  */
-export function prepareArticleHtml(html: string, options: { share?: string } = {}): string {
-  const $ = load(html, {}, false);
+export function prepareArticleHtml(html: string, options: { share?: string } = {}): PreparedBody {
+  const rendered = renderMath(html);
+  const $ = load(rendered, {}, false);
 
   if (options.share) {
     // 附件地址必须携带当前分享凭据，内容哈希本身不代表访问权限。
@@ -25,5 +33,14 @@ export function prepareArticleHtml(html: string, options: { share?: string } = {
     node.wrap('<div class="table-scroll" role="region" aria-label="表格" tabindex="0"></div>');
   });
   $('pre').attr('tabindex', '0');
-  return $.html();
+
+  // 特征要在包裹前后都能识别，统一按最终正文判断。
+  // mermaid 也是 NodeCodeBlock，单独走图表渲染，不再算代码高亮。
+  const mermaid = $('[data-subtype="mermaid"]').length > 0;
+  const features = {
+    math: $('.katex').length > 0 || $('.math-error').length > 0,
+    code: $('[data-type="NodeCodeBlock"]').not('[data-subtype]').length > 0,
+    mermaid,
+  };
+  return { html: $.html(), features };
 }
