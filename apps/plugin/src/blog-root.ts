@@ -71,3 +71,19 @@ export function blogRootConfirmUrl(origin: string, source: BlogRootSource): stri
   const query = new URLSearchParams({ notebook: source.notebookId, path: source.path, name: source.navName });
   return `${site.origin}/admin/blog-roots?${query}`;
 }
+
+export type PublishRoot = { documentId: string; notebookId: string; path: string; hpath: string };
+
+/**
+ * 发布批次需要同时带上内部路径（扫描子树）和人类路径（服务端撤下时按 hpath 比对）。
+ * 笔记本根没有对应文档，用笔记本自身作为 target。
+ */
+export async function resolvePublishRoot(target: DocTreeTarget, transport: typeof fetch = fetch): Promise<PublishRoot> {
+  if (target.kind === 'notebook') {
+    return { documentId: target.notebookId, notebookId: target.notebookId, path: '/', hpath: '/' };
+  }
+  const source = await resolveBlogRootSource(target, transport);
+  const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', { id: target.id });
+  if (typeof hpath !== 'string' || !hpath.startsWith('/')) throw new Error('思源未返回有效的文档路径。');
+  return { documentId: target.id, notebookId: target.notebookId, path: source.path, hpath };
+}

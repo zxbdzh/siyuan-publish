@@ -44,3 +44,56 @@ export async function prepareShare(source: SourceDocument, device: Device, jobId
   for (const { path, blob } of files) form.append('file', blob, path);
   return { jobId, form };
 }
+
+export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string };
+
+const maxFiles = 2000;
+const maxUpload = 256 * 1024 * 1024;
+
+/**
+ * 博客批次：每篇文档独立 HTML，同一附件在整批中只上传一份。
+ * 清单里的路径必须与导出的正文引用保持一致，单篇导出已完成这一步。
+ */
+export async function preparePostBatch(sources: readonly SourceDocument[], target: PostBatchTarget,
+  device: Device, jobId = newJobId()): Promise<PreparedShare> {
+  if (!sources.length) throw new SiteError('INVALID_MANIFEST');
+  const files = new Map<string, Blob>();
+  const htmls = sources.map((source) => {
+    const path = `docs/${source.documentId}.html`;
+    const blob = new Blob([source.html], { type: 'text/html' });
+    if (files.has(path)) throw new SiteError('INVALID_MANIFEST');
+    files.set(path, blob);
+    return { path, blob };
+  });
+  const documents = [];
+  for (const [index, source] of sources.entries()) {
+    const refs = [];
+    for (const { path, blob } of source.assets) {
+      const previous = files.get(path);
+      // 同一路径只允许同一份内容；不同内容会撞掉服务端的文件声明。
+      if (previous && previous.size !== blob.size) throw new SiteError('INVALID_MANIFEST');
+      if (!previous) files.set(path, blob);
+      refs.push({ path, size: blob.size, mime: blob.type, hash: await digest(blob) });
+    }
+    const html = htmls[index]!;
+    documents.push({ documentId: source.documentId, title: source.title, hpath: source.hpath, htmlPath: html.path,
+      digest: await digest(html.blob), assets: refs, sourceUpdatedAt: source.sourceUpdatedAt });
+  }
+  if (files.size > maxFiles || [...files.values()].some((blob) => blob.size > 20 * 1024 * 1024) ||
+      [...files.values()].reduce((sum, blob) => sum + blob.size, 0) >= maxUpload) throw new SiteError('UPLOAD_TOO_LARGE');
+  const manifest = publishManifestSchema.safeParse({
+    protocol: PROTOCOL_VERSION, jobId, deviceId: device.deviceId, deviceEpoch: 0, kind: 'post',
+    target: { documentId: target.documentId, notebookId: target.notebookId,
+      scope: target.hpath === '/' ? 'notebook' : 'tree', rootPath: target.hpath },
+    baseRevisionId: null,
+    sourceUpdatedAt: Math.max(0, ...sources.map((source) => source.sourceUpdatedAt)),
+    documents,
+  });
+  if (!manifest.success) throw new SiteError('INVALID_MANIFEST');
+  const json = JSON.stringify(manifest.data);
+  if (new Blob([json]).size > 1024 * 1024) throw new SiteError('UPLOAD_TOO_LARGE');
+  const form = new FormData();
+  form.set('manifest', json);
+  for (const [path, blob] of files) form.append('file', blob, path);
+  return { jobId, form };
+}

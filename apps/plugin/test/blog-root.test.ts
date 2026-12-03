@@ -57,3 +57,15 @@ it('确认链接只指向已绑定站点的博客根目录页', () => {
   expect(url.searchParams.get('path')).toBe(parent);
   expect(url.searchParams.get('name')).toBe('随笔');
 });
+
+it('发布根目录同时解析内部路径和人类路径，笔记本根用自身作为目标', async () => {
+  const { resolvePublishRoot } = await import('../src/blog-root.js');
+  expect(await resolvePublishRoot({ kind: 'notebook', id: '', notebookId }))
+    .toEqual({ documentId: notebookId, notebookId, path: '/', hpath: '/' });
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(kernel({ notebook: notebookId, path: `${parent}/${docId}.sy` }))
+    .mockResolvedValueOnce(kernel('/知识库/随笔'))
+    .mockResolvedValueOnce(kernel('/知识库/随笔/工作记录'));
+  expect(await resolvePublishRoot({ kind: 'doc', id: docId, notebookId }, transport))
+    .toEqual({ documentId: docId, notebookId, path: `${parent}/${docId}`, hpath: '/知识库/随笔/工作记录' });
+});

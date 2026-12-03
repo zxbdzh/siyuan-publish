@@ -1,6 +1,8 @@
 import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
-import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, type DocTreeTarget } from './blog-root.js';
-import { prepareShare, type PreparedShare } from './publish.js';
+import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
+import { readDraft, setDraft } from './blog-draft.js';
+import { fetchBlogTree, scanBlogTree } from './blog-tree.js';
+import { preparePostBatch, prepareShare, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
 import { PublishSite, SiteError, type Pairing } from './site.js';
 import { exportDocument } from './siyuan-document.js';
@@ -58,17 +60,26 @@ export default class SiyuanPublish extends Plugin {
   private readonly transport = createSiyuanTransport();
   private pending: PreparedShare | undefined;
   private busy = false;
+  private blogBusy = false;
 
   onload() {
     this.addTopBar({ id: 'siyuan-publish', title: label, icon: 'iconShare', callback: () => this.openForCurrentDocument(), position: 'right' });
     this.addCommand({ langKey: 'publish-current-document', langText: label, callback: (context) => {
       this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle));
     } });
-    // 文档树右键是博客根目录的日常入口；事件可能由思源多次触发，回调必须可重入。
+    // 文档树右键是博客日常入口；事件可能由思源多次触发，回调必须可重入。
     this.eventBus.on('open-menu-doctree', (event) => {
       const target = docTreeTarget(event.detail);
       if (!target) return;
       event.detail.menu.addItem({ label: '设为博客根目录', icon: 'iconFile', click: () => void this.addBlogRoot(target) });
+      event.detail.menu.addItem({ label: '发布到博客（含子文档）', icon: 'iconUpload',
+        click: () => void this.publishTree(target) });
+      if (target.kind !== 'doc') return;
+      // 菜单先出现，草稿状态异步补齐后再追加切换项。
+      void readDraft(target.id, this.transport).then((draft) => {
+        event.detail.menu.addItem({ label: draft ? '取消博客草稿' : '标记为博客草稿', icon: 'iconDraft',
+          click: () => void this.toggleDraft(target.id, !draft) });
+      }).catch(() => undefined);
     });
   }
 
@@ -102,6 +113,58 @@ export default class SiyuanPublish extends Plugin {
 
   private openForCurrentDocument() {
     this.open(documentTarget(getActiveEditor()?.protyle));
+  }
+
+  private async toggleDraft(documentId: string, draft: boolean) {
+    try {
+      await setDraft(documentId, draft, this.transport);
+      showMessage(draft ? '已标记为博客草稿，整棵子树暂停发布。' : '已取消博客草稿。');
+    } catch (error) {
+      showMessage(errorText(error), 4_000, 'error');
+    }
+  }
+
+  /** 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。 */
+  private async publishTree(target: DocTreeTarget) {
+    if (this.blogBusy) return;
+    const { origin, device } = this.session.current;
+    if (!origin) { showMessage('请先打开「发布当前文档」保存发布站地址。', 4_000, 'error'); return; }
+    if (!device) { showMessage('请先在「发布当前文档」中绑定设备。', 4_000, 'error'); return; }
+    this.blogBusy = true;
+    try {
+      const root = await resolvePublishRoot(target, this.transport);
+      showMessage('正在扫描文档树…');
+      const scanned = scanBlogTree(await fetchBlogTree(target.notebookId, this.transport), root.path);
+      const docs = scanned.filter((doc) => !doc.draft);
+      if (!docs.length) throw new Error('这个根目录下没有可发布的文档（可能都被标记为草稿）。');
+      const skipped = scanned.length - docs.length;
+      const sources = [];
+      for (const [index, doc] of docs.entries()) {
+        showMessage(`正在导出 ${index + 1}/${docs.length}：${doc.title}`);
+        sources.push(await exportDocument(doc.id, target.notebookId, this.transport));
+      }
+      const site = new PublishSite(origin, this.transport);
+      await site.checkDevice(device);
+      const batch = await preparePostBatch(sources, root, device);
+      this.session.track(batch.jobId);
+      showMessage('正在上传正文和附件…');
+      await site.submitShare(device, batch);
+      const end = Date.now() + 120_000;
+      while (Date.now() < end) {
+        const result = await site.getJob(device, batch.jobId);
+        if (result.state === 'done' && 'posts' in result) {
+          showMessage(`已发布 ${result.posts.length} 篇${skipped ? `，跳过 ${skipped} 篇草稿` : ''}。`, 6_000);
+          return;
+        }
+        if (result.state === 'failed') throw new SiteError(result.errorCode);
+        await wait(1_500);
+      }
+      throw new SiteError('POLL_TIMEOUT');
+    } catch (error) {
+      showMessage(errorText(error), 5_000, 'error');
+    } finally {
+      this.blogBusy = false;
+    }
   }
 
   private open(target?: DocumentTarget) {
@@ -177,8 +240,9 @@ export default class SiyuanPublish extends Plugin {
           if (!alive()) return;
           if (result.state === 'done') {
             terminal = true;
-            link.value = result.shareUrl;
-            say('发布成功，分享链接已可访问。');
+            // 文档树批量发布不经过这个面板；这里只处理单篇分享链接。
+            link.value = 'shareUrl' in result ? result.shareUrl : '';
+            say('posts' in result ? `已发布 ${result.posts.length} 篇文章。` : '发布成功，分享链接已可访问。');
             return;
           }
           if (result.state === 'failed') {

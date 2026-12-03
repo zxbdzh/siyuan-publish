@@ -4,7 +4,11 @@ const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export type Device = { deviceId: string; deviceToken: string };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
-export type JobStatus = { state: 'queued' | 'running' } | { state: 'done'; shareUrl: string } | { state: 'failed'; errorCode: string };
+export type PostResult = { documentId: string; alias: string; url: string };
+export type JobStatus = { state: 'queued' | 'running' }
+  | { state: 'done'; shareUrl: string }
+  | { state: 'done'; posts: PostResult[] }
+  | { state: 'failed'; errorCode: string };
 
 const messages: Record<string, string> = {
   AUTH_REQUIRED: '设备授权无效，请重新绑定。',
@@ -72,12 +76,24 @@ export class PublishSite {
 
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
-    const { jobId: returnedId, state, shareUrl, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
+    const { jobId: returnedId, state, shareUrl, posts, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
       headers: this.authorization(device),
     });
     if (returnedId !== jobId) throw new SiteError('INVALID_RESPONSE');
     if (state === 'queued' || state === 'running') return { state };
     if (state === 'failed') return { state, errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' };
+    if (state === 'done' && Array.isArray(posts)) {
+      // 地址必须是本站 /blog/<alias>，避免把设备凭据之外的数据当成结果。
+      const parsed = posts.map((entry: unknown) => {
+        const { documentId, alias, url } = (entry ?? {}) as Record<string, unknown>;
+        const link = typeof url === 'string' ? URL.parse(url, this.origin) : undefined;
+        if (typeof documentId !== 'string' || typeof alias !== 'string' ||
+            link?.origin !== this.origin || link.pathname !== `/blog/${alias}` ||
+            link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
+        return { documentId, alias, url: link.href };
+      });
+      return { state, posts: parsed };
+    }
     if (state === 'done' && typeof shareUrl === 'string') {
       const link = URL.parse(shareUrl, this.origin);
       if (link?.origin === this.origin && /^\/p\/[\w-]{22}$/.test(link.pathname) &&
