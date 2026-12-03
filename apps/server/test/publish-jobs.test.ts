@@ -95,7 +95,7 @@ async function finished(id: string, origin?: string) {
 
 it('设备上传后得到分享链接，访客立即可阅读处理后的正文', async () => {
   const manifest = fixture();
-  const body = Buffer.from('<h2 id="intro">合成正文</h2><script>应移除</script><a href="siyuan://blocks/20261203120000-g2p4zkn">本地引用</a>');
+  const body = Buffer.from('<h2 id="intro">合成正文</h2><script>应移除</script><a href="siyuan://blocks/20261203120000-g2p4zkn">本地引用</a><table><tr><th scope="col">日期</th></tr><tr><td>周六</td></tr></table>');
   manifest.documents[0]!.digest = digest(body);
   manifest.documents[0]!.title = '合成文档 <示例>';
   const accepted = await upload(manifest, [{ ...files[0]!, bytes: body }, files[1]!]);
@@ -110,6 +110,10 @@ it('设备上传后得到分享链接，访客立即可阅读处理后的正文'
   expect(page.body).toContain('<h2 id="article-intro">合成正文</h2>');
   expect(page.body).toContain('<span class="ref-unavailable">本地引用</span>');
   expect(page.body).not.toContain('应移除');
+  const $ = load(page.body);
+  const table = $('main [role="region"][tabindex="0"][aria-label="表格"] table');
+  expect(table.find('th[scope="col"]').text()).toBe('日期');
+  expect(table.find('td').text()).toBe('周六');
 });
 
 it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', async () => {
