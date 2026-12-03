@@ -9,6 +9,9 @@ services:
     environment:
       NODE_ENV: production
       SITE_URL: ${SITE_URL:-https://publish.example.com}
+      # 未提供时仍可启动健康检查，初始化页面会提示缺少登录配置。
+      GITHUB_CLIENT_ID:
+      GITHUB_CLIENT_SECRET:
       DATA_DIR: /data
       LOG_LEVEL: info
     volumes:

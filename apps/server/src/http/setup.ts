@@ -3,7 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 
-const LOGIN_PATTERN = /^[A-Za-z0-9-]{1,39}$/;
+export const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9-]{1,39}$/;
+export const SETUP_COMPLETE_PAGE = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>初始化完成</title><h1>初始化完成</h1><p><a href="/auth/github">使用 GitHub 登录</a></p></html>';
 
 export function registerSetupRoutes(app: FastifyInstance, db: AppDatabase, config: Config, setupToken: string): void {
   app.get('/setup', async (_request, reply) => {
@@ -27,13 +28,13 @@ document.querySelector('#setup').addEventListener('submit', async (event) => {
 
   app.get('/setup/complete', async (_request, reply) => {
     if (!isSetupComplete(db)) return reply.code(404).send();
-    return reply.type('text/html; charset=utf-8').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>初始化完成</title><h1>初始化完成</h1><p>请等待 GitHub 登录入口开放。</p></html>');
+    return reply.type('text/html; charset=utf-8').send(SETUP_COMPLETE_PAGE);
   });
 
   app.post<{ Body: unknown }>('/api/setup', async (request, reply) => {
     if (isSetupComplete(db)) return reply.code(409).send({ code: 'SETUP_COMPLETE', message: '初始化已完成' });
     if (!isSetupPayload(request.body)) return reply.code(403).send({ code: 'SETUP_TOKEN_INVALID', message: 'Setup 令牌无效或已过期' });
-    if (typeof request.body.githubLogin !== 'string' || !LOGIN_PATTERN.test(request.body.githubLogin)) {
+    if (typeof request.body.githubLogin !== 'string' || !GITHUB_LOGIN_PATTERN.test(request.body.githubLogin)) {
       return reply.code(400).send({ code: 'INVALID_GITHUB_LOGIN', message: 'GitHub 登录名格式无效' });
     }
     if (!config.siteUrl || !config.githubClientId || !config.githubClientSecret) {
@@ -61,6 +62,6 @@ document.querySelector('#setup').addEventListener('submit', async (event) => {
   }
 }
 
-function isSetupComplete(db: AppDatabase): boolean {
+export function isSetupComplete(db: AppDatabase): boolean {
   return db.prepare("SELECT 1 FROM site_settings WHERE key = 'setup_complete' AND value = 'true'").get() !== undefined;
 }

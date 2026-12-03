@@ -1,23 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import Fastify, {
+  LogController,
   type FastifyError,
   type FastifyInstance,
   type FastifyServerOptions,
 } from 'fastify';
 import type { Config } from './config.js';
 import type { AppDatabase } from './db.js';
-import { registerSetupRoutes } from './http/setup.js';
+import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-auth.js';
+import { isSetupComplete, registerSetupRoutes, SETUP_COMPLETE_PAGE } from './http/setup.js';
 
 export const SERVER_VERSION = '0.1.0';
-
-function isSetupComplete(db: AppDatabase): boolean {
-  return db.prepare("SELECT 1 FROM site_settings WHERE key = 'setup_complete' AND value = 'true'").get() !== undefined;
-}
 
 export type BuildAppOptions = {
   config: Config;
   db: AppDatabase;
   setupToken: string;
+  githubFetch?: typeof fetch;
   logger?: FastifyServerOptions['logger'];
   /** 生产环境传入 pino 实例；Fastify 5 要求实例走 loggerInstance，而不是 logger。 */
   loggerInstance?: FastifyServerOptions['loggerInstance'];
@@ -29,6 +28,10 @@ export type BuildAppOptions = {
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const fastifyOptions: FastifyServerOptions = {
+    // GitHub 把授权码和 state 放进回调地址，不能记录完整 URL。
+    logController: new LogController({
+      disableRequestLogging: (request) => request.url.split('?')[0] === GITHUB_CALLBACK_PATH,
+    }),
     genReqId: (request) => {
       const header = request.headers['x-request-id'];
       return typeof header === 'string' && header.length > 0 ? header : randomUUID();
@@ -44,21 +47,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.addHook('onRequest', async (request, reply) => {
     const pathname = request.url.split('?')[0] ?? '';
-    if (isSetupComplete(options.db)) {
-      if (request.method === 'GET' && pathname === '/') {
-        return reply.type('text/html; charset=utf-8').send('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>初始化完成</title><h1>初始化完成</h1><p>请等待 GitHub 登录入口开放。</p></html>');
-      }
-      return;
-    }
-    if (pathname === '/setup/complete') return;
-    if (['/setup', '/api/setup', '/healthz'].includes(pathname)) return;
-    if (request.method === 'GET' && request.url === '/') {
-      return reply.redirect('/setup');
-    }
-    return reply.redirect('/setup');
+    if (['/setup', '/setup/complete', '/api/setup', '/healthz'].includes(pathname)) return;
+    if (!isSetupComplete(options.db)) return reply.redirect('/setup');
   });
 
+  app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(SETUP_COMPLETE_PAGE));
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
+  registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('x-request-id', request.id);
