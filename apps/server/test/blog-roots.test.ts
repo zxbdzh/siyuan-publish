@@ -81,3 +81,15 @@ it('私有配置仅供作者读取，同源 JSON 写入才可添加根目录', a
   expect(whole.json().data.path).toBe('/');
   expect((await add('/', payload.navName)).statusCode).toBe(409);
 });
+
+it('作者管理提供博客根目录入口，访客打开该页需要先登录', async () => {
+  const unauthenticated = await app.inject('/admin/blog-roots');
+  expect(unauthenticated.statusCode).toBe(302);
+  expect(unauthenticated.headers.location).toBe('/auth/github?next=blog-roots');
+  const admin = await app.inject({ url: '/admin', headers: { cookie } });
+  expect(admin.body).toContain('href="/admin/blog-roots"');
+  const page = await app.inject({ url: '/admin/blog-roots', headers: { cookie } });
+  expect(page.statusCode).toBe(200);
+  expect(page.headers['cache-control']).toBe('no-store');
+  expect(page.body).toContain('<h1>博客根目录</h1>');
+});

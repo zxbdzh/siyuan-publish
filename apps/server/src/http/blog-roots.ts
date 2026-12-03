@@ -5,6 +5,8 @@ import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
 import { blogRootsOverlap, normalizeBlogPath, type BlogRootScope } from '../publish/blog-coverage.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
+import { randomToken } from './auth-tokens.js';
+import { blogRootManagementPage } from './blog-root-page.js';
 
 const rootFields = z.object({
   navName: z.string().trim().min(1).max(100),
@@ -57,6 +59,14 @@ export function registerBlogRootRoutes(app: FastifyInstance, db: AppDatabase,
     }
     return undefined;
   }
+
+  app.get('/admin/blog-roots', async (request, reply) => {
+    reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
+    if (!authorAuth.getAuthor(request)) return reply.redirect('/auth/github?next=blog-roots');
+    const nonce = randomToken();
+    return reply.header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
+      .type('text/html; charset=utf-8').send(blogRootManagementPage(nonce));
+  });
 
   app.get('/api/blog-roots', async (request, reply) => {
     if (requireAuthor(request, reply)) return reply;

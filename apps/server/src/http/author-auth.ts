@@ -29,7 +29,7 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
   const sessionCookie = secure ? '__Host-siyuan-session' : 'siyuan-session';
   const stateCookie = secure ? '__Host-siyuan-oauth' : 'siyuan-oauth';
   // 单实例只保留短期登录请求，重启后须重新发起；限制数量避免匿名入口无限占用内存。
-  const pending = new Map<string, { verifierHash: string; expiresAt: number; destination: '/admin' | '/admin/devices' }>();
+  const pending = new Map<string, { verifierHash: string; expiresAt: number; destination: '/admin' | '/admin/devices' | '/admin/blog-roots' }>();
 
   function setCookie(reply: FastifyReply, name: string, value: string, maxAge: number): void {
     reply.header('set-cookie', `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
@@ -99,7 +99,8 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     const verifier = randomToken();
     const verifierHash = hashToken(verifier);
     // 只允许回到站内固定页面，回调不接受任意跳转地址。
-    const destination = request.query.next === 'devices' ? '/admin/devices' : '/admin';
+    const destination = request.query.next === 'devices' ? '/admin/devices'
+      : request.query.next === 'blog-roots' ? '/admin/blog-roots' : '/admin';
     pending.set(hashToken(state), { verifierHash, expiresAt: now + STATE_TTL_SECONDS * 1000, destination });
     setCookie(reply, stateCookie, verifier, STATE_TTL_SECONDS);
 
@@ -195,7 +196,8 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     return reply.type('text/html; charset=utf-8').send(`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>作者管理</title><h1>作者管理</h1><p>已登录 GitHub：${author.login}</p>
-<p><a href="/admin/devices">设备授权与管理</a></p>
+<nav aria-label="作者管理"><p><a href="/admin/devices">设备授权与管理</a></p>
+<p><a href="/admin/blog-roots">博客根目录</a></p></nav>
 <button id="logout" type="button">退出登录</button><p id="result" role="status"></p>
 <script nonce="${nonce}">
 const button = document.querySelector('#logout');
