@@ -1,6 +1,6 @@
 # 思源发布站
 
-思源笔记的分享与博客发布产品。设计与实现计划已确认，当前处于 M0 基础设施阶段。
+思源笔记的分享与博客发布产品。设计与实现计划已确认；已完成 M0、M1 与 M2 的博客根目录、文档树发布，正在实现阅读页样式（M2-3）。
 
 ## 设计资料
 
@@ -27,6 +27,23 @@ pnpm dev:server
 
 如果 Windows 终端里的中文日志乱码，在同一个窗口先运行 `chcp 65001`，再启动服务。
 
+### 导入思源样式资源
+
+阅读页复用思源自身的基础样式与主题。首次部署或升级思源后执行一次：
+
+```bash
+pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan" --data ./data
+```
+
+需要跟随市场安装的主题（如 Neo）时追加 `--theme`：
+
+```bash
+pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan" \
+  --theme neo="<思源工作区>/conf/appearance/themes/neo" --data ./data
+```
+
+资源按内容哈希写入 `<数据目录>/static/`，当前版本记录在 `static/manifest.json`，`/static/...` 直接对外提供。容器部署时对挂载的数据目录执行同一命令，或在容器内运行 `node dist/cli/import-static.js`（需把思源目录挂载进容器）。旧的哈希目录会保留，便于回滚。
+
 ### 配置作者登录
 
 1. [创建 GitHub OAuth App](https://github.com/settings/applications/new)。Homepage URL 填站点根地址，Authorization callback URL 填 `https://你的站点域名/auth/github/callback`。在本机开发时，回调使用实际地址和端口，例如 `http://127.0.0.1:18088/auth/github/callback`。
@@ -35,4 +52,4 @@ pnpm dev:server
 
 如果使用反向代理，请在 `/auth/github/callback` 的访问日志中省略查询参数，避免记录 GitHub 授权码。
 
-M0 已提供 workspace、共享发布协议、服务骨架、数据库迁移、插件包边界和容器配置。`linux/amd64` 和 `linux/arm64` 镜像均已通过构建和健康检查。GitHub Actions 首次运行待确认。
+M0—M2 已完成可运行切片：工作区与容器、单篇分享与设备授权、博客根目录、文档树发布与草稿继承。阅读页主题、博客首页与搜索订阅在后续里程碑实现。

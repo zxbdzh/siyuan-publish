@@ -12,6 +12,7 @@ import { registerBlogRootRoutes } from './http/blog-roots.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
 import { registerShareRoutes } from './http/shares.js';
+import { registerStaticRoutes } from './http/static.js';
 import { registerShareJobs } from './publish/share-jobs.js';
 import { isSetupComplete, registerSetupRoutes, SETUP_COMPLETE_PAGE } from './http/setup.js';
 
@@ -64,6 +65,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir);
   registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs);
   registerShareRoutes(app, options.db, options.config.dataDir, authorAuth);
+  registerStaticRoutes(app, options.config.dataDir);
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('x-request-id', request.id);
