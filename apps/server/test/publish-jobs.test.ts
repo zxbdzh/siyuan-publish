@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { load } from 'cheerio';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -26,11 +28,11 @@ function addDevice() {
   return { id, authorization: `Bearer ${token}` };
 }
 
-function fixture() {
+function fixture(baseRevisionId: string | null = null) {
   return {
     protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
     target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/' },
-    baseRevisionId: null, sourceUpdatedAt: 1000,
+    baseRevisionId, sourceUpdatedAt: 1000,
     documents: [{ documentId, title: '合成文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
       digest: digest(html), assets: [{ path: 'assets/pixel.png', size: png.length, hash: digest(png), mime: 'image/png' }],
       sourceUpdatedAt: 1000 }],
@@ -79,15 +81,149 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
-it('完整的单篇分享上传获受理，设备可查询排队状态', async () => {
+async function finished(id: string, origin?: string) {
+  let data;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    const response = origin ? await fetch(`${origin}${api}/${id}`, { headers: { authorization: authorDevice.authorization } }) : await statusFor(id);
+    expect('status' in response ? response.status : response.statusCode).toBe(200);
+    data = (await response.json()).data;
+    if (!['queued', 'running'].includes(data.state)) return data;
+    await delay(20);
+  }
+  throw new Error(`任务未结束：${JSON.stringify(data)}`);
+}
+
+it('设备上传后得到分享链接，访客立即可阅读处理后的正文', async () => {
+  const manifest = fixture();
+  const body = Buffer.from('<h2 id="intro">合成正文</h2><script>应移除</script><a href="siyuan://blocks/20261203120000-g2p4zkn">本地引用</a>');
+  manifest.documents[0]!.digest = digest(body);
+  manifest.documents[0]!.title = '合成文档 <示例>';
+  const accepted = await upload(manifest, [{ ...files[0]!, bytes: body }, files[1]!]);
+  expect(accepted.json().data).toEqual({ jobId: manifest.jobId, state: 'queued' });
+  const result = await finished(manifest.jobId);
+  expect(result).toMatchObject({ state: 'done', revisionId: expect.any(String), publicationId: expect.any(String),
+    shareUrl: expect.stringMatching(/^https:\/\/publish\.example\.test\/p\/[\w-]{22}$/) });
+  const page = await app.inject(new URL(result.shareUrl).pathname);
+  expect(page.statusCode).toBe(200);
+  expect(page.headers).toMatchObject({ 'cache-control': 'private, no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
+  expect(page.body).toContain('合成文档 &lt;示例&gt;');
+  expect(page.body).toContain('<h2 id="article-intro">合成正文</h2>');
+  expect(page.body).toContain('<span class="ref-unavailable">本地引用</span>');
+  expect(page.body).not.toContain('应移除');
+});
+
+it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', async () => {
+  const first = fixture();
+  expect((await upload(first)).statusCode).toBe(202);
+  const original = await finished(first.jobId);
+  expect(original.state).toBe('done');
+  const originalUrl = new URL(original.shareUrl).pathname;
+
+  const separate = fixture();
+  separate.documents[0]!.title = '另一条固定分享';
+  expect((await upload(separate)).statusCode).toBe(202);
+  const second = await finished(separate.jobId);
+  expect(second.shareUrl).not.toBe(original.shareUrl);
+  expect((await app.inject(originalUrl)).body).not.toContain('另一条固定分享');
+
+  const update = fixture(original.revisionId);
+  update.documents[0]!.title = '替换第一条分享';
+  expect((await upload(update)).statusCode).toBe(202);
+  const updated = await finished(update.jobId);
+  expect(updated).toMatchObject({ state: 'done', shareUrl: original.shareUrl, publicationId: original.publicationId });
+  expect(updated.revisionId).not.toBe(original.revisionId);
+  expect(await finished(first.jobId)).toEqual(original);
+  expect((await app.inject(originalUrl)).body).toContain('替换第一条分享');
+  expect((await app.inject(new URL(second.shareUrl).pathname)).body).toContain('另一条固定分享');
+
+  const unchanged = { ...update, jobId: randomUUID(), baseRevisionId: updated.revisionId };
+  expect((await upload(unchanged)).statusCode).toBe(202);
+  expect(await finished(unchanged.jobId)).toEqual({ ...updated, jobId: unchanged.jobId });
+});
+
+it('版本提交最后一步失败时，旧正文和附件仍可读取', async () => {
+  const first = fixture();
+  const body = Buffer.from('<p>线上旧正文</p><img src="assets/pixel.png" alt="旧图片">');
+  first.documents[0]!.digest = digest(body);
+  expect((await upload(first, [{ ...files[0]!, bytes: body }, files[1]!])).statusCode).toBe(202);
+  const original = await finished(first.jobId);
+  expect(original.state).toBe('done');
+  const path = new URL(original.shareUrl).pathname;
+  const oldPage = await app.inject(path);
+  const assetUrl = load(oldPage.body)('article img').attr('src')!;
+  expect((await app.inject(assetUrl)).rawPayload).toEqual(png);
+
+  // 在切换当前版本之后注入失败，确认事务能回滚整次更新。
+  db.exec(`CREATE TRIGGER reject_done BEFORE UPDATE OF state ON publish_jobs
+    WHEN NEW.state = 'done' BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END;`);
+  const update = fixture(original.revisionId);
+  update.documents[0]!.assets = [];
+  expect((await upload(update, [files[0]!])).statusCode).toBe(202);
+  expect(await finished(update.jobId)).toEqual({ jobId: update.jobId, state: 'failed',
+    errorCode: 'INTERNAL_ERROR', errorMessage: '发布失败，请重新提交。' });
+  const page = await app.inject(path);
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('线上旧正文');
+  expect((await app.inject(assetUrl)).rawPayload).toEqual(png);
+});
+
+it('附件仅对有权限的当前分享可用，撤销后页面和附件立即失效', async () => {
+  const manifest = fixture();
+  const body = Buffer.from('<img src="assets/pixel.png" alt="合成图片"><a href="assets/notes.html">下载原始附件</a>');
+  const attachment = { path: 'assets/notes.html', type: 'text/html', bytes: Buffer.from('<p>合成附件</p>') };
+  manifest.documents[0]!.digest = digest(body);
+  manifest.documents[0]!.assets.push({ path: attachment.path, size: attachment.bytes.length, hash: digest(attachment.bytes), mime: attachment.type });
+  expect((await upload(manifest, [{ ...files[0]!, bytes: body }, files[1]!, attachment])).statusCode).toBe(202);
+  const result = await finished(manifest.jobId);
+  expect(result.state).toBe('done');
+  const pageUrl = new URL(result.shareUrl).pathname;
+  const $ = load((await app.inject(pageUrl)).body);
+  const imageUrl = $('article img').attr('src')!;
+  const attachmentUrl = $('article a').attr('href')!;
+  const image = await app.inject(imageUrl);
+  expect(image.statusCode).toBe(200);
+  expect(image.headers).toMatchObject({ 'content-type': 'image/png', 'cache-control': 'private, no-store' });
+  expect(image.rawPayload).toEqual(png);
+  const download = await app.inject(attachmentUrl);
+  expect(download.statusCode).toBe(200);
+  expect(download.headers).toMatchObject({ 'content-type': 'application/octet-stream',
+    'content-disposition': "attachment; filename*=UTF-8''notes.html" });
+  expect(download.rawPayload).toEqual(attachment.bytes);
+  expect((await app.inject(imageUrl.split('?')[0]!)).statusCode).toBe(404);
+
+  const other = fixture();
+  other.documents[0]!.assets = [];
+  expect((await upload(other, [files[0]!])).statusCode).toBe(202);
+  const otherResult = await finished(other.jobId);
+  const otherShortId = new URL(otherResult.shareUrl).pathname.split('/').at(-1);
+  expect((await app.inject(`${imageUrl.split('?')[0]}?share=${otherShortId}`)).statusCode).toBe(404);
+
+  const revoke = { method: 'PATCH' as const, url: `/api/shares/${result.publicationId}`, payload: { revoked: true } };
+  expect((await app.inject({ ...revoke, headers: { authorization: authorDevice.authorization } })).statusCode).toBe(401);
+  const token = randomToken();
+  const now = Date.now();
+  db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '42', 'author', ?)").run(now);
+  db.prepare('INSERT INTO admin_sessions (id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
+    .run(randomUUID(), hashToken(token), now, now + 60_000, now);
+  const cookie = `__Host-siyuan-session=${token}`;
+  expect((await app.inject({ ...revoke, headers: { cookie, origin: 'https://elsewhere.test' } })).statusCode).toBe(403);
+  expect((await app.inject({ ...revoke, headers: { cookie, origin: 'https://publish.example.test' } })).statusCode).toBe(200);
+  const removed = await app.inject(pageUrl);
+  expect(removed.statusCode).toBe(404);
+  expect(removed.body).toContain('分享不可用');
+  expect(removed.body).not.toContain('合成文档');
+  expect((await app.inject(imageUrl)).statusCode).toBe(404);
+  expect((await app.inject(attachmentUrl)).statusCode).toBe(404);
+  expect((await app.inject(new URL(otherResult.shareUrl).pathname)).statusCode).toBe(200);
+});
+
+it('完整的单篇分享上传获受理，设备可以轮询到发布完成', async () => {
   const manifest = fixture();
   const response = await upload(manifest);
   expect(response.statusCode).toBe(202);
   expect(response.json()).toMatchObject({ code: 0, data: { jobId: manifest.jobId, state: 'queued' } });
-  const status = await app.inject({ url: `${api}/${manifest.jobId}`, headers: { authorization: authorDevice.authorization } });
-  expect(status.json()).toMatchObject({ code: 0, data: { jobId: manifest.jobId, state: 'queued' } });
-  expect(await readFile(join(dataDir, 'uploads', manifest.jobId, 'docs', 'source.html'))).toEqual(html);
-  expect(await readdir(join(dataDir, 'uploads'))).toEqual([manifest.jobId]);
+  expect(await finished(manifest.jobId)).toMatchObject({ jobId: manifest.jobId, state: 'done' });
+  await expect.poll(pendingUploads).toEqual([]);
 });
 
 it('从真实 HTTP 连接接收标准 FormData 和中文文件路径', async () => {
@@ -104,10 +240,11 @@ it('从真实 HTTP 连接接收标准 FormData 和中文文件路径', async () 
   const response = await fetch(origin + api, { method: 'POST', headers, body: form });
   expect(response.status).toBe(202);
   expect(await response.json()).toMatchObject({ code: 0, data: { jobId: manifest.jobId, state: 'queued' } });
-  const status = await fetch(`${origin}${api}/${manifest.jobId}`, { headers });
-  expect(status.status).toBe(200);
-  expect(await status.json()).toMatchObject({ code: 0, data: { jobId: manifest.jobId, state: 'queued' } });
-  expect(await readFile(join(dataDir, 'uploads', manifest.jobId, asset.path))).toEqual(png);
+  const result = await finished(manifest.jobId, origin);
+  expect(result.state).toBe('done');
+  const page = await fetch(origin + new URL(result.shareUrl).pathname);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain('合成文档');
 });
 
 async function pendingUploads() {
@@ -135,7 +272,7 @@ it('拒绝无效或撤销的设备凭据，并隔离其他设备的查询', asyn
     expect(response.statusCode).toBe(401);
     expect(response.json().code).toBe('DEVICE_REVOKED');
   }
-  expect(await pendingUploads()).toEqual([manifest.jobId]);
+  await expect.poll(pendingUploads).toEqual([]);
 });
 
 it.each([
@@ -180,12 +317,12 @@ it('同设备并发重试返回原任务，幂等键不能改用其他内容', a
   ])];
   expect(use.map((response) => response.statusCode)).toEqual([400, 202, 202]);
   const result = use[1]!.json().data;
-  expect(use[2]!.json().data).toEqual(result);
-  expect(await pendingUploads()).toEqual([result.jobId]);
+  expect(use[2]!.json().data.jobId).toBe(result.jobId);
+  expect(await finished(result.jobId)).toMatchObject({ state: 'done' });
   const conflict = await upload({ ...fixture(), sourceUpdatedAt: 2000 }, files, options);
   expect(conflict.statusCode).toBe(409);
   expect(conflict.json().code).toBe('PUBLISH_JOB_CONFLICT');
-  expect(await pendingUploads()).toEqual([result.jobId]);
+  await expect.poll(pendingUploads).toEqual([]);
 });
 
 it('入队写入失败时清理文件，同一请求可重试', async () => {

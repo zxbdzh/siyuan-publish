@@ -12,16 +12,21 @@ import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
 type Job = { jobId: string; state: string; digest: string | null };
+type JobStatus = Job & { publicationId: string | null; revisionId: string | null; shortId: string | null;
+  errorCode: string | null; errorMessage: string | null };
 const ok = (request: FastifyRequest, { jobId, state }: Job) => ({ code: 0, message: '', data: { jobId, state }, requestId: request.id });
 function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
   reply.code(status);
   return { code, message, data: null, requestId: request.id };
 }
 
-export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string): void {
+export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string,
+  siteUrl: string | undefined, startJobs: () => void): void {
   const root = join(dataDir, 'uploads');
   const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
-  const byOwner = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ? AND device_id = ?');
+  const byOwner = db.prepare(`SELECT j.id AS jobId, j.state, j.digest, j.publication_id AS publicationId,
+    j.revision_id AS revisionId, s.short_id AS shortId, j.error_code AS errorCode, j.error_message AS errorMessage
+    FROM publish_jobs j LEFT JOIN shares s ON s.publication_id = j.publication_id WHERE j.id = ? AND j.device_id = ?`);
   const byKey = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE device_id = ? AND idempotency_key = ?');
   const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
     source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
@@ -83,6 +88,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
         if (result.auth) return authFailure(request, reply, result.auth.status);
         if (!result.job) return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务 ID 或幂等键已用于另一条请求。');
         committed = true;
+        startJobs();
         reply.code(202);
         return ok(request, result.job);
       } catch (error) {
@@ -99,9 +105,18 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       if (auth.error) return auth.error;
       const { deviceId } = auth;
       const id = jobIdSchema.safeParse(request.params.id);
-      const job = id.success ? byOwner.get(id.data.toLowerCase(), deviceId) as Job | undefined : undefined;
+      const job = id.success ? byOwner.get(id.data.toLowerCase(), deviceId) as JobStatus | undefined : undefined;
       if (!job) return fail(request, reply, 404, 'NOT_FOUND', '发布任务不存在。');
-      return ok(request, job);
+      const response = ok(request, job);
+      if (job.state === 'done' && job.shortId) {
+        const path = `/p/${job.shortId}`;
+        return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,
+          shareUrl: siteUrl ? new URL(path, siteUrl).href : path } };
+      }
+      if (job.errorCode) {
+        return { ...response, data: { ...response.data, errorCode: job.errorCode, errorMessage: job.errorMessage } };
+      }
+      return response;
     });
   });
 }

@@ -10,6 +10,8 @@ import type { AppDatabase } from './db.js';
 import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-auth.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
+import { registerShareRoutes } from './http/shares.js';
+import { registerShareJobs } from './publish/share-jobs.js';
 import { isSetupComplete, registerSetupRoutes, SETUP_COMPLETE_PAGE } from './http/setup.js';
 
 export const SERVER_VERSION = '0.1.0';
@@ -30,9 +32,9 @@ export type BuildAppOptions = {
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const fastifyOptions: FastifyServerOptions = {
-    // GitHub 把授权码和 state 放进回调地址，不能记录完整 URL。
+    // GitHub 回调含授权码，分享和资源 URL 含访问凭据，均不能记录完整 URL。
     logController: new LogController({
-      disableRequestLogging: (request) => request.url.split('?')[0] === GITHUB_CALLBACK_PATH,
+      disableRequestLogging: (request) => /^\/(?:p|assets)(?:\/|\?|$)/i.test(request.url) || request.url.split('?')[0] === GITHUB_CALLBACK_PATH,
     }),
     genReqId: (request) => {
       const header = request.headers['x-request-id'];
@@ -57,7 +59,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
-  registerPublishJobRoutes(app, options.db, options.config.dataDir);
+  const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir);
+  registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs);
+  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth);
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('x-request-id', request.id);
