@@ -1,0 +1,188 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildApp } from '../src/app.js';
+import type { Config } from '../src/config.js';
+import { openDatabase, type AppDatabase } from '../src/db.js';
+
+const siteUrl = 'https://publish.example.test';
+const config: Config = {
+  nodeEnv: 'production', host: '127.0.0.1', port: 8080, dataDir: '', logLevel: 'silent',
+  siteUrl, githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+};
+const device = { name: '工作电脑', platform: 'Windows' };
+let dataDir: string;
+let db: AppDatabase;
+let app: ReturnType<typeof buildApp>;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-device-'));
+  db = await openDatabase(dataDir);
+  const githubFetch = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ access_token: 'fixture-access' }))
+    .mockResolvedValueOnce(Response.json({ id: 42, login: 'author' }));
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false, githubFetch });
+  expect((await app.inject({ method: 'POST', url: '/api/setup', payload: { setupToken: 'fixture-setup', githubLogin: 'author' } })).statusCode).toBe(303);
+});
+
+afterEach(async () => {
+  await app.close();
+  db.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+function requestPairing(payload = device, remoteAddress = '127.0.0.1') {
+  return app.inject({ method: 'POST', url: '/api/auth/device/start', payload, remoteAddress });
+}
+
+it('插件可以申请设备授权，并得到用途分离的短码和领取凭据', async () => {
+  const response = await requestPairing();
+  expect(response.statusCode).toBe(201);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.json()).toMatchObject({ code: 0, data: {
+    userCode: expect.stringMatching(/^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/),
+    deviceCode: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+    verificationUrl: 'https://publish.example.test/admin/devices',
+    expiresIn: 600,
+  } });
+  expect(response.json().data.deviceToken).toBeUndefined();
+});
+
+async function authorCookie(loginUrl = '/auth/github', destination = '/admin') {
+  const start = await app.inject(loginUrl);
+  const state = new URL(start.headers.location!).searchParams.get('state');
+  const verifier = String(start.headers['set-cookie']).split(';')[0]!;
+  const callback = await app.inject({
+    url: `/auth/github/callback?state=${state}&code=fixture-code`, headers: { cookie: verifier },
+  });
+  expect(callback.statusCode).toBe(303);
+  expect(callback.headers.location).toBe(destination);
+  const session = [callback.headers['set-cookie']].flat().find((cookie) => cookie?.startsWith('__Host-siyuan-session='));
+  return session!.split(';')[0]!;
+}
+
+async function pairing() {
+  const response = await requestPairing();
+  expect(response.statusCode).toBe(201);
+  return response.json().data as { userCode: string; deviceCode: string; expiresAt: number };
+}
+
+function manage(action: 'preview' | 'approve', userCode: string, cookie?: string, origin = siteUrl) {
+  return app.inject({ method: 'POST', url: `/api/auth/device/${action}`, payload: { userCode },
+    headers: { ...(cookie ? { cookie } : {}), origin },
+  });
+}
+
+function claim(deviceCode: string) {
+  return app.inject({ method: 'POST', url: '/api/auth/device/token', payload: { deviceCode } });
+}
+
+it('作者核对设备后批准，只有原插件可以领取一次令牌', async () => {
+  const pending = await pairing();
+  const waiting = await claim(pending.deviceCode);
+  expect(waiting.statusCode).toBe(409);
+  expect(waiting.json().code).toBe('AUTHORIZATION_PENDING');
+  expect(await claim(pending.userCode)).toMatchObject({ statusCode: 400 });
+  expect((await manage('approve', pending.userCode)).statusCode).toBe(401);
+  const cookie = await authorCookie();
+  expect((await manage('approve', pending.userCode, cookie, 'https://other.example.test')).statusCode).toBe(403);
+  const preview = await manage('preview', pending.userCode.toLowerCase().replace('-', ''), cookie);
+  expect(preview.json()).toMatchObject({ code: 0, data: { ...device, expiresAt: pending.expiresAt } });
+  expect(preview.body).not.toContain(pending.deviceCode);
+  expect((await manage('approve', pending.userCode, cookie)).json()).toMatchObject({ code: 0, data: null });
+  const other = await pairing();
+  expect((await claim(other.deviceCode)).json().code).toBe('AUTHORIZATION_PENDING');
+  const results = await Promise.all([claim(pending.deviceCode), claim(pending.deviceCode)]);
+  expect(results.map((result) => result.statusCode).sort()).toEqual([200, 404]);
+  const issued = results.find((result) => result.statusCode === 200)!;
+  expect(issued.headers['cache-control']).toBe('no-store');
+  expect(issued.json()).toMatchObject({ code: 0, data: {
+    deviceId: expect.any(String), deviceToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+  } });
+  expect(issued.json().data.deviceToken).not.toBe(pending.deviceCode);
+});
+
+it('作者可查看并撤销设备，撤销立即阻止该设备调用接口', async () => {
+  const cookie = await authorCookie();
+  const pending = await pairing();
+  await manage('approve', pending.userCode, cookie);
+  const { deviceId, deviceToken } = (await claim(pending.deviceCode)).json().data;
+  const bearer = `Bearer ${deviceToken}`;
+  const direct = (headers: Record<string, string>) => app.inject({ url: '/api/device/me', headers });
+  const list = (headers: Record<string, string>) => app.inject({ url: '/api/devices', headers });
+  expect((await list({ authorization: bearer })).statusCode).toBe(401);
+  expect((await direct({ cookie })).statusCode).toBe(401);
+  expect((await direct({ authorization: bearer })).json()).toMatchObject({ code: 0, data: {
+    id: deviceId, ...device, autoPublish: false,
+  } });
+  expect((await list({ cookie })).json()).toMatchObject({ code: 0, data: [
+    { id: deviceId, ...device, revokedAt: null },
+  ] });
+  expect((await list({ cookie })).body).not.toContain(deviceToken);
+
+  const other = await pairing({ ...device, name: '备用设备' });
+  await manage('approve', other.userCode, cookie);
+  const otherToken = (await claim(other.deviceCode)).json().data.deviceToken;
+  const revoke = (headers: Record<string, string>) => app.inject({
+    method: 'POST', url: `/api/devices/${deviceId}/revoke`, headers, payload: {},
+  });
+  expect((await revoke({ cookie })).statusCode).toBe(403);
+  expect((await revoke({ authorization: bearer, origin: siteUrl })).statusCode).toBe(401);
+  expect((await revoke({ cookie, origin: siteUrl })).statusCode).toBe(200);
+  expect((await revoke({ cookie, origin: siteUrl })).statusCode).toBe(200);
+  const revoked = await direct({ authorization: bearer });
+  expect(revoked.statusCode).toBe(401);
+  expect(revoked.json().code).toBe('DEVICE_REVOKED');
+  expect((await direct({ authorization: `Bearer ${otherToken}` })).statusCode).toBe(200);
+  expect((await list({ cookie })).json().data).toContainEqual(expect.objectContaining({ id: deviceId, revokedAt: expect.any(Number) }));
+});
+
+it('从设备确认页登录后回到设备管理，并可查看授权表单', async () => {
+  const unauthenticated = await app.inject('/admin/devices');
+  expect(unauthenticated.headers.location).toBe('/auth/github?next=devices');
+  const cookie = await authorCookie(unauthenticated.headers.location, '/admin/devices');
+  const page = await app.inject({ url: '/admin/devices', headers: { cookie } });
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('设备短码');
+  expect(page.body).toContain('已授权设备');
+  expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+});
+
+it('十分钟后无法预览、批准或领取过期的授权', async () => {
+  const cookie = await authorCookie();
+  const pending = await pairing();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(pending.expiresAt);
+  try {
+    expect((await manage('preview', pending.userCode, cookie)).statusCode).toBe(404);
+    expect((await manage('approve', pending.userCode, cookie)).statusCode).toBe(404);
+    expect((await claim(pending.deviceCode)).statusCode).toBe(404);
+    expect((await requestPairing()).statusCode).toBe(201);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('设备写入失败时保留原领取资格，重试仍能绑定', async () => {
+  const cookie = await authorCookie();
+  const pending = await pairing();
+  expect((await manage('approve', pending.userCode, cookie)).statusCode).toBe(200);
+  db.exec(`CREATE TRIGGER reject_device BEFORE INSERT ON devices BEGIN SELECT RAISE(ABORT, 'test'); END;`);
+  expect((await claim(pending.deviceCode)).statusCode).toBe(500);
+  db.exec('DROP TRIGGER reject_device');
+  expect((await claim(pending.deviceCode)).statusCode).toBe(200);
+  expect((await claim(pending.deviceCode)).statusCode).toBe(404);
+});
+
+it('同一来源的未领取请求达到上限后，过期释放名额', async () => {
+  const first = await pairing();
+  for (let i = 1; i < 12; i++) expect((await requestPairing()).statusCode).toBe(201);
+  expect((await requestPairing()).statusCode).toBe(429);
+  expect((await requestPairing(device, '192.0.2.4')).statusCode).toBe(201);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(first.expiresAt + 1000);
+  try {
+    expect((await requestPairing()).statusCode).toBe(201);
+  } finally {
+    clock.mockRestore();
+  }
+});

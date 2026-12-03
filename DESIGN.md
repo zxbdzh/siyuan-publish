@@ -667,9 +667,13 @@ sequenceDiagram
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/auth/device/start` | 插件发起设备授权，返回短码和过期时间 |
-| POST | `/api/auth/device/token` | 插件用短码换一次性设备令牌 |
-| POST | `/api/auth/device/approve` | 作者登录后确认设备 |
+| POST | `/api/auth/device/start` | 插件发起设备授权，返回短码、领取凭据、确认地址和过期时间 |
+| POST | `/api/auth/device/preview` | 作者登录后按短码核对设备名称和平台 |
+| POST | `/api/auth/device/approve` | 作者登录后按短码确认设备 |
+| POST | `/api/auth/device/token` | 原插件凭领取凭据换取设备令牌，只返回一次 |
+| GET | `/api/device/me` | 插件校验设备令牌，读取本机授权状态 |
+| GET | `/api/devices` | 作者查看设备与撤销状态 |
+| POST | `/api/devices/:id/revoke` | 作者撤销指定设备 |
 | GET | `/api/status` | 服务版本、容量、最近备份、未完成任务 |
 | POST | `/api/publish/jobs` | 创建发布任务，支持 `Idempotency-Key` |
 | GET | `/api/publish/jobs/:id` | 查询任务状态、失败原因、发布结果 |
@@ -778,9 +782,9 @@ sequenceDiagram
 ### 12.2 设备授权
 
 1. 插件填写站点地址，请求设备码。
-2. 服务端返回短码和确认地址。
-3. 作者在网页登录 GitHub，确认设备名称和平台。
-4. 服务端生成一次性设备令牌，插件保存。
+2. 服务端返回十分钟有效的短码、确认地址，以及只由插件保存的领取凭据。
+3. 作者在网页登录 GitHub，输入短码，核对设备名称和平台后确认。
+4. 原插件用领取凭据换取设备令牌。令牌只返回一次，由插件保存。
 5. 每台设备可单独撤销；撤销后令牌立即失效。
 6. 新增设备不自动成为自动发布设备，需单独指定（D48）。
 

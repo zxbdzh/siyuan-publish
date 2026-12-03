@@ -50,8 +50,8 @@ describe('数据库迁移', () => {
     first.close();
 
     const second = await openDatabase(dataDir);
-    const count = second.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get() as { n: number };
-    expect(count.n).toBe(1);
+    const applied = second.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all();
+    expect(applied).toEqual(['0001_init.sql', '0002_device_authorizations.sql']);
     second.close();
   });
 });

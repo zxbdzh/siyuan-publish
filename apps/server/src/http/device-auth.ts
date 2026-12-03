@@ -1,0 +1,181 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Config } from '../config.js';
+import type { AppDatabase } from '../db.js';
+import type { registerAuthorAuthRoutes } from './author-auth.js';
+import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
+import { deviceManagementPage } from './device-page.js';
+
+const PAIRING_SECONDS = 600;
+const MAX_PENDING = 256;
+const MAX_PENDING_PER_IP = 12;
+const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const deviceDetails = z.object({
+  name: z.string().trim().min(1).max(80),
+  platform: z.string().trim().min(1).max(40),
+});
+
+const pendingDeviceCode = z.object({ deviceCode: z.string().regex(TOKEN_PATTERN) });
+const userCodeInput = z.object({ userCode: z.string().trim().max(9).toUpperCase()
+  .regex(/^[2-9A-HJ-NP-Z]{4}-?[2-9A-HJ-NP-Z]{4}$/).transform((code) => code.replace('-', '')) });
+type PendingDevice = { name: string; platform: string; expiresAt: number; approvedAt: number | null };
+type AuthorizedDevice = { id: string; name: string; platform: string; autoPublish: number; revokedAt: number | null };
+
+// 后续插件接口共用此检查，每次请求都读取撤销状态。
+export function authenticateDevice(db: AppDatabase, authorization: string | undefined) {
+  const token = authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
+  if (!token) return { status: 'missing' } as const;
+  const device = db.prepare(`SELECT id, name, platform, auto_publish AS autoPublish, revoked_at AS revokedAt
+    FROM devices WHERE token_hash = ?`).get(hashToken(token)) as AuthorizedDevice | undefined;
+  if (!device) return { status: 'missing' } as const;
+  if (device.revokedAt !== null) return { status: 'revoked' } as const;
+  return { status: 'authenticated', device: {
+    id: device.id, name: device.name, platform: device.platform, autoPublish: Boolean(device.autoPublish),
+  } } as const;
+}
+
+export function registerDeviceAuthRoutes(
+  app: FastifyInstance, db: AppDatabase, config: Config, authorAuth: ReturnType<typeof registerAuthorAuthRoutes>,
+): void {
+  const siteUrl = config.siteUrl ? new URL(config.siteUrl) : undefined;
+  const startPairing = db.transaction((device: z.infer<typeof deviceDetails>, requestIp: string) => {
+    const now = Date.now();
+    db.prepare('DELETE FROM device_authorizations WHERE expires_at <= ?').run(now);
+    // 同时限制总量与单来源的未领取请求，避免少量请求占满站点名额。
+    const count = db.prepare(`SELECT COUNT(*) AS total, COUNT(CASE WHEN request_ip = ? THEN 1 END) AS fromIp
+      FROM device_authorizations`).get(requestIp) as { total: number; fromIp: number };
+    if (count.total >= MAX_PENDING || count.fromIp >= MAX_PENDING_PER_IP) return;
+
+    while (true) {
+      const code = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
+      const deviceCode = randomToken();
+      const expiresAt = now + PAIRING_SECONDS * 1000;
+      const result = db.prepare(`INSERT INTO device_authorizations
+        (device_code_hash, user_code_hash, name, platform, request_ip, expires_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_code_hash) DO NOTHING`)
+        .run(hashToken(deviceCode), hashToken(code), device.name, device.platform, requestIp, expiresAt);
+      if (result.changes) return { userCode: `${code.slice(0, 4)}-${code.slice(4)}`, deviceCode, expiresAt };
+    }
+  });
+
+  const findPending = db.prepare(`SELECT name, platform, expires_at AS expiresAt, approved_at AS approvedAt
+    FROM device_authorizations WHERE device_code_hash = ? AND expires_at > ?`);
+  const claimPairing = db.transaction((digest: string) => {
+    const now = Date.now();
+    const pending = findPending.get(digest, now) as PendingDevice | undefined;
+    if (!pending) return { status: 'missing' } as const;
+    if (pending.approvedAt === null) return { status: 'pending' } as const;
+
+    // 创建设备与消费领取凭据必须一起提交，失败时允许原插件重试。
+    const deviceId = randomUUID();
+    const deviceToken = randomToken();
+    db.prepare('INSERT INTO devices (id, name, platform, token_hash, authorized_at) VALUES (?, ?, ?, ?, ?)')
+      .run(deviceId, pending.name, pending.platform, hashToken(deviceToken), now);
+    db.prepare('DELETE FROM device_authorizations WHERE device_code_hash = ?').run(digest);
+    return { status: 'issued', deviceId, deviceToken } as const;
+  });
+
+  function noStore(reply: FastifyReply) {
+    return reply.header('cache-control', 'no-store');
+  }
+
+  function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
+    return reply.code(status).send({ code, message, data: null, requestId: request.id });
+  }
+
+  function ok(request: FastifyRequest, data: unknown) {
+    return { code: 0, message: '', data, requestId: request.id };
+  }
+
+  function missingPairing(request: FastifyRequest, reply: FastifyReply) {
+    return fail(request, reply, 404, 'DEVICE_AUTHORIZATION_NOT_FOUND', '设备授权无效、已过期或已领取。');
+  }
+
+  function requireAuthorWrite(request: FastifyRequest, reply: FastifyReply) {
+    if (!authorAuth.getAuthor(request)) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
+    if (!authorAuth.isSiteJsonWrite(request)) return fail(request, reply, 403, 'CSRF_CHECK_FAILED', '请从本站设备管理页提交。');
+    return undefined;
+  }
+
+  app.post('/api/auth/device/start', { bodyLimit: 4096 }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const device = deviceDetails.safeParse(request.body);
+    if (!device.success) return reply.code(400).send({ code: 'BAD_REQUEST', message: '请提供有效的设备名称和平台。', data: null, requestId: request.id });
+    if (!siteUrl) return reply.code(503).send({ code: 'SITE_URL_REQUIRED', message: '请先配置站点地址。', data: null, requestId: request.id });
+    const pairing = startPairing.immediate(device.data, request.ip);
+    if (!pairing) return reply.header('retry-after', PAIRING_SECONDS).code(429).send({ code: 'RATE_LIMITED', message: '待处理的设备授权过多，请稍后再试。', data: null, requestId: request.id });
+    return reply.code(201).send({ code: 0, message: '', data: {
+      ...pairing, verificationUrl: new URL('/admin/devices', siteUrl).href, expiresIn: PAIRING_SECONDS,
+    }, requestId: request.id });
+  });
+
+  app.post('/api/auth/device/preview', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    if (requireAuthorWrite(request, reply)) return reply;
+    const input = userCodeInput.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请输入八位设备短码。');
+    const pending = db.prepare(`SELECT name, platform, expires_at AS expiresAt FROM device_authorizations
+      WHERE user_code_hash = ? AND expires_at > ? AND approved_at IS NULL`)
+      .get(hashToken(input.data.userCode), Date.now());
+    if (!pending) return missingPairing(request, reply);
+    return ok(request, pending);
+  });
+
+  app.post('/api/auth/device/approve', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    if (requireAuthorWrite(request, reply)) return reply;
+    const input = userCodeInput.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请输入八位设备短码。');
+    const now = Date.now();
+    const changed = db.prepare(`UPDATE device_authorizations SET approved_at = ?
+      WHERE user_code_hash = ? AND expires_at > ? AND approved_at IS NULL`)
+      .run(now, hashToken(input.data.userCode), now);
+    if (!changed.changes) return missingPairing(request, reply);
+    return ok(request, null);
+  });
+
+  app.post('/api/auth/device/token', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    const input = pendingDeviceCode.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '设备领取凭据格式无效。');
+    const result = claimPairing.immediate(hashToken(input.data.deviceCode));
+    if (result.status === 'missing') return missingPairing(request, reply);
+    if (result.status === 'pending') return fail(request, reply, 409, 'AUTHORIZATION_PENDING', '等待作者确认设备。');
+    return ok(request, { deviceId: result.deviceId, deviceToken: result.deviceToken });
+  });
+
+  app.get('/api/device/me', async (request, reply) => {
+    noStore(reply);
+    const result = authenticateDevice(db, request.headers.authorization);
+    if (result.status === 'revoked') return fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。');
+    if (result.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。');
+    db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(Date.now(), result.device.id);
+    return ok(request, result.device);
+  });
+
+  app.get('/admin/devices', async (request, reply) => {
+    noStore(reply).header('referrer-policy', 'no-referrer');
+    if (!authorAuth.getAuthor(request)) return reply.redirect('/auth/github?next=devices');
+    const nonce = randomToken();
+    return reply.header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`)
+      .type('text/html; charset=utf-8').send(deviceManagementPage(nonce));
+  });
+
+  app.get('/api/devices', async (request, reply) => {
+    noStore(reply);
+    if (!authorAuth.getAuthor(request)) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
+    const devices = db.prepare(`SELECT id, name, platform, authorized_at AS authorizedAt, revoked_at AS revokedAt
+      FROM devices ORDER BY authorized_at DESC, id`).all();
+    return ok(request, devices);
+  });
+
+  app.post<{ Params: { id: string } }>('/api/devices/:id/revoke', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    if (requireAuthorWrite(request, reply)) return reply;
+    const result = db.prepare('UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?')
+      .run(Date.now(), request.params.id);
+    if (!result.changes) return fail(request, reply, 404, 'NOT_FOUND', '找不到该设备。');
+    return ok(request, null);
+  });
+}

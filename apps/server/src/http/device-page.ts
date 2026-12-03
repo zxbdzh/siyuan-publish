@@ -1,0 +1,167 @@
+export function deviceManagementPage(nonce: string): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>设备授权与管理</title>
+<style nonce="${nonce}">
+:root { --bg: #f7f7f5; --panel: #fff; --line: #e4e4e0; --text: #171717; --muted: #5c5c56; --accent: #2563eb; --danger: #b42318; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; }
+header { display: flex; align-items: center; min-height: 40px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+a { color: var(--accent); }
+main { max-width: 768px; padding: 20px 24px; margin: auto; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 0; }
+p { margin: 8px 0; }
+.help, .muted { color: var(--muted); }
+section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 20px; }
+form, .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.section-head { justify-content: space-between; }
+input, button { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; font: inherit; background: var(--panel); color: inherit; }
+input { width: 120px; font-family: ui-monospace, monospace; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .6; }
+.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.danger { color: var(--danger); }
+.preview { padding: 8px 0; }
+.table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { color: var(--muted); font-size: 11px; }
+th:nth-child(n+3), td:nth-child(n+3) { white-space: nowrap; }
+</style>
+<header><a href="/admin">返回作者管理</a></header>
+<main>
+<h1>设备授权与管理</h1>
+<p class="help">输入思源插件显示的八位短码，核对设备后再授权。</p>
+<section aria-label="授权设备">
+<form id="lookup">
+  <label for="user-code">设备短码</label>
+  <input id="user-code" autocomplete="off" spellcheck="false" maxlength="9" required>
+  <button id="lookup-button" type="submit">核对设备</button>
+</form>
+<div class="preview" id="preview" hidden>
+  <p id="device-detail"></p>
+  <button class="primary" id="approve" type="button">确认授权</button>
+</div>
+<p id="pairing-status" role="status"></p>
+</section>
+<section aria-labelledby="device-list-title">
+<div class="section-head"><h2 id="device-list-title">已授权设备</h2><button id="refresh" type="button">刷新列表</button></div>
+<div class="table"><table>
+<thead><tr><th scope="col">设备</th><th scope="col">平台</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+<tbody id="devices"></tbody>
+</table></div>
+<p class="muted" id="list-status" role="status"></p>
+</section>
+</main>
+<script nonce="${nonce}">
+const codeField = document.querySelector('#user-code');
+const preview = document.querySelector('#preview');
+const pairingStatus = document.querySelector('#pairing-status');
+const listStatus = document.querySelector('#list-status');
+const lookupButton = document.querySelector('#lookup-button');
+const approveButton = document.querySelector('#approve');
+const refreshButton = document.querySelector('#refresh');
+let checkedCode;
+
+async function api(url, payload) {
+  const options = payload === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+  };
+  const response = await fetch(url, options);
+  if (response.status === 401) throw new Error('登录已过期，请返回作者管理重新登录。');
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || '请求未完成，请重试。');
+  return result.data;
+}
+
+async function refresh() {
+  refreshButton.disabled = true;
+  try {
+    const devices = await api('/api/devices');
+    const rows = devices.map((device) => {
+      const row = document.createElement('tr');
+      for (const text of [device.name, device.platform, device.revokedAt === null ? '已授权' : '已撤销']) {
+        row.insertCell().textContent = text;
+      }
+      const action = row.insertCell();
+      if (device.revokedAt === null) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'danger';
+        button.textContent = '撤销授权';
+        button.addEventListener('click', async () => {
+          if (!confirm('撤销「' + device.name + '」的授权？此设备将无法继续发布。')) return;
+          button.disabled = true;
+          try {
+            await api('/api/devices/' + encodeURIComponent(device.id) + '/revoke', {});
+            await refresh();
+          } catch (error) {
+            listStatus.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        action.append(button);
+      }
+      return row;
+    });
+    document.querySelector('#devices').replaceChildren(...rows);
+    listStatus.textContent = devices.length ? '' : '设备领取授权后会出现在这里。';
+  } catch (error) {
+    listStatus.textContent = error.message;
+  } finally {
+    refreshButton.disabled = false;
+  }
+}
+
+codeField.addEventListener('input', () => {
+  checkedCode = undefined;
+  preview.hidden = true;
+  pairingStatus.textContent = '';
+});
+document.querySelector('#lookup').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (lookupButton.disabled) return;
+  const code = codeField.value.trim();
+  checkedCode = undefined;
+  preview.hidden = true;
+  pairingStatus.textContent = '';
+  lookupButton.disabled = true;
+  try {
+    const device = await api('/api/auth/device/preview', { userCode: code });
+    // 输入在查询期间发生变化时，丢弃旧短码对应的结果。
+    if (codeField.value.trim() !== code) return;
+    checkedCode = code;
+    document.querySelector('#device-detail').textContent = device.name + ' · ' + device.platform;
+    preview.hidden = false;
+    approveButton.focus();
+  } catch (error) {
+    if (codeField.value.trim() === code) pairingStatus.textContent = error.message;
+  } finally {
+    lookupButton.disabled = false;
+  }
+});
+approveButton.addEventListener('click', async () => {
+  if (!checkedCode) return;
+  approveButton.disabled = codeField.disabled = lookupButton.disabled = true;
+  try {
+    await api('/api/auth/device/approve', { userCode: checkedCode });
+    checkedCode = undefined;
+    codeField.value = '';
+    preview.hidden = true;
+    pairingStatus.textContent = '已确认，请回到思源插件完成绑定。';
+    codeField.focus();
+  } catch (error) {
+    pairingStatus.textContent = error.message;
+  } finally {
+    approveButton.disabled = codeField.disabled = lookupButton.disabled = false;
+    if (preview.hidden) codeField.focus();
+  }
+});
+refreshButton.addEventListener('click', refresh);
+void refresh();
+</script>
+</html>`;
+}
