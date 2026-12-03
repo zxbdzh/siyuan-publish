@@ -13,6 +13,8 @@ const testConfig: Config = {
   dataDir: '',
   logLevel: 'silent',
   siteUrl: undefined,
+  githubClientId: undefined,
+  githubClientSecret: undefined,
 };
 
 let dataDir: string;
@@ -31,7 +33,7 @@ afterEach(async () => {
 
 describe('GET /healthz', () => {
   it('返回服务与数据库状态，并带上请求 ID', async () => {
-    const app = buildApp({ config: testConfig, db, logger: false });
+    const app = buildApp({ config: testConfig, db, setupToken: 'health-test-token', logger: false });
     const response = await app.inject({ method: 'GET', url: '/healthz' });
 
     expect(response.statusCode).toBe(200);
@@ -42,7 +44,7 @@ describe('GET /healthz', () => {
   });
 
   it('保留调用方传入的请求 ID', async () => {
-    const app = buildApp({ config: testConfig, db, logger: false });
+    const app = buildApp({ config: testConfig, db, setupToken: 'health-test-token', logger: false });
     const response = await app.inject({
       method: 'GET',
       url: '/healthz',
