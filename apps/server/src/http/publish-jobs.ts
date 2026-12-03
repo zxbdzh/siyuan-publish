@@ -1,0 +1,107 @@
+import { createHash } from 'node:crypto';
+import { existsSync, renameSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Readable } from 'node:stream';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AppDatabase } from '../db.js';
+import { authenticateDevice } from './device-auth.js';
+import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
+
+const jobIdSchema = z.string().uuid();
+const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
+type Job = { jobId: string; state: string; digest: string | null };
+const ok = (request: FastifyRequest, { jobId, state }: Job) => ({ code: 0, message: '', data: { jobId, state }, requestId: request.id });
+function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
+  reply.code(status);
+  return { code, message, data: null, requestId: request.id };
+}
+
+export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string): void {
+  const root = join(dataDir, 'uploads');
+  const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
+  const byOwner = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ? AND device_id = ?');
+  const byKey = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE device_id = ? AND idempotency_key = ?');
+  const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
+    source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`);
+
+  function requireDevice(request: FastifyRequest, reply: FastifyReply) {
+    reply.header('cache-control', 'no-store');
+    const auth = authenticateDevice(db, request.headers.authorization);
+    return auth.status === 'authenticated' ? { deviceId: auth.device.id } : { error: authFailure(request, reply, auth.status) };
+  }
+
+  function authFailure(request: FastifyRequest, reply: FastifyReply, status: 'revoked' | 'missing') {
+    return status === 'revoked' ? fail(request, reply, 401, 'DEVICE_REVOKED', '此设备的授权已撤销。')
+      : fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。');
+  }
+
+  app.register(async (routes) => {
+    routes.addContentTypeParser('multipart/form-data', (_request, payload, done) => done(null, payload));
+    routes.post('/api/publish/jobs', async (request, reply) => {
+      const auth = requireDevice(request, reply);
+      if (auth.error) return auth.error;
+      const { deviceId } = auth;
+      const contentType = request.headers['content-type'];
+      if (!contentType || !/^multipart\/form-data\s*(?:;|$)/i.test(contentType)) {
+        return fail(request, reply, 415, 'INVALID_MANIFEST', '请用 multipart/form-data 提交清单与文件。');
+      }
+      if (Number(request.headers['content-length']) > MAX_UPLOAD) {
+        return fail(request, reply, 413, 'UPLOAD_TOO_LARGE', '上传超过允许的大小。');
+      }
+      const key = keySchema.optional().safeParse(request.headers['idempotency-key']);
+      if (!key.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '幂等键格式无效。');
+
+      await mkdir(root, { recursive: true });
+      const staging = await mkdtemp(join(root, '.receiving-'));
+      let moved: string | undefined;
+      let committed = false;
+      try {
+        const manifest = await receivePublishUpload(request.body as Readable, contentType, staging, deviceId);
+        const { jobId, ...contents } = manifest;
+        // 清单经共享 schema 归一化，设备可用新的请求 ID 重试原内容。
+        const digest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');
+        await writeFile(join(staging, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
+        const result = db.transaction(() => {
+          // 上传可能耗时；受理时再次确认令牌没有在上传期间撤销。
+          const auth = authenticateDevice(db, request.headers.authorization);
+          if (auth.status !== 'authenticated') return { auth };
+          const existing = key.data === undefined ? undefined : byKey.get(deviceId, key.data) as Job | undefined;
+          if (existing?.digest === digest) return { job: existing };
+          const destination = join(root, jobId);
+          if (existing || byId.get(jobId) || existsSync(destination)) return {};
+          const now = Date.now();
+          // 先使完整目录可用再提交队列；事务失败由外层清除已经改名的目录。
+          insert.run(jobId, deviceId, manifest.deviceEpoch, manifest.baseRevisionId, manifest.sourceUpdatedAt,
+            digest, `uploads/${jobId}`, now, now, key.data ?? null);
+          renameSync(staging, destination);
+          moved = destination;
+          return { job: { jobId, state: 'queued', digest } };
+        }).immediate();
+        if (result.auth) return authFailure(request, reply, result.auth.status);
+        if (!result.job) return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务 ID 或幂等键已用于另一条请求。');
+        committed = true;
+        reply.code(202);
+        return ok(request, result.job);
+      } catch (error) {
+        if (!(error instanceof UploadError)) throw error;
+        return fail(request, reply, error.status, error.status === 413 ? 'UPLOAD_TOO_LARGE' : 'INVALID_MANIFEST', error.message);
+      } finally {
+        // 返回响应对象而不提前 send，确保客户端重试前已清理临时目录。
+        if (!moved || !committed) await rm(moved ?? staging, { recursive: true, force: true, maxRetries: 2 });
+      }
+    });
+
+    routes.get<{ Params: { id: string } }>('/api/publish/jobs/:id', async (request, reply) => {
+      const auth = requireDevice(request, reply);
+      if (auth.error) return auth.error;
+      const { deviceId } = auth;
+      const id = jobIdSchema.safeParse(request.params.id);
+      const job = id.success ? byOwner.get(id.data.toLowerCase(), deviceId) as Job | undefined : undefined;
+      if (!job) return fail(request, reply, 404, 'NOT_FOUND', '发布任务不存在。');
+      return ok(request, job);
+    });
+  });
+}

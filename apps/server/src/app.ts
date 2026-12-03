@@ -9,6 +9,7 @@ import type { Config } from './config.js';
 import type { AppDatabase } from './db.js';
 import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-auth.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
+import { registerPublishJobRoutes } from './http/publish-jobs.js';
 import { isSetupComplete, registerSetupRoutes, SETUP_COMPLETE_PAGE } from './http/setup.js';
 
 export const SERVER_VERSION = '0.1.0';
@@ -56,6 +57,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
+  registerPublishJobRoutes(app, options.db, options.config.dataDir);
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('x-request-id', request.id);

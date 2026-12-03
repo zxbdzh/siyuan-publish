@@ -690,7 +690,7 @@ sequenceDiagram
 | POST | `/api/setup` | 一次性初始化 |
 | GET | `/healthz` | 健康检查 |
 
-分页统一 `page`、`pageSize`（最大 100），返回 `total`。写接口要求 `Content-Type: application/json`，并校验 `Origin` 或 CSRF 令牌。发布任务创建后立即返回 `202`，插件轮询状态；不保持长连接。
+分页统一 `page`、`pageSize`（最大 100），返回 `total`。管理端 JSON 写接口校验 `Origin` 或 CSRF 令牌。插件使用设备 Bearer 令牌；发布任务创建接口用 `multipart/form-data` 在一次请求内提交 JSON 清单及文件，校验通过并入队后返回 `202`，由插件轮询状态。首批单篇分享的字段、限额与幂等规则见 [M1-4 发布任务接收](docs/superpowers/specs/2026-12-03-m1-4-publish-intake-design.md)。
 
 ## 9. 访问控制
 
