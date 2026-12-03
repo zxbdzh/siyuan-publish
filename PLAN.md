@@ -2,7 +2,7 @@
 
 - 版本：v1 草案
 - 日期：2026-12-03
-- 状态：待确认；确认后从 M0 开始，确认前不编写产品代码
+- 状态：已批准（2026-12-03），从 M0 开始
 - 设计依据：[DESIGN.md](./DESIGN.md) v1（已批准）
 - 需求依据：[requirements.md](./requirements.md) D01—D139
 
@@ -216,3 +216,14 @@ M0-1：初始化仓库脚手架、pnpm workspace、TypeScript strict、Vitest �
 1. 确认本实现计划的里程碑拆分和顺序。
 2. 确认技术选型，尤其是 better-sqlite3、Fastify、cheerio。
 3. 确认后开始 M0；每个里程碑结束做一次验收，不一次性等到最后。
+
+## 10. M0 执行记录（2026-12-03）
+
+- ✅ pnpm workspace、TypeScript strict、ESLint、Vitest 已建立。
+- ✅ shared 包提供发布清单、路径校验、错误码和 API 响应 schema，含 6 个单测。
+- ✅ server 骨架、配置、脱敏日志、统一错误响应和 `/healthz` 已建立。
+- ✅ 数据库迁移 0001 已创建全部 M0 表，重复启动不会重复应用。
+- ✅ `pnpm build`、`pnpm typecheck`、`pnpm test`、`pnpm lint` 通过。
+- ✅ `pnpm deploy` 产物可独立启动并通过健康检查。
+- ⚠️ Docker 守护进程未运行，镜像构建和容器内启动未复测；M0-5 需要在 Docker 可用后补验。
+- ⚠️ GitHub Actions 工作流已写入，但未在本机触发；M0-6 需要首次推送后确认。
