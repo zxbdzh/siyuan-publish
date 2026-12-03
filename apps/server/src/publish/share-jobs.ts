@@ -9,6 +9,8 @@ import { rewriteDocumentLinks } from './html-link-rewriter.js';
 
 type QueuedJob = { id: string; deviceId: string; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
+type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
+  revisionId: string | null; digest: string | null; seq: number | null };
 
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string) {
   const store = createAssetStore(db, dataDir);
@@ -32,9 +34,27 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       source_updated_at, created_at, created_by_device_id, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`);
   const supersede = db.prepare("UPDATE revisions SET state = 'superseded' WHERE id = ?");
   const switchRevision = db.prepare('UPDATE publications SET current_revision_id = ?, updated_at = ? WHERE id = ?');
-  const done = db.prepare("UPDATE publish_jobs SET state = 'done', publication_id = ?, revision_id = ?, updated_at = ? WHERE id = ?");
+  const done = db.prepare("UPDATE publish_jobs SET state = 'done', publication_id = ?, revision_id = ?, result_json = ?, updated_at = ? WHERE id = ?");
   const failed = db.prepare("UPDATE publish_jobs SET state = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?");
   const clearPayload = db.prepare('UPDATE publish_jobs SET payload_path = NULL WHERE id = ?');
+
+  // 博客文章：同一文档只保留一篇（D23），地址在 M2-2 先用文档 ID 兜底。
+  const currentPost = db.prepare(`SELECT p.id AS publicationId, po.alias, po.status,
+      r.id AS revisionId, r.digest, r.seq
+    FROM publications p JOIN posts po ON po.publication_id = p.id
+    LEFT JOIN revisions r ON r.id = p.current_revision_id
+    WHERE p.kind = 'post' AND p.document_id = ?`);
+  const createPostPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'post', ?, ?, ?)");
+  const createPost = db.prepare("INSERT INTO posts (publication_id, alias, status, first_published_at, updated_at) VALUES (?, ?, 'active', ?, ?)");
+  const activatePost = db.prepare("UPDATE posts SET status = 'active', withdrawn_at = NULL, updated_at = ? WHERE publication_id = ?");
+  const withdrawPost = db.prepare("UPDATE posts SET status = 'withdrawn', withdrawn_at = ?, updated_at = ? WHERE publication_id = ?");
+  const withdrawRevision = db.prepare("UPDATE revisions SET state = 'withdrawn' WHERE id = ?");
+  const restoreRevision = db.prepare("UPDATE revisions SET state = 'active' WHERE id = ?");
+  // 按笔记本取当前文章，路径前缀在内存里比较，避免 hpath 中的 % 被 LIKE 当成通配符。
+  const activePosts = db.prepare(`SELECT po.publication_id AS publicationId, po.alias, p.current_revision_id AS revisionId,
+      d.id AS documentId, d.hpath
+    FROM posts po JOIN publications p ON p.id = po.publication_id JOIN documents d ON d.id = p.document_id
+    WHERE p.kind = 'post' AND d.notebook_id = ? AND po.status = 'active'`);
 
   const commit = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, html: string) => {
     const now = Date.now();
@@ -55,7 +75,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const assetDigests = assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
     const revisionDigest = createHash('sha256').update(JSON.stringify({ title, digest, summary, assetDigests })).digest('hex');
     if (current?.digest === revisionDigest) {
-      done.run(current.publicationId, current.revisionId, now, job.id);
+      done.run(current.publicationId, current.revisionId, null, now, job.id);
       return;
     }
 
@@ -72,8 +92,94 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (current) supersede.run(current.revisionId);
     switchRevision.run(revisionId, now, publicationId);
     // 轮询看到 done 时，访客已经能读到该事务提交的版本。
-    done.run(publicationId, revisionId, now, job.id);
+    done.run(publicationId, revisionId, null, now, job.id);
   });
+
+  /**
+   * 博客批次逐篇提交（D68）：单篇失败只保留该篇旧版，其他篇继续。
+   * 事务边界放在单篇文档上，asset 已在此前写入内容库。
+   */
+  const commitPost = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
+    doc: ReturnType<typeof publishManifestSchema.parse>['documents'][number], html: string) => {
+    const now = Date.now();
+    if (!enabledDevice.get(job.deviceId)) return undefined;
+    const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
+    const assetDigests = doc.assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
+    const revisionDigest = createHash('sha256')
+      .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests })).digest('hex');
+    const publicationId = current?.publicationId ?? randomUUID();
+    const alias = current?.alias ?? doc.documentId;
+
+    saveDocument.run(doc.documentId, manifest.target.notebookId, doc.title, doc.hpath, doc.sourceUpdatedAt, now, now);
+    if (!current) {
+      createPostPublication.run(publicationId, doc.documentId, now, now);
+      createPost.run(publicationId, alias, now, now);
+    } else if (current.status !== 'active') {
+      // 恢复父目录后重新发布：沿用原地址，保留首次发布时间。
+      activatePost.run(now, publicationId);
+    }
+    if (current?.digest !== revisionDigest) {
+      const revisionId = randomUUID();
+      createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, doc.title, html, revisionDigest,
+        doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId);
+      store.addReferences(revisionId, doc.assets);
+      if (current?.revisionId) supersede.run(current.revisionId);
+      switchRevision.run(revisionId, now, publicationId);
+    } else if (current?.revisionId && current.status !== 'active') {
+      // 正文未变但之前被撤下，恢复当前版本即可，不重复建版本。
+      restoreRevision.run(current.revisionId);
+    }
+    return { documentId: doc.documentId, alias };
+  });
+
+  /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
+  const withdrawMissing = db.transaction((manifest: ReturnType<typeof publishManifestSchema.parse>, keep: Set<string>) => {
+    const now = Date.now();
+    // hpath 是发布时记录的人类路径；改名后可能与当前思源树不一致，M2-4 再按稳定地址校正。
+    const rootPath = manifest.target.rootPath;
+    const underRoot = (hpath: string) => rootPath === '/' || hpath === rootPath || hpath.startsWith(`${rootPath}/`);
+    for (const row of activePosts.all(manifest.target.notebookId) as Array<{ publicationId: string; revisionId: string | null;
+      documentId: string; hpath: string }>) {
+      if (keep.has(row.documentId) || !underRoot(row.hpath)) continue;
+      withdrawPost.run(now, now, row.publicationId);
+      if (row.revisionId) withdrawRevision.run(row.revisionId);
+    }
+  });
+
+  /** 逐篇读取正文与附件；单篇读取失败不影响其他篇。 */
+  async function preparePost(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
+    folder: string, doc: ReturnType<typeof publishManifestSchema.parse>['documents'][number]) {
+    if (!doc.htmlPath) throw new Error('博客批次缺少正文文件。');
+    const body = await readFile(join(folder, doc.htmlPath));
+    if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
+    for (const asset of doc.assets) await store.put(join(folder, asset.path), asset);
+    return rewriteDocumentLinks(body.toString('utf8'), doc.assets);
+  }
+
+  async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
+    const posts: Array<{ documentId: string; alias: string }> = [];
+    for (const doc of manifest.documents) {
+      try {
+        const html = await preparePost(job, manifest, folder, doc);
+        const result = commitPost.immediate(job, manifest, doc, html);
+        // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。
+        if (!result) break;
+        posts.push(result);
+      } catch (error) {
+        // 单篇失败只保留该篇旧版；日志仍记录具体原因。
+        app.log.error({ err: error, jobId: job.id, documentId: doc.documentId }, '博客单篇发布失败');
+      }
+    }
+    if (!posts.length) {
+      const revoked = !enabledDevice.get(job.deviceId);
+      if (revoked) failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', Date.now(), job.id);
+      else failed.run('EXPORT_FAILED', '这批文档都未能发布，请检查正文和附件后重试。', Date.now(), job.id);
+      return;
+    }
+    // keep 用整批文档：失败的篇仍保有旧版，不能被当作“已移出”撤下。
+    withdrawMissing.immediate(manifest, new Set(manifest.documents.map((doc) => doc.documentId)));
+    done.run(null, null, JSON.stringify({ posts }), Date.now(), job.id);
+  }
 
   async function execute(job: QueuedJob) {
     const folder = join(dataDir, 'uploads', job.id);
@@ -81,15 +187,20 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       if (job.payloadPath !== `uploads/${job.id}`) throw new Error('发布任务缺少已接收的上传。');
       const manifest = publishManifestSchema.parse(JSON.parse(await readFile(join(folder, 'manifest.json'), 'utf8')));
       const { jobId, ...contents } = manifest;
-      const doc = manifest.documents[0]!;
       // 接收阶段已验证路径及清单格式；摘要把重启后使用的文件绑定到原任务。
-      if (jobId !== job.id || !doc.htmlPath || createHash('sha256').update(JSON.stringify(contents)).digest('hex') !== job.digest) {
+      if (jobId !== job.id || createHash('sha256').update(JSON.stringify(contents)).digest('hex') !== job.digest) {
         throw new Error('发布清单与已接收的任务不符。');
       }
-      const body = await readFile(join(folder, doc.htmlPath));
-      if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
-      for (const asset of doc.assets) await store.put(join(folder, asset.path), asset);
-      commit.immediate(job, manifest, rewriteDocumentLinks(body.toString('utf8'), doc.assets));
+      if (manifest.kind === 'post') {
+        await executePosts(job, manifest, folder);
+      } else {
+        const doc = manifest.documents[0]!;
+        if (!doc.htmlPath) throw new Error('普通分享缺少正文文件。');
+        const body = await readFile(join(folder, doc.htmlPath));
+        if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
+        for (const asset of doc.assets) await store.put(join(folder, asset.path), asset);
+        commit.immediate(job, manifest, rewriteDocumentLinks(body.toString('utf8'), doc.assets));
+      }
     } catch (error) {
       // 文件系统异常可能带绝对路径，客户端只接收稳定错误码和通用说明。
       app.log.error({ err: error, jobId: job.id }, '发布任务失败');

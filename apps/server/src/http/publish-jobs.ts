@@ -13,7 +13,7 @@ const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
 type Job = { jobId: string; state: string; digest: string | null };
 type JobStatus = Job & { publicationId: string | null; revisionId: string | null; shortId: string | null;
-  errorCode: string | null; errorMessage: string | null };
+  resultJson: string | null; errorCode: string | null; errorMessage: string | null };
 const ok = (request: FastifyRequest, { jobId, state }: Job) => ({ code: 0, message: '', data: { jobId, state }, requestId: request.id });
 function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
   reply.code(status);
@@ -25,7 +25,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
   const root = join(dataDir, 'uploads');
   const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
   const byOwner = db.prepare(`SELECT j.id AS jobId, j.state, j.digest, j.publication_id AS publicationId,
-    j.revision_id AS revisionId, s.short_id AS shortId, j.error_code AS errorCode, j.error_message AS errorMessage
+    j.revision_id AS revisionId, j.result_json AS resultJson, s.short_id AS shortId,
+    j.error_code AS errorCode, j.error_message AS errorMessage
     FROM publish_jobs j LEFT JOIN shares s ON s.publication_id = j.publication_id WHERE j.id = ? AND j.device_id = ?`);
   const byKey = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE device_id = ? AND idempotency_key = ?');
   const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
@@ -108,6 +109,13 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       const job = id.success ? byOwner.get(id.data.toLowerCase(), deviceId) as JobStatus | undefined : undefined;
       if (!job) return fail(request, reply, 404, 'NOT_FOUND', '发布任务不存在。');
       const response = ok(request, job);
+      if (job.state === 'done' && job.resultJson) {
+        // 博客批次逐篇返回结果，地址由站点前缀决定，插件无需自行拼接。
+        const { posts } = JSON.parse(job.resultJson) as { posts: Array<{ documentId: string; alias: string }> };
+        const prefix = siteUrl ? new URL('/', siteUrl).href.replace(/\/$/, '') : '';
+        return { ...response, data: { ...response.data,
+          posts: posts.map((post) => ({ ...post, url: `${prefix}/blog/${post.alias}` })) } };
+      }
       if (job.state === 'done' && job.shortId) {
         const path = `/p/${job.shortId}`;
         return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,

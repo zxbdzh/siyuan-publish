@@ -1,0 +1,230 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import type { Config } from '../src/config.js';
+import { openDatabase, type AppDatabase } from '../src/db.js';
+import { hashToken, randomToken } from '../src/http/auth-tokens.js';
+
+const api = '/api/publish/jobs';
+const notebookId = '20261203120000-book001';
+const rootId = '20261203120000-root001';
+const childId = '20261203120000-chld001';
+const grandId = '20261203120000-grand01';
+const outsideId = '20261203120000-other01';
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const html = (text: string) => Buffer.from(`<p>${text}</p>`);
+
+let dataDir: string;
+let app: ReturnType<typeof buildApp>;
+let db: AppDatabase;
+let device: ReturnType<typeof addDevice>;
+
+function addDevice() {
+  const id = randomUUID();
+  const token = randomToken();
+  db.prepare('INSERT INTO devices (id, name, platform, token_hash, authorized_at) VALUES (?, ?, ?, ?, ?)')
+    .run(id, '合成设备', 'test', hashToken(token), Date.now());
+  return { id, authorization: `Bearer ${token}` };
+}
+
+type Doc = { id: string; title: string; hpath: string; text: string };
+
+function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string }> = {}) {
+  return {
+    protocol: 1, jobId: overrides.jobId ?? randomUUID(), deviceId: device.id, deviceEpoch: 0, kind: 'post',
+    target: { documentId: rootId, notebookId, scope: 'tree', rootPath: overrides.rootPath ?? '/技术笔记' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: docs.map((doc) => {
+      const body = html(doc.text);
+      return { documentId: doc.id, title: doc.title, hpath: doc.hpath, htmlPath: `docs/${doc.id}.html`,
+        digest: digest(body), assets: [], sourceUpdatedAt: 1000 };
+    }),
+  };
+}
+
+function upload(manifestValue: ReturnType<typeof manifest>) {
+  const boundary = `publish-test-${randomUUID()}`;
+  const payload = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifestValue)}\r\n`),
+    ...manifestValue.documents.flatMap((doc) => [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${doc.htmlPath}"\r\nContent-Type: text/html\r\n\r\n`),
+      html(textById.get(doc.documentId) ?? '正文'), Buffer.from('\r\n'),
+    ]),
+    Buffer.from(`--${boundary}--\r\n`),
+  ]);
+  return app.inject({ method: 'POST', url: api, headers: {
+    'content-type': `multipart/form-data; boundary=${boundary}`, authorization: device.authorization,
+  }, payload });
+}
+
+const textById = new Map<string, string>();
+
+beforeEach(async () => {
+  textById.clear();
+  dataDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-post-'));
+  db = await openDatabase(dataDir);
+  const config: Config = {
+    nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
+    siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+  };
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
+    setupToken: 'fixture-setup', githubLogin: 'author',
+  } })).statusCode).toBe(303);
+  device = addDevice();
+});
+
+afterEach(async () => {
+  await app.close();
+  db.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+async function finished(id: string) {
+  let data;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const response = await app.inject({ url: `${api}/${id}`, headers: { authorization: device.authorization } });
+    expect(response.statusCode).toBe(200);
+    data = response.json().data;
+    if (!['queued', 'running'].includes(data.state)) return data;
+    await delay(20);
+  }
+  throw new Error(`任务未结束：${JSON.stringify(data)}`);
+}
+
+const docs: Doc[] = [
+  { id: rootId, title: '技术笔记', hpath: '/技术笔记', text: '根文档' },
+  { id: childId, title: '第一章', hpath: '/技术笔记/第一章', text: '第一章正文' },
+  { id: grandId, title: '小节', hpath: '/技术笔记/第一章/小节', text: '小节正文' },
+];
+
+function posts() {
+  return db.prepare(`SELECT d.id AS documentId, p.alias, p.status, p.withdrawn_at AS withdrawnAt,
+      r.title, r.state AS revisionState
+    FROM posts p JOIN publications pub ON pub.id = p.publication_id
+    JOIN documents d ON d.id = pub.document_id
+    LEFT JOIN revisions r ON r.id = pub.current_revision_id
+    ORDER BY d.hpath`).all() as Array<{ documentId: string; alias: string; status: string; withdrawnAt: number | null;
+      title: string | null; revisionState: string | null }>;
+}
+
+it('整棵子树发布后逐篇生成文章，地址暂用文档 ID', async () => {
+  for (const doc of docs) textById.set(doc.id, doc.text);
+  const batch = manifest(docs);
+  expect((await upload(batch)).statusCode).toBe(202);
+  const result = await finished(batch.jobId);
+  expect(result.state).toBe('done');
+  expect(result.posts).toEqual(docs.map((doc) => ({
+    documentId: doc.id, alias: doc.id, url: expect.stringMatching(new RegExp(`/blog/${doc.id}$`)),
+  })));
+  expect(posts()).toEqual([
+    { documentId: rootId, alias: rootId, status: 'active', withdrawnAt: null, title: '技术笔记', revisionState: 'active' },
+    { documentId: childId, alias: childId, status: 'active', withdrawnAt: null, title: '第一章', revisionState: 'active' },
+    { documentId: grandId, alias: grandId, status: 'active', withdrawnAt: null, title: '小节', revisionState: 'active' },
+  ]);
+});
+
+it('父目录草稿后再次发布，子树文章撤下，根文档自己的文章保留', async () => {
+  for (const doc of docs) textById.set(doc.id, doc.text);
+  const first = manifest(docs);
+  expect((await upload(first)).statusCode).toBe(202);
+  expect((await finished(first.jobId)).state).toBe('done');
+
+  // 插件在父目录标记草稿后会过滤掉整棵子树，只提交仍然可发布的根文档。
+  const second = manifest([docs[0]!]);
+  expect((await upload(second)).statusCode).toBe(202);
+  const result = await finished(second.jobId);
+  expect(result.state).toBe('done');
+  expect(result.posts).toEqual([{ documentId: rootId, alias: rootId, url: expect.any(String) }]);
+  const rows = posts();
+  expect(rows.find((row) => row.documentId === childId)).toMatchObject({ status: 'withdrawn', revisionState: 'withdrawn' });
+  expect(rows.find((row) => row.documentId === grandId)).toMatchObject({ status: 'withdrawn' });
+  expect(rows.find((row) => row.documentId === rootId)).toMatchObject({ status: 'active', withdrawnAt: null });
+});
+
+it('恢复父目录后重新发布，撤下的文章恢复且保留原地址', async () => {
+  for (const doc of docs) textById.set(doc.id, doc.text);
+  const first = manifest(docs);
+  expect((await upload(first)).statusCode).toBe(202);
+  expect((await finished(first.jobId)).state).toBe('done');
+  const second = manifest([docs[0]!]);
+  expect((await upload(second)).statusCode).toBe(202);
+  expect((await finished(second.jobId)).state).toBe('done');
+
+  const third = manifest(docs);
+  expect((await upload(third)).statusCode).toBe(202);
+  const result = await finished(third.jobId);
+  expect(result.posts).toHaveLength(3);
+  const rows = posts();
+  expect(rows.every((row) => row.status === 'active' && row.withdrawnAt === null)).toBe(true);
+});
+
+it('正文未变化时不新增版本', async () => {
+  for (const doc of docs) textById.set(doc.id, doc.text);
+  const first = manifest([docs[0]!]);
+  expect((await upload(first)).statusCode).toBe(202);
+  expect((await finished(first.jobId)).state).toBe('done');
+  const before = db.prepare('SELECT COUNT(*) AS count FROM revisions').get() as { count: number };
+
+  const second = manifest([docs[0]!]);
+  expect((await upload(second)).statusCode).toBe(202);
+  expect((await finished(second.jobId)).state).toBe('done');
+  expect((db.prepare('SELECT COUNT(*) AS count FROM revisions').get() as { count: number }).count).toBe(before.count);
+});
+
+it('根目录之外的历史文章不会被这批发布撤下', async () => {
+  for (const doc of [...docs, { id: outsideId, title: '外部文档', hpath: '/技术笔记续/外部文档', text: '外部' }]) {
+    textById.set(doc.id, doc.text);
+  }
+  const whole = manifest([docs[0]!, { id: outsideId, title: '外部文档', hpath: '/技术笔记续/外部文档', text: '外部' }], { rootPath: '/' });
+  expect((await upload(whole)).statusCode).toBe(202);
+  expect((await finished(whole.jobId)).state).toBe('done');
+
+  const subtree = manifest([docs[0]!]);
+  expect((await upload(subtree)).statusCode).toBe(202);
+  expect((await finished(subtree.jobId)).state).toBe('done');
+  expect(posts().find((row) => row.documentId === outsideId)).toMatchObject({ status: 'active' });
+});
+
+it('单篇失败只保留该篇旧版，其余文章照常更新', async () => {
+  for (const doc of docs) textById.set(doc.id, doc.text);
+  const first = manifest(docs);
+  expect((await upload(first)).statusCode).toBe(202);
+  expect((await finished(first.jobId)).state).toBe('done');
+
+  // 让第二篇在提交事务内失败，模拟单篇异常。
+  db.exec(`CREATE TRIGGER reject_child BEFORE INSERT ON revisions
+    WHEN NEW.title = '第一章（新）' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;`);
+  const updated: Doc[] = [
+    { ...docs[0]!, text: '根文档新正文' },
+    { ...docs[1]!, title: '第一章（新）', text: '第一章新正文' },
+  ];
+  for (const doc of updated) textById.set(doc.id, doc.text);
+  const batch = manifest(updated);
+  expect((await upload(batch)).statusCode).toBe(202);
+  const result = await finished(batch.jobId);
+  expect(result.state).toBe('done');
+  expect(result.posts.map((post: { documentId: string }) => post.documentId)).toEqual([rootId]);
+  const rows = posts();
+  expect(rows.find((row) => row.documentId === rootId)?.title).toBe('技术笔记');
+  // 失败篇保留旧版正文与标题。
+  expect(rows.find((row) => row.documentId === childId)?.title).toBe('第一章');
+  const oldHtml = db.prepare(`SELECT r.html FROM posts p JOIN publications pub ON pub.id = p.publication_id
+    JOIN revisions r ON r.id = pub.current_revision_id JOIN documents d ON d.id = pub.document_id
+    WHERE d.id = ?`).get(childId) as { html: string };
+  expect(oldHtml.html).toContain('第一章正文');
+});
+
+it('非 post 批次仍按普通分享校验', async () => {
+  const manifestValue = manifest(docs) as unknown as { kind: string };
+  manifestValue.kind = 'share';
+  expect((await upload(manifestValue as ReturnType<typeof manifest>)).statusCode).toBe(400);
+  await expect.poll(async () => {
+    const root = await readdir(dataDir);
+    return root.includes('uploads') ? readdir(join(dataDir, 'uploads')) : [];
+  }).toEqual([]);
+});

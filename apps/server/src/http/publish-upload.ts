@@ -7,10 +7,11 @@ import { pipeline } from 'node:stream/promises';
 import { Busboy } from '@fastify/busboy';
 import { isSafeRelativePath, publishManifestSchema, type PublishManifest } from '@siyuan-publish/shared';
 
-const MAX_MANIFEST = 256 * 1024;
+// 博客批次一次上传整棵子树，文件和体积上限相应放宽；单文件上限保持 20 MiB。
+const MAX_MANIFEST = 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
-const MAX_FILES = 100;
-export const MAX_UPLOAD = 50 * 1024 * 1024;
+const MAX_FILES = 2000;
+export const MAX_UPLOAD = 256 * 1024 * 1024;
 
 export class UploadError extends Error {
   constructor(readonly status: 400 | 413, message: string) { super(message); }
@@ -24,16 +25,32 @@ const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
 type DeclaredFile = { hash: string; mime: string; size?: number };
 
 function collectFiles(manifest: PublishManifest) {
-  const doc = manifest.documents[0];
-  if (manifest.kind !== 'share' || manifest.target.scope !== 'doc' || !doc?.htmlPath || doc.av.length ||
-      doc.documentId !== manifest.target.documentId) {
-    throw invalid('目前只接收带独立 HTML 文件的单篇普通分享。');
+  const docs = manifest.documents;
+  if (manifest.kind === 'share') {
+    const doc = docs[0];
+    if (manifest.target.scope !== 'doc' || docs.length !== 1 || !doc?.htmlPath || doc.av.length ||
+        doc.documentId !== manifest.target.documentId) {
+      throw invalid('普通分享只接收带独立 HTML 文件的单篇文档。');
+    }
+  } else {
+    // 博客批次逐篇提交；每篇都要有独立 HTML，且同一批不能重复发布同一文档。
+    if (manifest.target.scope === 'doc' || docs.some((doc) => !doc.htmlPath || doc.av.length)) {
+      throw invalid('博客批次需要每篇文档各自提供 HTML 文件。');
+    }
+    if (new Set(docs.map((doc) => doc.documentId)).size !== docs.length) {
+      throw invalid('博客批次包含重复文档。');
+    }
   }
-  if (doc.assets.length + 1 > MAX_FILES) throw tooLarge();
   const files = new Map<string, DeclaredFile>();
   const names = new Set<string>();
   const directories = new Set<string>();
   function add(path: string, file: DeclaredFile) {
+    // 同一批次里多篇文章可能引用同一附件；路径相同且内容一致时只需上传一份。
+    const previous = files.get(path);
+    if (previous) {
+      if (previous.hash === file.hash && previous.mime === file.mime && previous.size === file.size) return;
+      throw invalid('清单中的文件路径冲突。');
+    }
     // Windows 指定驱动器、备用数据流及保留设备名不一定含斜杠；Linux 也采用同一套限制。
     if (!isSafeRelativePath(path) || path.split('/').some((name) =>
       Buffer.byteLength(name) > 255 || /[<>:"|?*\x00-\x1f]|[. ]$/u.test(name) ||
@@ -55,8 +72,11 @@ function collectFiles(manifest: PublishManifest) {
     names.add(canonical);
     files.set(path, file);
   }
-  add(doc.htmlPath, { hash: doc.digest, mime: 'text/html' });
-  for (const asset of doc.assets) add(asset.path, { hash: asset.hash, mime: asset.mime.toLowerCase(), size: asset.size });
+  for (const doc of docs) {
+    add(doc.htmlPath!, { hash: doc.digest, mime: 'text/html' });
+    for (const asset of doc.assets) add(asset.path, { hash: asset.hash, mime: asset.mime.toLowerCase(), size: asset.size });
+  }
+  if (files.size > MAX_FILES) throw tooLarge();
   return files;
 }
 
