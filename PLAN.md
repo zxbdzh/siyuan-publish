@@ -225,5 +225,6 @@ M0-1：初始化仓库脚手架、pnpm workspace、TypeScript strict、Vitest �
 - ✅ 数据库迁移 0001 已创建全部 M0 表，重复启动不会重复应用。
 - ✅ `pnpm build`、`pnpm typecheck`、`pnpm test`、`pnpm lint` 通过。
 - ✅ `pnpm deploy` 产物可独立启动并通过健康检查。
-- ⚠️ Docker 守护进程未运行，镜像构建和容器内启动未复测；M0-5 需要在 Docker 可用后补验。
-- ⚠️ GitHub Actions 工作流已写入，但未在本机触发；M0-6 需要首次推送后确认。
+- ✅ M0-5：在 Docker Desktop 上分别构建 `linux/amd64` 和 `linux/arm64` 镜像，并启动临时容器验证（arm64 通过本机仿真）。两者的 `/healthz` 均返回 HTTP 200、版本 `0.1.0` 和 `database: ok`，SQLite 均记录了 `0001_init.sql` 迁移。Compose 示例通过配置校验。
+- ⚠️ 首次 amd64 构建因无法解析 `github.com` 而未能下载 `better-sqlite3` 预编译包，回退编译时发现构建镜像缺少 Python；使用原 Dockerfile 重试通过。
+- ⚠️ M0-6：已配置 GitHub Actions 工作流，本地仓库尚未配置远程，需要首次推送后确认运行结果。

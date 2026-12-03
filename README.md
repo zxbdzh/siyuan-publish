@@ -25,4 +25,4 @@ pnpm dev:server
 
 服务默认监听 `0.0.0.0:8080`，数据目录为 `./data`。健康检查：`GET /healthz`。
 
-M0 已提供 workspace、共享发布协议、服务骨架、数据库迁移、插件包边界和容器配置。Docker 镜像构建需在 Docker 守护进程可用后复测。
+M0 已提供 workspace、共享发布协议、服务骨架、数据库迁移、插件包边界和容器配置。`linux/amd64` 和 `linux/arm64` 镜像均已通过构建和健康检查。GitHub Actions 首次运行待确认。
