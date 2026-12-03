@@ -135,7 +135,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
   const withdrawMissing = db.transaction((manifest: ReturnType<typeof publishManifestSchema.parse>, keep: Set<string>) => {
     const now = Date.now();
-    // hpath 是发布时记录的人类路径；改名后可能与当前思源树不一致，M2-4 再按稳定地址校正。
+    // shortcut: 撤下范围按发布时记录的 hpath 前缀判断，根目录改名后会漏撤；M2-4 换稳定地址时校正。
     const rootPath = manifest.target.rootPath;
     const underRoot = (hpath: string) => rootPath === '/' || hpath === rootPath || hpath.startsWith(`${rootPath}/`);
     for (const row of activePosts.all(manifest.target.notebookId) as Array<{ publicationId: string; revisionId: string | null;
