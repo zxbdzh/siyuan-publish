@@ -171,7 +171,8 @@
 - 旧项目本机目录为 F:/github/notepub，remote 为上述 GitHub 仓库，核对时 HEAD 为 5803604。
 - 旧库存在未跟踪的 .cortexkit/，属于已有本地状态。
 - 静态代码核查确认旧版先调用思源 `/api/export/exportMdContent` 导出 Markdown，再经 `renderMarkdownStructured` 重渲染。依据为 apps/siyuan-plugin/src/siyuan/kernel.ts:110 与 apps/web/src/lib/share-site-renderer.ts:134，本代理已检查对应片段。
-- 思源 v3.8.12（提交 `c901a60323f3ad22867145f16ace0cface627b5a`）内核提供 `exportHTML`、`exportPreviewHTML` 和 `exportMdHTML`，HTML 导出会复制 `stage/build/export`、`stage/protyle` 与主题样式资源。依据为 [kernel/api/export.go](https://github.com/siyuan-note/siyuan/blob/v3.8.12/kernel/api/export.go#L373-L380)、[kernel/model/export.go](https://github.com/siyuan-note/siyuan/blob/v3.8.12/kernel/model/export.go#L1389-L1400) 与同文件资源复制段。该接口产物格式、主题依赖和批量导出行为尚未实机验证，D113 不能据此视为已完成兼容。
+- 思源 v3.8.12（提交 `c901a60323f3ad22867145f16ace0cface627b5a`）内核提供 `exportHTML`、`exportPreviewHTML` 和 `exportMdHTML`，HTML 导出会复制 `stage/build/export`、`stage/protyle` 与主题样式资源。依据为 [kernel/api/export.go](https://github.com/siyuan-note/siyuan/blob/v3.8.12/kernel/api/export.go#L373-L380)、[kernel/model/export.go](https://github.com/siyuan-note/siyuan/blob/v3.8.12/kernel/model/export.go#L1389-L1400) 与同文件资源复制段。
+- 隔离验证（[verification-report.md](./verification-report.md)）已用 v3.8.11 内核、独立工作区和 16806 端口实测：导出内容是 HTML 片段，不含样式引用；单篇完整导出约 37.6 MB，其中约 33 MB 为 protyle 运行时、4.6 MB 为全部主题与字体，不能按文章重复保存；公式和 Mermaid 只有占位；Neo 主题用一份 CSS 同时支持亮暗色；SQLite FTS5 trigram 可命中 3 字及以上中文，但“思源”“博客”等 2 字查询不命中，需要短查询兜底。Docker 守护进程未运行，本次未在 Docker 内复测。
 - 静态代码核查确认旧博客筛选公开、listed、未删除、未过期的分享中没有子文档的节点，依据为 apps/api/src/domain/blog-content.ts:107，本代理已检查对应片段。新方案的博客根目录模型需另行设计。
 - 上述是代码事实。真实浏览器显示、思源特殊块保真度和插件安装包一致性尚未验证。
 - 历史记录中的 `siyuan-lightpress` 是另一套轻量化方案，不属于本项目。
@@ -206,4 +207,4 @@
 
 ## 当前阶段
 
-第 1—36 轮已确认，共 D01—D135。第 36 轮确定先做隔离验证再写完整设计文档，验证使用 Docker 临时思源与合成笔记本，不读取现有私人笔记。当前进入验证准备阶段：需记录临时实例的可复现步骤，核查 exportHTML/exportPreviewHTML 产物、默认主题与 Neo 的亮暗色表现，以及 SQLite FTS5 中文检索。验证结论将决定 D113、D116、D127 是否需要调整。性能数字仍为待测验收目标；同步事件投递仍待验证。产品代码尚未开始实施。
+第 1—36 轮已确认，共 D01—D135。隔离验证已完成并记录于 [verification-report.md](./verification-report.md)：导出产物、Neo 主题资源、公式渲染和 FTS5 中文检索均有结论，数据库视图确认需要发布端另行生成静态快照。下一步编写完整设计文档（D135），覆盖架构、模块边界、数据模型、接口、发布流程、失败场景和验收清单；设计经用户确认后才进入实现计划。性能数字仍为待测验收目标；同步事件投递、Docker 内行为和真实 Neo 页面外观仍待验证。产品代码尚未开始实施。
