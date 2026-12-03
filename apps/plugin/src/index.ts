@@ -1,4 +1,5 @@
-import { Dialog, getActiveEditor, getFrontend, Plugin } from 'siyuan';
+import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
+import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, type DocTreeTarget } from './blog-root.js';
 import { prepareShare, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
 import { PublishSite, SiteError, type Pairing } from './site.js';
@@ -63,11 +64,41 @@ export default class SiyuanPublish extends Plugin {
     this.addCommand({ langKey: 'publish-current-document', langText: label, callback: (context) => {
       this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle));
     } });
+    // 文档树右键是博客根目录的日常入口；事件可能由思源多次触发，回调必须可重入。
+    this.eventBus.on('open-menu-doctree', (event) => {
+      const target = docTreeTarget(event.detail);
+      if (!target) return;
+      event.detail.menu.addItem({ label: '设为博客根目录', icon: 'iconFile', click: () => void this.addBlogRoot(target) });
+    });
   }
 
   onunload() { this.dialog?.destroy(); }
 
   openSetting() { this.open(); }
+
+  /**
+   * 右键入口只负责把来源带到站点，写权限仍由作者在网页确认。
+   * 站点地址来自本机已保存设置，未配置时先提示，不静默失败。
+   */
+  private async addBlogRoot(target: DocTreeTarget) {
+    const { origin } = this.session.current;
+    if (!origin) {
+      showMessage('请先打开「发布当前文档」保存发布站地址。', 4_000, 'error');
+      return;
+    }
+    try {
+      const source = await resolveBlogRootSource(target, this.transport);
+      // 与设备确认页一致，用带 target 的链接交给宿主打开，桌面端会转到系统浏览器。
+      const link = document.createElement('a');
+      link.href = blogRootConfirmUrl(origin, source);
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
+      showMessage('已打开确认页，请用作者账号确认。');
+    } catch (error) {
+      showMessage(errorText(error), 4_000, 'error');
+    }
+  }
 
   private openForCurrentDocument() {
     this.open(documentTarget(getActiveEditor()?.protyle));
