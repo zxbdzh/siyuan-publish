@@ -8,6 +8,7 @@ import Fastify, {
 import type { Config } from './config.js';
 import type { AppDatabase } from './db.js';
 import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-auth.js';
+import { registerBlogRootRoutes } from './http/blog-roots.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
 import { registerShareRoutes } from './http/shares.js';
@@ -59,6 +60,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
+  registerBlogRootRoutes(app, options.db, authorAuth);
   const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir);
   registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs);
   registerShareRoutes(app, options.db, options.config.dataDir, authorAuth);
