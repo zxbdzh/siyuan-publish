@@ -27,6 +27,20 @@ describe('思源正文清洗', () => {
     expect(sanitizeDocumentHtml('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a href="unknown:example">未知链接</a><img src="assets/picture.png" alt="图片">')).toBe('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a>未知链接</a><img src="assets/picture.png" alt="图片" />');
   });
 
+  it('保留数据库块导出的表格快照', () => {
+    // 内核 preview 导出的数据库块是 NodeTable 表格；清洗只需保留结构与单元格文本。
+    const output = sanitizeDocumentHtml('<div data-node-id="20261204070113-xw1l9rx" data-type="NodeTable" class="table" colgroup="||">'
+      + '<div contenteditable="false"><table contenteditable="false"><thead><tr>'
+      + '<th style="white-space: nowrap;">名称</th><th style="white-space: nowrap;">数量</th></tr></thead>'
+      + '<tbody><tr><td>第一行</td><td>42</td></tr><tr><td>第二行</td><td></td></tr></tbody></table></div></div>');
+    expect(output).toContain('data-type="NodeTable"');
+    expect(output).toContain('class="table"');
+    // sanitize-html 会把内联样式规范化为无空格写法。
+    expect(output).toContain('<th style="white-space:nowrap">名称</th>');
+    expect(output).toContain('<td>第一行</td><td>42</td>');
+    expect(output.match(/<tr>/g)).toHaveLength(3);
+  });
+
   it('保留列表序号、任务标记与代码语言标签', () => {
     const output = sanitizeDocumentHtml('<div class="li protyle-task--done" data-subtype="t" data-type="NodeListItem">'
       + '<div class="protyle-action protyle-action--task" data-task="X" contenteditable="false"><svg><use xlink:href="#iconCheck"></use></svg></div>'
