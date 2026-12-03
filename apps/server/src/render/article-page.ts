@@ -35,7 +35,8 @@ const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publi
 // 站点只做阅读布局，颜色、字体和块外观交给思源主题的 b3 变量。
 const siteStyles = `
 :root { color-scheme: light dark; }
-html, body { background: var(--b3-theme-background, #fff); color: var(--b3-theme-on-background, #1f2328); }
+html { background: var(--b3-theme-background, #fff); color: var(--b3-theme-on-background, #1f2328); }
+/* 背景只放到 html：Neo 这类主题会给 body 指定 surface 色，覆盖 body 会丢失主题层次。 */
 body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif); }
 .site-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   max-inline-size: 46rem; margin: 0 auto; padding: 1rem clamp(1rem, 4vw, 2rem) 0; }
@@ -55,6 +56,8 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 /* 思源编辑器里代码块的换行和任务框靠内联样式与 SVG，导出后需要补等价样式。 */
 .protyle-wysiwyg .code-block .hljs > div:last-child { display: block; white-space: pre-wrap;
   word-break: break-word; }
+/* 高亮脚本给内层也加了 .hljs，避免再吃一次思源外层容器的 padding 和 85% 字号。 */
+.protyle-wysiwyg .code-block .hljs > .hljs { padding: 0; font-size: inherit; min-height: 0; }
 .protyle-wysiwyg .protyle-action--task::after { content: ""; box-sizing: border-box;
   border: 1px solid var(--b3-theme-on-surface-light, rgba(154, 160, 166, .68));
   background: var(--b3-theme-background, #fff); }
