@@ -227,4 +227,4 @@ M0-1：初始化仓库脚手架、pnpm workspace、TypeScript strict、Vitest �
 - ✅ `pnpm deploy` 产物可独立启动并通过健康检查。
 - ✅ M0-5：在 Docker Desktop 上分别构建 `linux/amd64` 和 `linux/arm64` 镜像，并启动临时容器验证（arm64 通过本机仿真）。两者的 `/healthz` 均返回 HTTP 200、版本 `0.1.0` 和 `database: ok`，SQLite 均记录了 `0001_init.sql` 迁移。Compose 示例通过配置校验。
 - ⚠️ 首次 amd64 构建因无法解析 `github.com` 而未能下载 `better-sqlite3` 预编译包，回退编译时发现构建镜像缺少 Python；使用原 Dockerfile 重试通过。
-- ⚠️ M0-6：已配置 GitHub Actions 工作流，本地仓库尚未配置远程，需要首次推送后确认运行结果。
+- ✅ M0-6：首次推送后，GitHub Actions CI 通过（typecheck、test、build），运行记录：[47042225932](https://github.com/zxbdzh/siyuan-publish/actions/runs/47042225932)。
