@@ -1,0 +1,80 @@
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+export type Device = { deviceId: string; deviceToken: string };
+export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
+
+const messages: Record<string, string> = {
+  AUTH_REQUIRED: '设备授权无效，请重新绑定。',
+  DEVICE_REVOKED: '设备授权已撤销，请重新绑定。',
+  DEVICE_AUTHORIZATION_NOT_FOUND: '设备短码已失效，请重新获取。',
+  RATE_LIMITED: '设备授权请求过多，请稍后重试。',
+  INVALID_RESPONSE: '发布站返回了无法识别的响应，请检查站点地址。',
+  UNREACHABLE: '无法连接发布站，请检查站点地址和网络。',
+};
+
+export class SiteError extends Error {
+  constructor(readonly code: string) {
+    super(Object.hasOwn(messages, code) ? messages[code] : '发布站未能完成请求，请稍后重试。');
+  }
+}
+
+export class PublishSite {
+  readonly origin: string;
+
+  constructor(address: string, private readonly transport: typeof fetch = fetch) {
+    const site = URL.parse(address.trim());
+    if (!site || site.username || site.password || site.pathname !== '/' || site.search || site.hash ||
+      (site.protocol !== 'https:' && !(site.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname)))) {
+      throw new Error('请输入发布站的 HTTPS 根地址（本机测试可用 HTTP）。');
+    }
+    this.origin = site.origin;
+  }
+
+  async startPairing(name: string, platform: string): Promise<Pairing> {
+    const data = await this.json('/api/auth/device/start', { name, platform });
+    const { userCode, deviceCode, expiresAt, verificationUrl } = data;
+    if (typeof userCode !== 'string' || !/^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(userCode) ||
+      typeof deviceCode !== 'string' || !tokenPattern.test(deviceCode) || !Number.isSafeInteger(expiresAt) ||
+      verificationUrl !== `${this.origin}/admin/devices`) throw new SiteError('INVALID_RESPONSE');
+    return { userCode, deviceCode, expiresAt: expiresAt as number, verificationUrl };
+  }
+
+  async claimPairing(deviceCode: string): Promise<Device | null> {
+    try {
+      const { deviceId, deviceToken } = await this.json('/api/auth/device/token', { deviceCode });
+      if (typeof deviceId !== 'string' || !uuidPattern.test(deviceId) ||
+        typeof deviceToken !== 'string' || !tokenPattern.test(deviceToken)) throw new SiteError('INVALID_RESPONSE');
+      return { deviceId, deviceToken };
+    } catch (error) {
+      if (error instanceof SiteError && error.code === 'AUTHORIZATION_PENDING') return null;
+      throw error;
+    }
+  }
+
+  async checkDevice(device: Device) {
+    const data = await this.request('/api/device/me', { headers: { authorization: `Bearer ${device.deviceToken}` } });
+    if (data.id !== device.deviceId) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  private json(path: string, body: object) {
+    return this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  private async request(path: string, options: RequestInit) {
+    let response: Response;
+    try {
+      // 设备凭据仅交给绑定站点，不携带思源或作者会话，也不跟随跳转。
+      response = await this.transport(this.origin + path, {
+        ...options, credentials: 'omit', redirect: 'error', signal: options.signal ?? AbortSignal.timeout(30_000),
+      });
+    } catch {
+      throw new SiteError('UNREACHABLE');
+    }
+    const envelope = await response.json().catch(() => null) as { code?: unknown; data?: unknown } | null;
+    if (!response.ok && typeof envelope?.code === 'string') throw new SiteError(envelope.code);
+    if (!response.ok || envelope?.code !== 0 || !envelope.data || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return envelope.data as Record<string, unknown>;
+  }
+}
