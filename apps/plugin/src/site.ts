@@ -1,7 +1,10 @@
+import type { PreparedShare } from './publish.js';
+
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export type Device = { deviceId: string; deviceToken: string };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
+export type JobStatus = { state: 'queued' | 'running' } | { state: 'done'; shareUrl: string } | { state: 'failed'; errorCode: string };
 
 const messages: Record<string, string> = {
   AUTH_REQUIRED: '设备授权无效，请重新绑定。',
@@ -10,6 +13,11 @@ const messages: Record<string, string> = {
   RATE_LIMITED: '设备授权请求过多，请稍后重试。',
   INVALID_RESPONSE: '发布站返回了无法识别的响应，请检查站点地址。',
   UNREACHABLE: '无法连接发布站，请检查站点地址和网络。',
+  INVALID_MANIFEST: '文档或附件不符合发布要求。',
+  UPLOAD_TOO_LARGE: '文档和附件超过发布限制，请减少附件后重试。',
+  EXPORT_FAILED: '发布站未能处理正文或附件，请检查文档后重试。',
+  NOT_FOUND: '发布站尚未找到这条任务。',
+  POLL_TIMEOUT: '发布站仍在处理，可再次查询结果。',
 };
 
 export class SiteError extends Error {
@@ -52,9 +60,33 @@ export class PublishSite {
   }
 
   async checkDevice(device: Device) {
-    const data = await this.request('/api/device/me', { headers: { authorization: `Bearer ${device.deviceToken}` } });
+    const data = await this.request('/api/device/me', { headers: this.authorization(device) });
     if (data.id !== device.deviceId) throw new SiteError('INVALID_RESPONSE');
   }
+
+  async submitShare(device: Device, { jobId, form }: PreparedShare) {
+    const data = await this.request('/api/publish/jobs', { method: 'POST', body: form,
+      headers: { ...this.authorization(device), 'idempotency-key': jobId }, signal: AbortSignal.timeout(120_000) });
+    if (data.jobId !== jobId) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  async getJob(device: Device, jobId: string): Promise<JobStatus> {
+    if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
+    const { jobId: returnedId, state, shareUrl, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
+      headers: this.authorization(device),
+    });
+    if (returnedId !== jobId) throw new SiteError('INVALID_RESPONSE');
+    if (state === 'queued' || state === 'running') return { state };
+    if (state === 'failed') return { state, errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' };
+    if (state === 'done' && typeof shareUrl === 'string') {
+      const link = URL.parse(shareUrl, this.origin);
+      if (link?.origin === this.origin && /^\/p\/[\w-]{22}$/.test(link.pathname) &&
+          !link.username && !link.password && !link.search && !link.hash) return { state, shareUrl: link.href };
+    }
+    throw new SiteError('INVALID_RESPONSE');
+  }
+
+  private authorization(device: Device) { return { authorization: `Bearer ${device.deviceToken}` }; }
 
   private json(path: string, body: object) {
     return this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
