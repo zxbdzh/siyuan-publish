@@ -25,7 +25,7 @@
 | HTTP | Fastify | schema 校验、注入测试、低开销 |
 | 数据库 | better-sqlite3 + WAL | 同步 API 简单，事务边界清晰；多架构需构建工具 |
 | HTML 清洗 | sanitize-html | 使用专用白名单清洗器处理标签、属性和 URL 协议 |
-| HTML 链接改写 | cheerio（计划） | 在清洗后按节点改写资源、外链与引用 |
+| HTML 链接改写 | cheerio | 在清洗后按节点改写资源、外链与引用 |
 | 校验 | zod | 清单、配置、API 入参共用 |
 | 日志 | pino | 结构化、低开销、可脱敏 |
 | 密码哈希 | @node-rs/argon2 | 预编译多架构，满足 Argon2id |

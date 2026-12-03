@@ -562,10 +562,10 @@ sequenceDiagram
 
 | 原内容 | 发布后 |
 | --- | --- |
-| `siyuan://blocks/<id>` | 目标已发布：`/blog/<alias>` 或 `/p/<shortId>`；未发布：`<span class="ref-unavailable">原文字</span>` |
+| `siyuan://blocks/<id>` | 目标是已发布且访客可访问的博客文章：`/blog/<alias>`。其他情况保留文字并显示为 `<span class="ref-unavailable">`（D79），因此 M1 普通分享中的思源文档链接均不可点击 |
 | 块引用 `data-type="block-ref"` | 保留文字与 `data-ref-id`；目标已发布时悬浮预览，否则不可点击 |
-| 图片/附件 `assets/...` | `/assets/<sha256>/<filename>`，响应带权限检查 |
-| 标签 `data-type="tag"` | 允许公开：`/tags/<name>`；不允许：移除链接，仅保留文字或按 D40 隐藏 |
+| 图片/附件 `assets/...` | 匹配当前文档已入库的资源并改为 `/assets/<sha256>/<filename>`，文件名按 URL 编码。缺失或无效的地址移除，保留图片替代文字和附件链接文字。资源响应带权限检查 |
+| 标签 `data-type="tag"` | 允许公开：`/tags/<name>`。其余标签从正文隐藏（D40），M1 默认隐藏全部标签 |
 | 普通外链 | `target="_blank" rel="noopener noreferrer"`；协议只允许 `http`、`https`、`mailto` |
 | 外部嵌入 | 替换为占位卡片，点击后加载沙箱 iframe |
 

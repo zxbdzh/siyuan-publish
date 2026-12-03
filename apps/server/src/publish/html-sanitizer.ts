@@ -1,4 +1,5 @@
 import sanitizeHtml from 'sanitize-html';
+import { documentIdSchema } from '@siyuan-publish/shared';
 
 const editorClasses = /^(?:protyle-attr|protyle-action|protyle-icons)(?:__[-\w]+)?$/;
 const heading = /^h[1-6]$/;
@@ -36,6 +37,12 @@ export function sanitizeDocumentHtml(html: string): string {
     exclusiveFilter: (frame) => frame.attribs.class?.split(/\s+/).some((name) => editorClasses.test(name)) ?? false,
     transformTags: {
       '*': (tagName, attribs) => {
+        // 官方导出把块引用目标放在 data-id，统一为发布正文使用的字段。
+        if (attribs['data-type']?.split(/\s+/).includes('block-ref')) {
+          const id = documentIdSchema.safeParse(attribs['data-ref-id'] ?? attribs['data-id']);
+          if (id.success) attribs['data-ref-id'] = id.data;
+          else delete attribs['data-ref-id'];
+        }
         if (heading.test(tagName) && attribs.id) {
           const id = prefixedId(attribs.id);
           if (id) attribs.id = id;
