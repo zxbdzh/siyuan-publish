@@ -8,6 +8,9 @@ const envSchema = z.object({
   DATA_DIR: z.string().min(1).default('./data'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   SITE_URL: z.string().url().optional(),
+  SITE_NAME: z.string().min(1).optional(),
+  THEME: z.string().min(1).default('daylight'),
+  DARK_THEME: z.string().min(1).default('midnight'),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
 });
@@ -19,6 +22,10 @@ export type Config = {
   dataDir: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   siteUrl: string | undefined;
+  /** 阅读页主题；测试可以省略，app 会回退到默认主题。 */
+  theme?: string | undefined;
+  darkTheme?: string | undefined;
+  siteName?: string | undefined;
   githubClientId: string | undefined;
   githubClientSecret: string | undefined;
 };
@@ -38,6 +45,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: path.resolve(parsed.data.DATA_DIR),
     logLevel: parsed.data.LOG_LEVEL,
     siteUrl: parsed.data.SITE_URL,
+    theme: parsed.data.THEME,
+    darkTheme: parsed.data.DARK_THEME,
+    siteName: parsed.data.SITE_NAME,
     githubClientId: parsed.data.GITHUB_CLIENT_ID,
     githubClientSecret: parsed.data.GITHUB_CLIENT_SECRET,
   };

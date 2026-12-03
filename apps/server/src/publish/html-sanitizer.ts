@@ -13,6 +13,14 @@ function prefixedId(id: string): string | undefined {
   return anchor.test(value) ? `${anchorPrefix}${value}` : undefined;
 }
 
+// 思源导出会用内联样式表达对齐、图片宽度和主题色；只拦能执行脚本或越权加载的写法。
+const unsafeStyle = /expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding|@import/i;
+
+function cleanStyle(style: string): string | undefined {
+  const value = style.trim();
+  return value && !unsafeStyle.test(value) ? value : undefined;
+}
+
 /** 清洗后的正文仍需改写资源和引用地址，才能交给阅读页。 */
 export function sanitizeDocumentHtml(html: string): string {
   return sanitizeHtml(html, {
@@ -22,7 +30,7 @@ export function sanitizeDocumentHtml(html: string): string {
       'hr', 'br', 'img', 'a', 'strong', 'em', 'b', 'i', 's', 'u', 'sup', 'sub', 'mark',
     ],
     allowedAttributes: {
-      '*': ['class', 'data-node-id', 'data-type', 'data-subtype', 'data-content', 'data-task',
+      '*': ['class', 'style', 'data-node-id', 'data-type', 'data-subtype', 'data-content', 'data-task',
         'data-language', 'data-ref-id'],
       h1: ['id'], h2: ['id'], h3: ['id'], h4: ['id'], h5: ['id'], h6: ['id'],
       a: ['href', 'title'], img: ['src', 'alt', 'title', 'width', 'height'],
@@ -37,6 +45,11 @@ export function sanitizeDocumentHtml(html: string): string {
     exclusiveFilter: (frame) => frame.attribs.class?.split(/\s+/).some((name) => editorClasses.test(name)) ?? false,
     transformTags: {
       '*': (tagName, attribs) => {
+        if (attribs.style !== undefined) {
+          const style = cleanStyle(attribs.style);
+          if (style) attribs.style = style;
+          else delete attribs.style;
+        }
         // 官方导出把块引用目标放在 data-id，统一为发布正文使用的字段。
         if (attribs['data-type']?.split(/\s+/).includes('block-ref')) {
           const id = documentIdSchema.safeParse(attribs['data-ref-id'] ?? attribs['data-id']);

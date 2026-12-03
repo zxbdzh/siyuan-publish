@@ -26,7 +26,7 @@ async function makeSiyuanFixture() {
   await fixture(path.join(siyuanDir, 'resources/stage/protyle/js/highlight.js/styles/github.css'), '.hljs{}');
   await fixture(path.join(siyuanDir, 'resources/stage/protyle/js/mermaid/mermaid.min.js'), 'mermaid');
   await fixture(path.join(siyuanDir, 'resources/appearance/themes/daylight/theme.css'), ':root{}');
-  await fixture(path.join(siyuanDir, 'resources/appearance/themes/daylight/theme.json'), '{"name":"daylight"}');
+  await fixture(path.join(siyuanDir, 'resources/appearance/themes/daylight/theme.json'), '{"name":"daylight","modes":["light"]}');
 }
 
 beforeEach(async () => {
@@ -55,7 +55,8 @@ it('把思源的基础样式、默认主题与渲染脚本按内容哈希导入�
 
   expect(manifest.base).toMatch(/^base\/[a-f0-9]{8}\/base\.css$/);
   expect(await readFile(path.join(dataDir, 'static', manifest.base), 'utf8')).toBe('body{}');
-  expect(manifest.themes.daylight).toMatch(/^themes\/daylight\/[a-f0-9]{8}\/theme\.css$/);
+  expect(manifest.themes.daylight!.url).toMatch(/^themes\/daylight\/[a-f0-9]{8}\/theme\.css$/);
+  expect(manifest.themes.daylight!.modes).toEqual(['light']);
   expect(manifest.vendor.katex).toMatch(/^vendor\/katex\/[a-f0-9]{8}\/katex\.min\.css$/);
   expect(manifest.vendor.highlight).toMatch(/^vendor\/highlight\/[a-f0-9]{8}\/highlight\.min\.js$/);
   expect(manifest.vendor.mermaid).toMatch(/^vendor\/mermaid\/[a-f0-9]{8}\/mermaid\.min\.js$/);
@@ -63,7 +64,7 @@ it('把思源的基础样式、默认主题与渲染脚本按内容哈希导入�
   // 主题引用的字体等相对路径必须整目录保留，脚本类资源同理。
   const katexDir = manifest.vendor.katex!.slice(0, manifest.vendor.katex!.lastIndexOf('/'));
   expect(await readdir(path.join(dataDir, 'static', katexDir))).toEqual(['fonts', 'katex.min.css']);
-  const themeDir = manifest.themes.daylight!.slice(0, manifest.themes.daylight!.lastIndexOf('/'));
+  const themeDir = manifest.themes.daylight!.url.slice(0, manifest.themes.daylight!.url.lastIndexOf('/'));
   expect(await readdir(path.join(dataDir, 'static', themeDir))).toEqual(['theme.css', 'theme.json']);
 
   // manifest 落盘，页面外壳与运维可直接读取当前版本。
@@ -85,7 +86,7 @@ it('额外主题只复制样式相关文件，不带上 README 和预览图', as
   await fixture(path.join(themeDir, 'preview.png'), 'png');
 
   const manifest = await importStaticAssets({ siyuanDir, dataDir, themes: [{ name: 'neo', dir: themeDir }] });
-  const relative = manifest.themes.neo!.slice(0, manifest.themes.neo!.lastIndexOf('/'));
+  const relative = manifest.themes.neo!.url.slice(0, manifest.themes.neo!.url.lastIndexOf('/'));
   expect(await readdir(path.join(dataDir, 'static', relative))).toEqual(['assets', 'theme.css', 'theme.json']);
 });
 

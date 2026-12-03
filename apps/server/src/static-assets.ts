@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+
+/** 主题条目：URL 用于页面加载，modes 决定它负责亮色、暗色还是两者。 */
+export type StaticThemeEntry = { url: string; modes: string[] };
 
 /** 静态资源清单：值均为 /static 下的相对 URL，页面外壳直接拼接使用。 */
 export type StaticManifest = {
   base: string;
-  themes: Record<string, string>;
+  themes: Record<string, StaticThemeEntry>;
   vendor: Record<string, string>;
 };
 
@@ -66,7 +70,7 @@ async function defaultThemes(siyuanDir: string): Promise<StaticTheme[]> {
   }));
 }
 
-async function importTheme(theme: StaticTheme, staticDir: string): Promise<string> {
+async function importTheme(theme: StaticTheme, staticDir: string): Promise<StaticThemeEntry> {
   const entries = (await readdir(theme.dir, { withFileTypes: true }))
     .map((entry) => entry.name)
     .filter((name) => themeEntries.has(name));
@@ -79,13 +83,37 @@ async function importTheme(theme: StaticTheme, staticDir: string): Promise<strin
   for (const entry of entries) {
     await copyInto(path.join(theme.dir, entry), path.join(staticDir, 'themes', theme.name, version, entry));
   }
-  return `themes/${theme.name}/${version}/theme.css`;
+
+  // theme.json 的 modes 决定页面该把它当作亮色、暗色还是通用主题。
+  let modes: string[] = ['light', 'dark'];
+  try {
+    const json = JSON.parse(await readFile(path.join(theme.dir, 'theme.json'), 'utf8')) as { modes?: unknown };
+    if (Array.isArray(json.modes)) {
+      const declared = json.modes.filter((mode) => mode === 'light' || mode === 'dark');
+      if (declared.length) modes = declared;
+    }
+  } catch {
+    // 缺少 theme.json 时按通用主题处理。
+  }
+  return { url: `themes/${theme.name}/${version}/theme.css`, modes };
 }
 
 async function importVendor(name: string, source: string, entry: string, staticDir: string): Promise<string> {
   const version = await digest(source, await listFiles(source));
   await copyInto(source, path.join(staticDir, 'vendor', name, version));
   return `vendor/${name}/${version}/${entry}`;
+}
+
+/**
+ * 启动时读取当前资源清单；尚未导入时返回空清单，页面只用站点样式。
+ * 导入命令在服务外执行，重新导入后需要重启服务才能换新版本。
+ */
+export function readStaticManifest(dataDir: string): StaticManifest {
+  try {
+    return JSON.parse(readFileSync(path.join(dataDir, 'static/manifest.json'), 'utf8')) as StaticManifest;
+  } catch {
+    return { base: '', themes: {}, vendor: {} };
+  }
 }
 
 /**
@@ -118,8 +146,19 @@ export async function importStaticAssets(options: ImportStaticOptions): Promise<
 
   // 合并已导入的主题，避免只发布一次新主题时把旧主题从清单里抹掉。
   try {
-    const existing = JSON.parse(await readFile(path.join(staticDir, 'manifest.json'), 'utf8')) as StaticManifest;
-    manifest.themes = { ...existing.themes, ...manifest.themes };
+    const existing = JSON.parse(await readFile(path.join(staticDir, 'manifest.json'), 'utf8')) as {
+      themes?: Record<string, unknown>; vendor?: Record<string, string>;
+    };
+    const merged: Record<string, StaticThemeEntry> = {};
+    for (const [name, entry] of Object.entries(existing.themes ?? {})) {
+      // 兼容只存路径的旧清单。
+      if (typeof entry === 'string') merged[name] = { url: entry, modes: ['light', 'dark'] };
+      else if (entry && typeof entry === 'object' && typeof (entry as StaticThemeEntry).url === 'string') {
+        const value = entry as StaticThemeEntry;
+        merged[name] = { url: value.url, modes: Array.isArray(value.modes) ? value.modes : ['light', 'dark'] };
+      }
+    }
+    manifest.themes = { ...merged, ...manifest.themes };
     manifest.vendor = { ...existing.vendor, ...manifest.vendor };
   } catch {
     // 首次导入没有旧清单。

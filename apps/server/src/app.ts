@@ -11,9 +11,11 @@ import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-au
 import { registerBlogRootRoutes } from './http/blog-roots.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
+import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
 import { registerShareJobs } from './publish/share-jobs.js';
+import { readStaticManifest } from './static-assets.js';
 import { isSetupComplete, registerSetupRoutes, SETUP_COMPLETE_PAGE } from './http/setup.js';
 
 export const SERVER_VERSION = '0.1.0';
@@ -64,7 +66,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerBlogRootRoutes(app, options.db, authorAuth);
   const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir);
   registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs);
-  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth);
+  // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。
+  const page = {
+    manifest: readStaticManifest(options.config.dataDir),
+    theme: options.config.theme ?? 'daylight',
+    darkTheme: options.config.darkTheme ?? 'midnight',
+    siteName: options.config.siteName,
+  };
+  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page);
+  registerPostRoutes(app, options.db, page);
   registerStaticRoutes(app, options.config.dataDir);
 
   app.addHook('onSend', async (request, reply, payload) => {

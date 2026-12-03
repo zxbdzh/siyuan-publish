@@ -12,7 +12,15 @@ describe('思源正文清洗', () => {
   });
 
   it('清除非正文元素和不允许的属性', () => {
-    expect(sanitizeDocumentHtml('<script>example</script><style>p { color: red }</style><iframe>预览</iframe><form><input><button>提交</button></form><p style="color:red" onclick="example" data-private="hidden">正文</p>')).toBe('<p>正文</p>');
+    expect(sanitizeDocumentHtml('<script>example</script><style>p { color: red }</style><iframe>预览</iframe><form><input><button>提交</button></form><p style="color:red" onclick="example" data-private="hidden">正文</p>')).toBe('<p style="color:red">正文</p>');
+  });
+
+  it('保留对齐和尺寸等内联样式，拦掉能执行脚本或越权加载的写法', () => {
+    expect(sanitizeDocumentHtml('<p style="text-align:center;color:red" onclick="x">正文</p>'))
+      .toBe('<p style="text-align:center;color:red">正文</p>');
+    expect(sanitizeDocumentHtml('<p style="behavior:url(x);color:red">正文</p>')).toBe('<p>正文</p>');
+    expect(sanitizeDocumentHtml('<p style="width:expression(alert(1))">正文</p>')).toBe('<p>正文</p>');
+    expect(sanitizeDocumentHtml('<p style="background:url(javascript:alert(1))">正文</p>')).toBe('<p>正文</p>');
   });
 
   it('保留后续改写需要的资源和引用地址，只接受允许的链接类型', () => {

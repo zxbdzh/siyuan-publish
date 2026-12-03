@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -63,9 +63,28 @@ function upload(manifestValue: ReturnType<typeof manifest>) {
 
 const textById = new Map<string, string>();
 
+/** 阅读页外壳需要主题清单；这里直接写入最小的导入结果。 */
+async function seedStatic() {
+  await mkdir(join(dataDir, 'static/base/abc12345'), { recursive: true });
+  await writeFile(join(dataDir, 'static/base/abc12345/base.css'), 'body{}');
+  for (const name of ['daylight', 'midnight']) {
+    await mkdir(join(dataDir, `static/themes/${name}/abc12345`), { recursive: true });
+    await writeFile(join(dataDir, `static/themes/${name}/abc12345/theme.css`), ':root{}');
+  }
+  await writeFile(join(dataDir, 'static/manifest.json'), JSON.stringify({
+    base: 'base/abc12345/base.css',
+    themes: {
+      daylight: { url: 'themes/daylight/abc12345/theme.css', modes: ['light'] },
+      midnight: { url: 'themes/midnight/abc12345/theme.css', modes: ['dark'] },
+    },
+    vendor: {},
+  }));
+}
+
 beforeEach(async () => {
   textById.clear();
   dataDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-post-'));
+  await seedStatic();
   db = await openDatabase(dataDir);
   const config: Config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
@@ -227,4 +246,30 @@ it('非 post 批次仍按普通分享校验', async () => {
     const root = await readdir(dataDir);
     return root.includes('uploads') ? readdir(join(dataDir, 'uploads')) : [];
   }).toEqual([]);
+});
+
+it('文章页套用思源主题外壳并渲染正文', async () => {
+  const batch = manifest([docs[1]!]);
+  textById.set(childId, '第一章正文');
+  expect((await upload(batch)).statusCode).toBe(202);
+  const done = await finished(batch.jobId);
+  const alias = (done.posts as Array<{ alias: string }>)[0]!.alias;
+
+  const page = await app.inject(`/blog/${alias}`);
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('第一章正文');
+  expect(page.body).toContain('/static/base/abc12345/base.css');
+  expect(page.body).toContain('themes/daylight/abc12345/theme.css');
+  expect(page.body).toContain('themes/midnight/abc12345/theme.css');
+  expect(page.body).toContain('data-theme-mode');
+  // 主题样式来自 /static，内联样式与脚本必须带 nonce 才允许执行。
+  expect(page.headers['content-security-policy']).toContain("style-src 'self'");
+  expect(page.headers['content-security-policy']).toContain('script-src');
+});
+
+it('未知或已撤下的文章地址返回可读的 404 页面', async () => {
+  const page = await app.inject('/blog/20261203120000-unknown');
+  expect(page.statusCode).toBe(404);
+  expect(page.body).toContain('文章不可用');
+  expect(page.body).toContain('data-theme-mode');
 });

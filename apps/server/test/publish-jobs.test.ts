@@ -338,3 +338,32 @@ it('入队写入失败时清理文件，同一请求可重试', async () => {
   db.exec('DROP TRIGGER reject_job');
   expect((await upload(manifest)).statusCode).toBe(202);
 });
+
+it('博客文章的附件可以匿名读取，文章撤下后立即失效', async () => {
+  const articleHtml = Buffer.from('<p>文章正文</p><img src="assets/pixel.png" alt="图">');
+  const postManifest = {
+    protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'post',
+    target: { documentId, notebookId: documentId, scope: 'tree', rootPath: '/' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId, title: '合成文章', hpath: '/合成文章', htmlPath: 'docs/source.html',
+      digest: digest(articleHtml), assets: [{ path: 'assets/pixel.png', size: png.length, hash: digest(png), mime: 'image/png' }],
+      sourceUpdatedAt: 1000 }],
+  };
+  const parts = [
+    { path: 'docs/source.html', type: 'text/html', bytes: articleHtml },
+    { path: 'assets/pixel.png', type: 'image/png', bytes: png },
+  ];
+  expect((await upload(postManifest, parts)).statusCode).toBe(202);
+  const result = await finished(postManifest.jobId);
+  const alias = (result.posts as Array<{ alias: string }>)[0]!.alias;
+
+  const page = await app.inject(`/blog/${alias}`);
+  expect(page.statusCode).toBe(200);
+  const imageUrl = load(page.body)('article img').attr('src')!;
+  // 博客正文不带分享凭据，资源授权来自在线文章本身。
+  expect(imageUrl).not.toContain('share=');
+  expect((await app.inject(imageUrl)).rawPayload).toEqual(png);
+
+  db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = ?").run(alias);
+  expect((await app.inject(imageUrl)).statusCode).toBe(404);
+});
