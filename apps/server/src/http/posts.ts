@@ -237,6 +237,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       ? `<script type="application/json" nonce="${nonce}" id="ref-preview-data">${JSON.stringify(previews).replace(/</g, '\\u003c')}</script>
 <script nonce="${nonce}">${refPreviewScript}</script>` : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
+      headings: body.headings,
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
       features: body.features, showSiteName: true,
       afterArticle: afterArticle + backlinkSection(backlinks) + relatedSection(related) + previewHtml,

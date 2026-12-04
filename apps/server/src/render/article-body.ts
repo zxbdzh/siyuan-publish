@@ -1,10 +1,14 @@
 import { load } from 'cheerio';
 import { renderMath } from './math.js';
 
+export type ArticleHeading = { id: string; text: string; level: number };
+
 export type PreparedBody = {
   html: string;
   /** 页面是否需要额外加载公式、代码高亮或图表资源。 */
   features: { math: boolean; code: boolean; mermaid: boolean };
+  /** 正文标题锚点，供目录导航使用；只收 h1—h4 且必须有 id。 */
+  headings: ArticleHeading[];
 };
 
 /**
@@ -42,5 +46,15 @@ export function prepareArticleHtml(html: string, options: { share?: string } = {
     code: $('[data-type="NodeCodeBlock"]').not('[data-subtype]').length > 0,
     mermaid,
   };
-  return { html: $.html(), features };
+  // 目录只依赖已有锚点：清洗器已把标题 id 统一加上 article- 前缀。
+  const headings: ArticleHeading[] = [];
+  $('h1[id], h2[id], h3[id], h4[id]').each((_, element) => {
+    const node = $(element);
+    headings.push({
+      id: node.attr('id')!,
+      text: node.text().trim(),
+      level: Number(element.tagName.slice(1)),
+    });
+  });
+  return { html: $.html(), features, headings };
 }

@@ -1,4 +1,5 @@
 import type { StaticManifest } from '../static-assets.js';
+import type { ArticleHeading } from './article-body.js';
 import { highlightScript, mermaidScript } from './article-scripts.js';
 
 export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
@@ -22,6 +23,8 @@ export type ArticlePageOptions = {
   unavailableText?: string;
   beforeArticle?: string;
   afterArticle?: string;
+  /** 正文标题锚点；博客文章用它生成目录。 */
+  headings?: ArticleHeading[];
   /** 首页或目录的站点内容，由服务端模板生成。 */
   listing?: string;
   /** 仅公开博客使用索引版式；分享页和不可用页保持原来的外壳。 */
@@ -238,6 +241,66 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   color: var(--paper); font: inherit; font-weight: 700; box-shadow: 2px 2px var(--book-line); cursor: pointer; }
 .blog-search button:active { transform: translate(2px, 2px); box-shadow: none; }
 .blog-main > .protyle { margin: 0 auto 2rem; max-inline-size: 47rem; }
+.blog-article-body > .protyle { margin: 0 auto 2rem; max-inline-size: 47rem; }
+/* 目录：窄屏是正文上方的折叠块；宽屏移到右侧成为粘附导航（D53）。 */
+.blog-toc { min-inline-size: 0; margin-block-end: 1.5rem; border: 1px solid var(--book-line); border-radius: 0;
+  background: var(--tint); box-shadow: 2px 2px var(--book-line); }
+.blog-toc details { padding: .25rem .75rem; }
+.blog-toc summary { display: flex; align-items: center; min-block-size: 44px; cursor: pointer;
+  color: var(--text); font-weight: 750; list-style: none; }
+.blog-toc summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.blog-toc summary::-webkit-details-marker { display: none; }
+.blog-toc summary::after { content: ''; margin-inline-start: auto; width: .5rem; height: .5rem;
+  border-inline-end: 1.5px solid currentColor; border-block-end: 1.5px solid currentColor;
+  transform: rotate(45deg); transition: transform .15s; }
+.blog-toc details:not([open]) summary::after { transform: rotate(-45deg); }
+.blog-toc ol { list-style: none; margin: .2rem 0 .3rem; padding: .35rem 0 0; border-block-start: 1px solid var(--rule); }
+.blog-toc li { margin: 0; }
+.blog-toc a { box-sizing: border-box; display: grid; align-content: center; min-block-size: 44px; padding: .35rem .45rem;
+  border-inline-start: 3px solid transparent; color: var(--text); font-size: .87rem; line-height: 1.5;
+  white-space: normal; overflow-wrap: anywhere; text-decoration: none; }
+.blog-toc a[aria-current="location"] { border-inline-start-color: var(--cover); background: var(--paper);
+  color: color-mix(in srgb, var(--cover) 55%, var(--text)); font-weight: 750; }
+.blog-toc .toc-l2 { padding-inline-start: .55rem; }
+.blog-toc .toc-l3 { padding-inline-start: 1.25rem; }
+.blog-toc .toc-l4 { padding-inline-start: 1.95rem; }
+.blog-article-body .protyle-wysiwyg img[aria-haspopup="dialog"] { cursor: zoom-in; }
+.blog-article-body img[aria-haspopup="dialog"]:focus-visible, .blog-article-body .blog-copy:focus-visible,
+.blog-lightbox button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+body.blog-lightbox-open { overflow: hidden; }
+.blog-lightbox { position: fixed; inset: 0; z-index: 1000; box-sizing: border-box; display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); justify-items: center; gap: .75rem; overflow: auto;
+  padding: 1rem; padding-block-end: max(1rem, env(safe-area-inset-bottom)); background: #111; }
+.blog-lightbox > img { align-self: center; min-inline-size: 0; min-block-size: 0; max-inline-size: 100%; max-block-size: 100%;
+  inline-size: auto; block-size: auto; object-fit: contain; cursor: zoom-in; }
+/* 原尺寸查看：解除适应窗口的限制，超出部分靠弹层滚动。 */
+.blog-lightbox > img.is-zoomed { max-inline-size: none; max-block-size: none; align-self: start; cursor: zoom-out; }
+.blog-lightbox-controls { display: flex; gap: .75rem; }
+.blog-lightbox button, .blog-article-body .blog-copy { display: inline-flex; align-items: center; justify-content: center;
+  padding: .35rem .55rem; border: 1px solid var(--book-line); border-radius: 0; box-shadow: 2px 2px var(--book-line);
+  background: var(--paper); color: var(--text); font: inherit; cursor: pointer; }
+.blog-lightbox button { min-inline-size: 44px; min-block-size: 44px; }
+.blog-lightbox button:disabled { opacity: .55; cursor: default; }
+.blog-lightbox button:focus-visible { outline-color: white; }
+.blog-lightbox button svg, .blog-article-body .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* 只给增强后的代码块留工具栏空间，不遮住首行，也不改变无脚本时的排版。 */
+.blog-article-body .code-block.has-blog-copy { position: relative; padding-block-start: 2.5rem; }
+.blog-article-body .blog-copy { position: absolute; inset: .25rem .35rem auto auto; z-index: 1;
+  min-block-size: 2rem; gap: .35rem; font-size: .8rem; line-height: 1.2; }
+.blog-copy-buffer { position: fixed; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
+/* 目录跳转后给标题留出呼吸空间。 */
+.protyle-wysiwyg :is(h1, h2, h3, h4) { scroll-margin-block-start: 1.2rem; }
+@media (min-width: 66rem) {
+  /* 正文列加目录副列后总宽超过原来的 47rem，版心要随之放宽。 */
+  .blog-article-page { --measure: 63rem; }
+  .blog-article-page .blog-main { display: grid; grid-template-columns: minmax(0, 47rem) 13.5rem;
+    grid-template-areas: "cover cover" "body toc"; justify-content: center; column-gap: 2.5rem; align-items: start; }
+  .blog-article-page .blog-main > .blog-cover { grid-area: cover; }
+  .blog-article-page .blog-main > .blog-article-body { grid-area: body; min-inline-size: 0; }
+  .blog-article-page .blog-main > .blog-toc { grid-area: toc; position: sticky; inset-block-start: 1.5rem;
+    margin: 0; max-block-size: calc(100svh - 3rem); overflow: auto; }
+}
 .blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
 .blog-section > h2 { font-size: 1.18rem; margin: 0 0 .65rem; padding-block-end: .65rem; border-block-end: 2px solid var(--text); }
@@ -330,6 +393,7 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .blog-page .av-view .av-search:focus-within, .blog-page .av-view .av-tools button:focus-visible,
 .blog-page .av-view .av-sortable:focus-visible { outline: 2px solid var(--cover); outline-offset: 2px; }
 @media (max-width: 42rem) {
+  .blog-article-body .blog-copy { min-block-size: 44px; padding-inline: .7rem; }
   .blog-page .av-view .av-tools { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: .55rem; }
   .blog-page .av-view .av-search { min-block-size: 2.75rem; }
   .blog-page .av-view .av-filter { min-block-size: 2.65rem; }
@@ -341,6 +405,142 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 }
 @media (max-width: 24rem) { .cover-books { display: none; } .blog-bar { flex-wrap: wrap; } }
 `.trim();
+
+// 目录高亮只看滚动位置：取越过视口上方参考线的最后一个标题。
+// 点击时更新一次地址栏锚点；滚动过程不写 hash，避免历史记录被刷满。
+const tocScript = `(function(){
+var nav=document.querySelector('[data-blog-toc]');if(!nav)return;
+var details=nav.querySelector('details'),links=[].slice.call(nav.querySelectorAll('a'));
+if(!links.length)return;
+var wide=matchMedia('(min-width: 66rem)');
+function sync(){if(details)details.open=wide.matches;}
+sync();if(wide.addEventListener)wide.addEventListener('change',sync);else wide.addListener(sync);
+var heads=links.map(function(a){return document.getElementById(a.getAttribute('href').slice(1));});
+var current='';
+function mark(id){if(id===current)return;current=id;
+  links.forEach(function(a){if(a.getAttribute('href')==='#'+id)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current');});}
+var ticking=false;
+function update(){
+  ticking=false;
+  var line=window.scrollY+Math.min(window.innerHeight*0.3,240),id='';
+  for(var i=0;i<heads.length;i++){var h=heads[i];if(h&&h.getBoundingClientRect().top+window.scrollY<=line)id=h.id;}
+  mark(id);
+}
+addEventListener('scroll',function(){if(!ticking){ticking=true;requestAnimationFrame(update);}},{passive:true});
+links.forEach(function(a){a.addEventListener('click',function(event){
+  var id=a.getAttribute('href').slice(1),target=document.getElementById(id);
+  if(!target)return;
+  event.preventDefault();target.scrollIntoView({behavior:'smooth',block:'start'});
+  history.replaceState(history.state,'','#'+id);mark(id);
+});});
+update();
+})();`;
+
+const articleToolsScript = `(function(){
+  const article = document.querySelector('.blog-article-body > article.protyle');
+  if (!article) return;
+  function button(label, path) {
+    const el = document.createElement('button');
+    el.type = 'button'; el.title = label;
+    el.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="' + path + '"/></svg>';
+    return el;
+  }
+
+  const images = Array.from(article.querySelectorAll('.protyle-wysiwyg img'));
+  if (images.length) {
+    const dialog = document.createElement('div'), preview = document.createElement('img');
+    dialog.className = 'blog-lightbox'; dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', '图片预览');
+    const controls = document.createElement('div'); controls.className = 'blog-lightbox-controls';
+    const prev = button('上一张', 'm10 3-5 5 5 5'), next = button('下一张', 'm6 3 5 5-5 5');
+    const close = button('关闭', 'm4 4 8 8m0-8-8 8');
+    // 放大镜图标：D73 要求灯箱可缩放，按钮在原始尺寸与适应窗口之间切换。
+    const zoom = button('放大图片', 'M7 2.5a4.5 4.5 0 1 0 2.7 8.1l2.9 2.9 1-1-2.9-2.9A4.5 4.5 0 0 0 7 2.5ZM5.5 7h3M7 5.5v3');
+    zoom.setAttribute('aria-pressed', 'false');
+    const buttons = images.length === 1 ? [zoom, close] : [prev, next, zoom, close];
+    for (const el of [prev, next, close, zoom]) el.setAttribute('aria-label', el.title);
+    prev.disabled = next.disabled = images.length === 1;
+    controls.append(prev, next, zoom, close); dialog.append(preview, controls);
+    let current = 0, trigger, background = [], zoomed = false;
+    function setZoom(on) {
+      zoomed = on; preview.classList.toggle('is-zoomed', on);
+      const label = on ? '缩小图片' : '放大图片';
+      zoom.title = label; zoom.setAttribute('aria-label', label);
+      zoom.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    function show(index) {
+      current = (index + images.length) % images.length;
+      const image = images[current];
+      setZoom(false);
+      preview.alt = image.alt || ('图片 ' + (current + 1)); preview.src = image.currentSrc || image.src;
+    }
+    function open(index) {
+      trigger = images[index]; show(index);
+      // 只恢复本次禁用的区域，切图不更换关闭后应回到的原图。
+      background = Array.from(document.body.children).filter(el => el.matches('header, main, footer') && !el.inert);
+      document.body.append(dialog); document.body.classList.add('blog-lightbox-open'); close.focus();
+      background.forEach(el => { el.inert = true; });
+    }
+    function dismiss() {
+      dialog.remove(); document.body.classList.remove('blog-lightbox-open');
+      background.forEach(el => { el.inert = false; }); trigger.focus({preventScroll: true});
+    }
+    images.forEach((image, index) => {
+      image.tabIndex = 0; image.setAttribute('role', 'button'); image.setAttribute('aria-haspopup', 'dialog');
+      image.setAttribute('aria-label', '查看大图：' + (image.alt || ('图片 ' + (index + 1))));
+      image.addEventListener('click', e => { e.preventDefault(); open(index); });
+      image.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(index); }
+      });
+    });
+    prev.addEventListener('click', () => show(current - 1)); next.addEventListener('click', () => show(current + 1));
+    zoom.addEventListener('click', () => setZoom(!zoomed));
+    preview.addEventListener('click', () => setZoom(!zoomed));
+    close.addEventListener('click', dismiss);
+    dialog.addEventListener('click', e => { if (e.target === dialog) dismiss(); });
+    dialog.addEventListener('keydown', e => {
+      if (e.key === 'Escape') dismiss();
+      else if (e.key === 'ArrowLeft') show(current - 1);
+      else if (e.key === 'ArrowRight') show(current + 1);
+      else if (e.key === '+' || e.key === '=') setZoom(true);
+      else if (e.key === '-') setZoom(false);
+      else if (e.key === 'Tab') {
+        const step = e.shiftKey ? -1 : 1;
+        buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
+      } else return;
+      e.preventDefault();
+    });
+  }
+
+  async function copy(text, trigger) {
+    // Clipboard API 可能被浏览器策略拒绝；失败后仍要试旧接口，不能直接报错。
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); return; } catch {}
+    }
+    const buffer = document.createElement('textarea'); buffer.value = text; buffer.readOnly = true;
+    buffer.className = 'blog-copy-buffer'; document.body.append(buffer);
+    try { buffer.select(); if (!document.execCommand('copy')) throw new Error('copy'); }
+    finally { buffer.remove(); trigger.focus({preventScroll: true}); }
+  }
+  // mermaid 图表不是源码，不提供复制入口。
+  article.querySelectorAll('.protyle-wysiwyg .code-block:not([data-subtype])').forEach(block => {
+    let source = block.querySelector('.hljs > div:last-child') || block.querySelector('code, pre, .hljs');
+    if (!source) {
+      // 非标准导出也能复制，只取代码，不带语言标签和新增按钮的文案。
+      source = block.cloneNode(true); source.querySelectorAll('.protyle-action').forEach(el => el.remove());
+    }
+    const el = button('复制代码', 'M6 6h7v8H6z M10 4V2H3v9h1');
+    el.className = 'blog-copy'; const label = document.createElement('span');
+    label.setAttribute('aria-live', 'polite'); label.textContent = '复制'; el.append(label);
+    block.classList.add('has-blog-copy'); block.append(el);
+    let timer;
+    el.addEventListener('click', async () => {
+      try { await copy(source.textContent, el); label.textContent = '已复制'; }
+      catch { label.textContent = '复制失败'; }
+      clearTimeout(timer); timer = setTimeout(() => { label.textContent = '复制'; }, 1800);
+    });
+  });
+})();`;
 
 function themeLinks(manifest: StaticManifest, theme: string, darkTheme: string): string {
   const link = (url: string, mode: string, media?: string) =>
@@ -395,6 +595,20 @@ function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, title: string
     ${blog.section === 'article' ? '' : notebooks}</header>`;
 }
 
+function tocSection(headings: ArticleHeading[]): string {
+  // 只有一节的正文不需要目录；层级用相对缩进，兼容从 h1 或 h2 开始的文章。
+  if (headings.length < 2) return '';
+  const base = Math.min(...headings.map((heading) => heading.level));
+  const items = headings.map((heading) => `<li class="toc-l${Math.min(heading.level - base + 1, 4)}">`
+    + `<a href="#${escapeHtml(heading.id)}">${escapeHtml(heading.text)}</a></li>`).join('');
+  return `<nav class="blog-toc" aria-labelledby="toc-title" data-blog-toc>
+  <details>
+    <summary id="toc-title">目录</summary>
+    <ol>${items}</ol>
+  </details>
+</nav>`;
+}
+
 /** 分享页与博客文章页共用的阅读外壳。 */
 export function renderArticlePage(options: ArticlePageOptions): string {
   const title = escapeHtml(options.title);
@@ -403,6 +617,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const katex = features.math ? vendor.katex : undefined;
   const highlight = features.code ? vendor.highlight : undefined;
   const mermaid = features.mermaid ? vendor.mermaid : undefined;
+  // 文章页把正文包进单列容器，宽屏下目录才能作为独立的 grid 副列（D53）。
+  const blog = options.blog;
+  const article = blog?.section === 'article';
+  const toc = article && options.headings ? tocSection(options.headings) : '';
+  // 没有图片也没有代码块的正文不需要灯箱和复制脚本。
+  const tools = article && options.html && (/<img\b/.test(options.html) || options.html.includes('code-block'));
 
   const head = [
     options.manifest.base ? `<link rel="stylesheet" href="/static/${options.manifest.base}">` : '',
@@ -419,12 +639,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const scripts = [
     // 只有正文里真的带数据库导出表格时才输出这段脚本，普通文章不多付体积。
     options.html?.includes('data-type="NodeTable"') ? `<script nonce="${options.nonce}">${avTableScript}</script>` : '',
-    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
+    toc ? `<script nonce="${options.nonce}">${tocScript}</script>` : '',
+    tools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
     mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
   ].filter(Boolean).join('\n');
 
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
-  const blog = options.blog;
   const name = escapeHtml(options.siteName || (blog?.section === 'home' ? options.title : '返回首页'));
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
     <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['search', '/search', '搜索']] as const)
@@ -432,6 +652,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     : `<header class="site-bar"><a class="site-name" href="/">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
   const unavailable = options.html === null && options.listing === undefined;
+  const body = `${options.html === null ? '' : articleBody(options.html)}
+  ${options.listing ?? ''}
+  ${options.afterArticle ?? ''}`;
   const main = unavailable
     ? `<main class="unavailable" aria-labelledby="unavailable-title">
   <section class="unavailable-panel">
@@ -443,9 +666,8 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
   ${options.beforeArticle ?? ''}
   ${blog ? blogHeader(blog, title) : `<h1 class="article-title">${title}</h1>`}
-  ${options.html === null ? '' : articleBody(options.html)}
-  ${options.listing ?? ''}
-  ${options.afterArticle ?? ''}
+  ${toc}
+  ${article ? `<div class="blog-article-body">${body}</div>` : body}
 </main>`;
 
   // 附加样式是 Neo 预置 class 的选择器入口，必须在首屏 HTML 上就存在，避免闪一下默认主题。

@@ -74,6 +74,41 @@ it('分享凭据只补到站内资源地址上', () => {
   expect(result.html).toContain('href="https://example.test"');
 });
 
+it('收集正文 h1—h4 的锚点，生成目录数据', () => {
+  const result = prepareArticleHtml('<h1 id="article-top">总标题</h1><p>x</p>'
+    + '<h2 id="article-one">第一节</h2><h3 id="article-two">小节</h3>'
+    + '<h5 id="article-deep">太深</h5><h2>没有 id 的标题</h2>');
+  expect(result.headings).toEqual([
+    { id: 'article-top', text: '总标题', level: 1 },
+    { id: 'article-one', text: '第一节', level: 2 },
+    { id: 'article-two', text: '小节', level: 3 },
+  ]);
+});
+
+it('没有标题时目录为空', () => {
+  expect(prepareArticleHtml('<p>纯文本</p>').headings).toEqual([]);
+});
+
+it('文章有多个标题锚点时输出目录并转义标题文本', () => {
+  const html = renderArticlePage({ title: '测试', html: '<h2 id="article-a">甲</h2>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },
+    headings: [{ id: 'article-a', text: '甲', level: 2 }, { id: 'article-b', text: '乙 <b>', level: 3 }] });
+  expect(html).toContain('data-blog-toc');
+  expect(html).toContain('href="#article-a"');
+  expect(html).toContain('乙 &lt;b&gt;');
+  expect(html).toContain('class="blog-article-body"');
+});
+
+it('只有一个标题或没有标题时不输出目录', () => {
+  const one = renderArticlePage({ title: '测试', html: '<p>x</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },
+    headings: [{ id: 'article-a', text: '甲', level: 2 }] });
+  expect(one).not.toContain('data-blog-toc');
+  const none = renderArticlePage({ title: '测试', html: '<p>x</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', blog: { section: 'article' } });
+  expect(none).not.toContain('data-blog-toc');
+});
+
 // 思源数据库块导出的表格快照，外层带 NodeTable 标记。
 const avTable = '<div data-type="NodeTable" class="table"><div contenteditable="false"><table>'
   + '<thead><tr><th>名称</th><th>数量</th></tr></thead><tbody>'
