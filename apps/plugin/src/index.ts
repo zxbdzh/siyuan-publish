@@ -5,7 +5,7 @@ import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
 import { preparePostBatch, prepareShare, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
-import { PublishSite, SiteError, type Pairing } from './site.js';
+import { PublishSite, SiteError, type BatchPreview, type Pairing } from './site.js';
 import { exportDocument } from './siyuan-document.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
@@ -13,6 +13,7 @@ import './index.css';
 const label = '发布当前文档';
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
+const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
 const markup = `<div class="syp-dialog">
   <form class="syp-row" data-field="settings">
     <label for="syp-site">发布站地址</label>
@@ -65,6 +66,7 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : '
 
 export default class SiyuanPublish extends Plugin {
   private dialog: Dialog | undefined;
+  private takeoverDialog: Dialog | undefined;
   // 浏览器本机存储不走思源工作区同步，每台设备仍需独立授权。
   private readonly session = new DeviceSession({
     getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
@@ -95,7 +97,7 @@ export default class SiyuanPublish extends Plugin {
     });
   }
 
-  onunload() { this.dialog?.destroy(); }
+  onunload() { this.dialog?.destroy(); this.takeoverDialog?.destroy(); }
 
   openSetting() { this.open(); }
 
@@ -136,6 +138,56 @@ export default class SiyuanPublish extends Plugin {
     }
   }
 
+  private confirmTakeover(preview: BatchPreview): Promise<boolean> {
+    return new Promise((resolve) => {
+      let confirmed = false;
+      const events = new AbortController();
+      const dialog = new Dialog({ title: '确认设备接管后的内容差异', width: 'min(540px, 94vw)',
+        content: `<div class="syp-dialog">
+          <div class="syp-preview" data-preview></div>
+          <div class="syp-actions">
+            <button class="b3-button b3-button--outline" data-cancel type="button">取消</button>
+            <button class="b3-button" data-confirm type="button">确认并发布</button>
+          </div>
+        </div>`,
+        destroyCallback: () => {
+          // 关闭按钮、取消与插件卸载都结束等待，同时清理按钮事件。
+          events.abort();
+          this.takeoverDialog = undefined;
+          resolve(confirmed);
+        } });
+      this.takeoverDialog = dialog;
+      const content = dialog.element.querySelector<HTMLElement>('[data-preview]')!;
+      const groups = [
+        { label: '新增', titles: preview.added.map((entry) => entry.title) },
+        { label: '修改', titles: preview.modified.map((entry) => `${entry.currentTitle} → ${entry.title}`) },
+        { label: '撤下', titles: preview.withdrawn.map((entry) => entry.title) },
+      ];
+      for (const { label, titles } of groups) {
+        const section = document.createElement('section');
+        section.className = 'syp-section';
+        const heading = document.createElement('p');
+        heading.className = 'syp-document';
+        heading.textContent = `${label} ${titles.length} 篇`;
+        const list = document.createElement('ul');
+        for (const title of titles) {
+          const item = document.createElement('li');
+          // 标题来自笔记或站点，按文本写入，避免被当作弹窗 HTML 执行。
+          item.textContent = title;
+          list.append(item);
+        }
+        section.append(heading, list);
+        content.append(section);
+      }
+      dialog.element.querySelector<HTMLButtonElement>('[data-confirm]')!.addEventListener('click', () => {
+        confirmed = true;
+        dialog.destroy();
+      }, { signal: events.signal });
+      dialog.element.querySelector<HTMLButtonElement>('[data-cancel]')!.addEventListener('click', () => dialog.destroy(),
+        { signal: events.signal });
+    });
+  }
+
   /** 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。 */
   private async publishTree(target: DocTreeTarget) {
     if (this.blogBusy) return;
@@ -151,6 +203,9 @@ export default class SiyuanPublish extends Plugin {
       const docs = scanned.filter((doc) => !doc.draft);
       const skipped = scanned.length - docs.length;
       const order = await fetchBlogSiblingOrder(target.notebookId, docs, this.transport);
+      const site = new PublishSite(origin, this.transport);
+      // 先确认设备仍有效再导出：撤销后不必等整棵树导完才报错。
+      const me = await site.getDevice(device);
       const sources = [];
       for (const [index, doc] of docs.entries()) {
         showMessage(`正在导出 ${index + 1}/${docs.length}：${doc.title}`);
@@ -158,8 +213,6 @@ export default class SiyuanPublish extends Plugin {
         if (source.treePath !== doc.path.slice(0, -3)) throw new Error('导出时文档位置已变化，请重新发布。');
         sources.push({ ...source, siblingOrder: order.get(doc.id) });
       }
-      const site = new PublishSite(origin, this.transport);
-      await site.checkDevice(device);
       // 文章地址只对单篇文档发布生效；整本笔记本没有固定地址。
       const documentId = target.kind === 'doc' ? target.id : undefined;
       const alias = documentId ? localStorage.getItem(aliasStorageKey(documentId))?.trim() || undefined : undefined;
@@ -167,6 +220,21 @@ export default class SiyuanPublish extends Plugin {
         throw new Error('文章地址只能包含文字、数字、下划线和连字符。');
       }
       const batch = await preparePostBatch(sources, alias ? { ...root, alias } : root, device);
+      const epochKey = takeoverEpochKey(device.deviceId);
+      if (me.autoPublish && localStorage.getItem(epochKey) !== String(me.epoch)) {
+        const preview = await site.previewBatch(device, batch.manifest);
+        // 读取状态后若又切换了设备，当前差异已过期，留待重新发布确认。
+        if (preview.epoch !== me.epoch) throw new Error('自动发布设备已变化，请重新发布以确认最新差异。');
+        if (preview.added.length || preview.modified.length || preview.withdrawn.length) {
+          if (!await this.confirmTakeover(preview)) {
+            showMessage('已取消发布，网站内容没有变化。');
+            return;
+          }
+        } else {
+          showMessage('网站内容与这台设备一致，开始发布。');
+        }
+        localStorage.setItem(epochKey, String(me.epoch));
+      }
       this.session.track(batch.jobId);
       showMessage('正在上传正文和附件…');
       await site.submitShare(device, batch);

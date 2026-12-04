@@ -23,6 +23,8 @@
 .syp-dialog [hidden] { display: none !important; }
 .syp-dialog .syp-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .syp-dialog p { margin: 0; }
+.syp-dialog .syp-preview { max-height: 60vh; overflow: auto; overflow-wrap: anywhere; }
+.syp-dialog .syp-preview ul { margin: 0 0 8px; padding-inline-start: 20px; }
 .syp-dialog .syp-document { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .syp-dialog .syp-status { min-height: 1.5em; color: var(--b3-theme-on-surface); }
 .syp-dialog a { color: var(--b3-theme-primary); text-decoration: underline; justify-self: start; }

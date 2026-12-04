@@ -1,8 +1,16 @@
 import { expect, it, vi } from 'vitest';
 import { PublishSite } from '../src/site.js';
+import { preparePostBatch } from '../src/publish.js';
 
 const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';
+const device = { deviceId, deviceToken };
+const deviceState = { id: deviceId, name: '思源桌面', platform: 'desktop', autoPublish: true, epoch: 3 };
+const entry = { documentId: '20261204120000-doc0001', title: '新标题', alias: 'post' };
+const preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
+const emptyBatch = () => preparePostBatch([], {
+  documentId: entry.documentId, notebookId: 'notebook', hpath: '/', path: '/',
+}, device);
 
 it('短码确认后才获得设备凭据，撤销后的请求提示重新绑定', async () => {
   const transport = vi.fn<typeof fetch>()
@@ -32,6 +40,72 @@ it('拒绝把设备授权引导到另一站点', async () => {
   } }));
   await expect(site.startPairing('合成设备', 'desktop')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   expect(() => new PublishSite('http://share.example.test')).toThrow('HTTPS');
+});
+
+it.each([true, false])('读取设备的自动发布状态 %s 与接管轮次', async (autoPublish) => {
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: { ...deviceState, autoPublish } }));
+  const site = new PublishSite('https://share.example.test', transport);
+  expect(await site.getDevice(device)).toEqual({ ...deviceState, autoPublish });
+  expect(transport.mock.calls[0]?.[0]).toBe('https://share.example.test/api/device/me');
+  expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+});
+
+it.each([
+  { ...deviceState, id: 'another-device' }, { ...deviceState, name: null }, { ...deviceState, platform: 1 },
+  { ...deviceState, autoPublish: 1 }, { ...deviceState, autoPublish: undefined },
+  { ...deviceState, epoch: '3' }, { ...deviceState, epoch: -1 }, { ...deviceState, epoch: 1.5 },
+  { ...deviceState, epoch: Number.MAX_SAFE_INTEGER + 1 },
+])('设备状态格式非法时拒绝响应 %#', async (data) => {
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data }));
+  await expect(site.getDevice(device)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
+it('用同一份批次清单预览新增、修改、撤下，并发送设备鉴权与 JSON', async () => {
+  const batch = await preparePostBatch([{
+    documentId: entry.documentId, notebookId: 'notebook', title: entry.title, hpath: '/笔记',
+    html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1760000000000,
+  }], { documentId: entry.documentId, notebookId: 'notebook', hpath: '/笔记' }, device);
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: preview }));
+  const site = new PublishSite('https://share.example.test', transport);
+  expect(await site.previewBatch(device, batch.manifest)).toEqual(preview);
+  const [url, options] = transport.mock.calls[0]!;
+  expect(url).toBe('https://share.example.test/api/publish/preview');
+  expect(options).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error' });
+  expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+  expect(new Headers(options?.headers).get('content-type')).toBe('application/json');
+  expect(JSON.parse(options?.body as string)).toEqual({ target: batch.manifest.target, documents: batch.manifest.documents });
+  expect(JSON.parse(options?.body as string).documents[0].htmlPath).toBe(`docs/${entry.documentId}.html`);
+});
+
+it('空批次与无差异响应也能用于接管预览', async () => {
+  const result = { epoch: 0, added: [], modified: [], withdrawn: [] };
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: result }));
+  expect(await site.previewBatch(device, (await emptyBatch()).manifest)).toEqual(result);
+});
+
+it.each([
+  { ...preview, epoch: '3' }, { ...preview, epoch: -1 }, { ...preview, epoch: 0.5 },
+  { ...preview, epoch: Number.MAX_SAFE_INTEGER + 1 },
+  ...(['added', 'modified', 'withdrawn'] as const).flatMap((group) => [
+    { ...preview, [group]: undefined }, { ...preview, [group]: {} },
+    { ...preview, [group]: [null] }, { ...preview, [group]: ['post'] }, { ...preview, [group]: [[]] },
+    ...(['documentId', 'title', 'alias'] as const).map((field) => ({ ...preview,
+      [group]: [{ ...entry, currentTitle: '旧标题', [field]: 1 }] })),
+  ]),
+  { ...preview, modified: [entry] }, { ...preview, modified: [{ ...entry, currentTitle: 1 }] },
+])('预览响应字段或条目非法时返回 INVALID_RESPONSE %#', async (data) => {
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data }));
+  await expect(site.previewBatch(device, (await emptyBatch()).manifest)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
+it('预览请求失败时保留服务端错误或网络错误', async () => {
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 'DEVICE_REVOKED' }, { status: 401 }))
+    .mockRejectedValueOnce(new TypeError('network'));
+  const site = new PublishSite('https://share.example.test', transport);
+  const { manifest } = await emptyBatch();
+  await expect(site.previewBatch(device, manifest)).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+  await expect(site.previewBatch(device, manifest)).rejects.toMatchObject({ code: 'UNREACHABLE' });
 });
 
 it('读取文章自动更新状态，文档不是文章时返回 null，并可手动恢复', async () => {

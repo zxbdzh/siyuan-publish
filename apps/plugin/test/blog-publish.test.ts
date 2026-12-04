@@ -24,6 +24,8 @@ it('把整棵子树的文档合成一个博客批次，共用附件只上传一�
   expect(form.getAll('file').map((file) => (file as File).name))
     .toEqual([`docs/${root}.html`, `docs/${child}.html`, 'assets/共享图片.png']);
   const manifest = JSON.parse(form.get('manifest') as string);
+  expect(batch.manifest).toEqual(manifest);
+  expect(batch.manifest.documents[0]).toMatchObject({ av: [], tags: [] });
   expect(manifest).toMatchObject({
     jobId, deviceId: device.deviceId, kind: 'post', baseRevisionId: null,
     target: { documentId: root, notebookId, scope: 'tree', rootPath: '/技术笔记' },

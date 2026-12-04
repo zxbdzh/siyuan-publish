@@ -77,17 +77,36 @@ async function api(url, payload) {
   return result.data;
 }
 
-async function refresh() {
+async function refresh(successMessage = '') {
   refreshButton.disabled = true;
   try {
     const devices = await api('/api/devices');
     const rows = devices.map((device) => {
       const row = document.createElement('tr');
-      for (const text of [device.name, device.platform, device.revokedAt === null ? '已授权' : '已撤销']) {
+      const status = device.revokedAt !== null ? '已撤销' : device.autoPublish ? '已授权 · 自动发布' : '已授权';
+      for (const text of [device.name, device.platform, status]) {
         row.insertCell().textContent = text;
       }
       const action = row.insertCell();
       if (device.revokedAt === null) {
+        if (!device.autoPublish) {
+          const autoButton = document.createElement('button');
+          autoButton.type = 'button';
+          autoButton.textContent = '设为自动发布';
+          autoButton.addEventListener('click', async () => {
+            if (!confirm('将「' + device.name + '」设为自动发布设备？切换后需在该设备下次发布时确认内容差异。')) return;
+            autoButton.disabled = true;
+            try {
+              await api('/api/devices/' + encodeURIComponent(device.id) + '/auto-publish', {});
+              // 提示随刷新结果一起写入，列表加载失败时保留错误信息。
+              await refresh('已设为自动发布设备，请在该设备下次发布时确认差异。');
+            } catch (error) {
+              listStatus.textContent = error.message;
+              autoButton.disabled = false;
+            }
+          });
+          action.append(autoButton, document.createTextNode(' '));
+        }
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'danger';
@@ -108,7 +127,7 @@ async function refresh() {
       return row;
     });
     document.querySelector('#devices').replaceChildren(...rows);
-    listStatus.textContent = devices.length ? '' : '设备领取授权后会出现在这里。';
+    listStatus.textContent = successMessage || (devices.length ? '' : '设备领取授权后会出现在这里。');
   } catch (error) {
     listStatus.textContent = error.message;
   } finally {
@@ -160,7 +179,7 @@ approveButton.addEventListener('click', async () => {
     if (preview.hidden) codeField.focus();
   }
 });
-refreshButton.addEventListener('click', refresh);
+refreshButton.addEventListener('click', () => void refresh());
 void refresh();
 </script>
 </html>`;

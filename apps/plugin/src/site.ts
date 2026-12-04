@@ -1,9 +1,14 @@
+import type { PublishManifest } from '@siyuan-publish/shared';
 import type { PreparedShare } from './publish.js';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
 export type Device = { deviceId: string; deviceToken: string };
+export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number };
+export type PreviewEntry = { documentId: string; title: string; alias: string };
+export type BatchPreview = { epoch: number; added: PreviewEntry[];
+  modified: (PreviewEntry & { currentTitle: string })[]; withdrawn: PreviewEntry[] };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
 export type PostResult = { documentId: string; alias: string; url: string };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
@@ -69,6 +74,42 @@ export class PublishSite {
   async checkDevice(device: Device) {
     const data = await this.request('/api/device/me', { headers: this.authorization(device) });
     if (data.id !== device.deviceId) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  async getDevice(device: Device): Promise<DeviceState> {
+    const { id, name, platform, autoPublish, epoch } = await this.request('/api/device/me',
+      { headers: this.authorization(device) });
+    if (id !== device.deviceId || typeof name !== 'string' || typeof platform !== 'string' ||
+      typeof autoPublish !== 'boolean' || !Number.isSafeInteger(epoch) || (epoch as number) < 0) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { id: device.deviceId, name, platform, autoPublish, epoch: epoch as number };
+  }
+
+  async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>): Promise<BatchPreview> {
+    const { epoch, added, modified, withdrawn } = await this.request('/api/publish/preview', {
+      method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+      body: JSON.stringify({ target, documents }),
+    });
+    if (!Number.isSafeInteger(epoch) || (epoch as number) < 0 ||
+      !Array.isArray(added) || !Array.isArray(modified) || !Array.isArray(withdrawn)) throw new SiteError('INVALID_RESPONSE');
+    return { epoch: epoch as number, added: added.map((entry: unknown) => this.parsePreviewEntry(entry)),
+      modified: modified.map((entry: unknown) => {
+        const parsed = this.parsePreviewEntry(entry);
+        const { currentTitle } = entry as Record<string, unknown>;
+        if (typeof currentTitle !== 'string') throw new SiteError('INVALID_RESPONSE');
+        return { ...parsed, currentTitle };
+      }),
+      withdrawn: withdrawn.map((entry: unknown) => this.parsePreviewEntry(entry)) };
+  }
+
+  private parsePreviewEntry(entry: unknown): PreviewEntry {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
+    const { documentId, title, alias } = entry as Record<string, unknown>;
+    if (typeof documentId !== 'string' || typeof title !== 'string' || typeof alias !== 'string') {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { documentId, title, alias };
   }
 
   async submitShare(device: Device, { jobId, form }: PreparedShare) {

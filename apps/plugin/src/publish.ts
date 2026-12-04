@@ -1,11 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { PROTOCOL_VERSION, publishManifestSchema } from '@siyuan-publish/shared';
+import { PROTOCOL_VERSION, publishManifestSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { Device } from './site.js';
 import { SiteError } from './site.js';
 import type { SourceDocument } from './siyuan-document.js';
 
-export type PreparedShare = { jobId: string; form: FormData };
+export type PreparedShare = { jobId: string; form: FormData; manifest?: PublishManifest };
 
 function newJobId() {
   // 移动端通过普通 HTTP 访问思源时也要能生成随机任务 ID。
@@ -57,7 +57,7 @@ const maxUpload = 256 * 1024 * 1024;
  * 清单里的路径必须与导出的正文引用保持一致，单篇导出已完成这一步。
  */
 export async function preparePostBatch(sources: readonly SourceDocument[], target: PostBatchTarget,
-  device: Device, jobId = newJobId()): Promise<PreparedShare> {
+  device: Device, jobId = newJobId()): Promise<PreparedShare & { manifest: PublishManifest }> {
   if (!sources.length && !target.path) throw new SiteError('INVALID_MANIFEST');
   const files = new Map<string, Blob>();
   const htmls = sources.map((source) => {
@@ -100,5 +100,6 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
   const form = new FormData();
   form.set('manifest', json);
   for (const [path, blob] of files) form.append('file', blob, path);
-  return { jobId, form };
+  // 预览与上传复用解析后的同一份清单，避免重新导出或计算摘要。
+  return { jobId, form, manifest: manifest.data };
 }
