@@ -30,6 +30,7 @@ const messages: Record<string, string> = {
   EXPORT_FAILED: '发布站未能处理正文或附件，请检查文档后重试。',
   EPOCH_STALE: '自动发布设备已切换，请重新发布。',
   BASE_CONFLICT: '内容已被更新，请重新发布。',
+  PUBLISH_JOB_CONFLICT: '原上传内容已不可用，请重新发布。',
   NOT_FOUND: '发布站尚未找到这条任务。',
   POLL_TIMEOUT: '发布站仍在处理，可再次查询结果。',
 };
@@ -115,9 +116,26 @@ export class PublishSite {
   }
 
   async submitShare(device: Device, { jobId, form }: PreparedShare) {
-    const data = await this.request('/api/publish/jobs', { method: 'POST', body: form,
-      headers: { ...this.authorization(device), 'idempotency-key': jobId }, signal: AbortSignal.timeout(120_000) });
-    if (data.jobId !== jobId) throw new SiteError('INVALID_RESPONSE');
+    // 断网或服务端暂时不可达时自动重试；同一 jobId 与幂等键保证不会产生第二个任务。
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const data = await this.request('/api/publish/jobs', { method: 'POST', body: form,
+          headers: { ...this.authorization(device), 'idempotency-key': jobId }, signal: AbortSignal.timeout(120_000) });
+        if (data.jobId !== jobId) throw new SiteError('INVALID_RESPONSE');
+        return;
+      } catch (error) {
+        if (attempt >= 2 || !(error instanceof SiteError) || error.code !== 'UNREACHABLE') throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1_000 * (attempt + 1)));
+      }
+    }
+  }
+
+  /** 重试服务端保留的上传内容；任务不存在或上传已被清理时抛出 NOT_FOUND。 */
+  async retryJob(device: Device, jobId: string) {
+    if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
+    const data = await this.request(`/api/publish/jobs/${jobId}/retry`,
+      { method: 'POST', headers: this.authorization(device) });
+    if (data.jobId !== jobId || data.state !== 'queued') throw new SiteError('INVALID_RESPONSE');
   }
 
   /** 读取当前文档的博客自动更新状态；文档还不是博客文章时返回 null。 */

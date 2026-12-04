@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
+import { publishManifestSchema } from '@siyuan-publish/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -18,6 +19,7 @@ const documentId = '20261203120000-g2p4zkn';
 let dataDir: string;
 let app: ReturnType<typeof buildApp>;
 let db: AppDatabase;
+let config: Config;
 let authorDevice: ReturnType<typeof addDevice>;
 
 function addDevice() {
@@ -64,7 +66,7 @@ function upload(manifest: unknown, parts: readonly (typeof files)[number][] = fi
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-intake-'));
   db = await openDatabase(dataDir);
-  const config: Config = {
+  config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
     siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
   };
@@ -298,6 +300,8 @@ it('拒绝无效或撤销的设备凭据，并隔离其他设备的查询', asyn
   expect((await statusFor(manifest.jobId, other.authorization)).statusCode).toBe(404);
   const mismatch = await upload(fixture(), files, { authorization: other.authorization });
   expect(mismatch.statusCode).toBe(400);
+  // 先让已入队的任务完成，避免撤销设备后任务失败而保留上传内容。
+  expect((await finished(manifest.jobId)).state).toBe('done');
   db.prepare('UPDATE devices SET revoked_at = ? WHERE id = ?').run(Date.now(), authorDevice.id);
   for (const response of [await upload(fixture()), await statusFor(manifest.jobId)]) {
     expect(response.statusCode).toBe(401);
@@ -364,6 +368,82 @@ it('入队写入失败时清理文件，同一请求可重试', async () => {
   expect(await pendingUploads()).toEqual([]);
   db.exec('DROP TRIGGER reject_job');
   expect((await upload(manifest)).statusCode).toBe(202);
+});
+
+it('失败任务保留上传内容，可手动重试并成功', async () => {
+  const jobId = randomUUID();
+  await queueJob(jobId, html, 'failed');
+
+  const retried = await app.inject({ method: 'POST', url: `${api}/${jobId}/retry`,
+    headers: { authorization: authorDevice.authorization } });
+  expect(retried.statusCode).toBe(202);
+  expect(retried.json().data).toEqual({ jobId, state: 'queued' });
+  const result = await finished(jobId);
+  expect(result.state).toBe('done');
+  expect((await app.inject(new URL(result.shareUrl).pathname)).body).toContain('合成文档');
+
+  // 已完成的任务不能再次重试；未授权与未知任务分别拒绝。
+  expect((await app.inject({ method: 'POST', url: `${api}/${jobId}/retry`,
+    headers: { authorization: authorDevice.authorization } })).statusCode).toBe(409);
+  expect((await app.inject({ method: 'POST', url: `${api}/${jobId}/retry` })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url: `${api}/${randomUUID()}/retry`,
+    headers: { authorization: authorDevice.authorization } })).statusCode).toBe(404);
+});
+
+it('执行失败的任务保留上传内容，供后续重试', async () => {
+  // 基线版本不存在：受理通过，执行时按 NOT_FOUND 失败。
+  const manifest = fixture('00000000-0000-4000-8000-000000000099');
+  expect((await upload(manifest)).statusCode).toBe(202);
+  expect(await finished(manifest.jobId)).toMatchObject({ state: 'failed', errorCode: 'NOT_FOUND' });
+  expect(await readdir(join(dataDir, 'uploads'))).toContain(manifest.jobId);
+});
+
+/** 直接落一条“执行中”或“失败”的任务和它的上传内容，模拟进程中断或需要重放的上传。 */
+async function queueJob(jobId: string, body: Buffer, state: 'running' | 'failed' = 'running', attempts = 1) {
+  const value = publishManifestSchema.parse({
+    protocol: 1, jobId, deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId, title: '合成文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
+      digest: digest(body), assets: [], sourceUpdatedAt: 1000 }],
+  });
+  const contents = { ...value };
+  delete (contents as { jobId?: string }).jobId;
+  const payloadDigest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');
+  const folder = join(dataDir, 'uploads', jobId);
+  await mkdir(join(folder, 'docs'), { recursive: true });
+  await writeFile(join(folder, 'manifest.json'), JSON.stringify(value));
+  await writeFile(join(folder, 'docs/source.html'), body);
+  db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id, source_updated_at,
+      digest, payload_path, state, attempts, created_at, updated_at)
+    VALUES (?, ?, 0, NULL, 1000, ?, ?, ?, ?, 0, 0)`)
+    .run(jobId, authorDevice.id, payloadDigest, `uploads/${jobId}`, state, attempts);
+}
+
+it('重启后自动重排中断的任务，重放只提交一次', async () => {
+  const jobId = randomUUID();
+  const body = Buffer.from('<h2>重放正文</h2>');
+  await app.close();
+  await queueJob(jobId, body);
+
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  const result = await finished(jobId);
+  expect(result).toMatchObject({ state: 'done', revisionId: expect.any(String) });
+  // 重放是幂等的：只留下一个版本。
+  expect(db.prepare(`SELECT COUNT(*) FROM revisions r JOIN publications p ON p.id = r.publication_id
+    WHERE p.kind = 'share' AND p.document_id = ?`).pluck().get(documentId)).toBe(1);
+  expect((await app.inject(new URL(result.shareUrl).pathname)).body).toContain('重放正文');
+});
+
+it('反复中断的任务不自动重放，等待手动重试', async () => {
+  const jobId = randomUUID();
+  await app.close();
+  await queueJob(jobId, Buffer.from('<p>中断</p>'), 'running', 3);
+
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  await app.ready();
+  expect(db.prepare('SELECT state, error_code AS errorCode FROM publish_jobs WHERE id = ?').get(jobId))
+    .toMatchObject({ state: 'interrupted', errorCode: 'INTERNAL_ERROR' });
 });
 
 it('博客文章的附件可以匿名读取，文章撤下后立即失效', async () => {

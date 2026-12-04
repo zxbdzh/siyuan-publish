@@ -380,7 +380,9 @@ export default class SiyuanPublish extends Plugin {
             say(this.pending ? '暂未查到任务，可以重试同一次上传。' : '暂未查到任务，可以再次查询或清除任务记录。');
             return;
           }
-          throw error;
+          // 网络暂时中断时继续轮询，服务端可能已经完成。
+          if (!(error instanceof SiteError) || error.code !== 'UNREACHABLE') throw error;
+          say('网络中断，正在重试…');
         }
         if (!alive()) return;
         await wait(1_000);
@@ -469,8 +471,14 @@ export default class SiyuanPublish extends Plugin {
       if (!device || !this.pending || this.pending.jobId !== jobId) return;
       const site = new PublishSite(origin, this.transport);
       say('正在重试原上传…');
-      await site.submitShare(device, this.pending);
-      if (alive()) await follow(site, device, this.pending.jobId);
+      try {
+        await site.retryJob(device, jobId);
+      } catch (error) {
+        // 服务端没有可重放的记录：可能只是响应丢失，用同一 jobId 重传仍然幂等。
+        if (!(error instanceof SiteError) || error.code !== 'NOT_FOUND') throw error;
+        await site.submitShare(device, this.pending);
+      }
+      if (alive()) await follow(site, device, jobId);
     });
     reset.onclick = () => {
       if (!window.confirm('清除本机任务记录？已经发布的分享不会撤销。')) return;

@@ -29,6 +29,9 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
     j.error_code AS errorCode, j.error_message AS errorMessage
     FROM publish_jobs j LEFT JOIN shares s ON s.publication_id = j.publication_id WHERE j.id = ? AND j.device_id = ?`);
   const byKey = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE device_id = ? AND idempotency_key = ?');
+  const retryTarget = db.prepare('SELECT state, payload_path AS payloadPath FROM publish_jobs WHERE id = ? AND device_id = ?');
+  const retry = db.prepare(`UPDATE publish_jobs SET state = 'queued', error_code = NULL, error_message = NULL,
+    updated_at = ? WHERE id = ? AND device_id = ? AND state IN ('failed', 'interrupted')`);
   const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
     source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`);
@@ -128,6 +131,30 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
         return { ...response, data: { ...response.data, errorCode: job.errorCode, errorMessage: job.errorMessage } };
       }
       return response;
+    });
+
+    routes.post<{ Params: { id: string } }>('/api/publish/jobs/:id/retry', async (request, reply) => {
+      const auth = requireDevice(request, reply);
+      if (auth.error) return auth.error;
+      const id = jobIdSchema.safeParse(request.params.id);
+      if (!id.success) return fail(request, reply, 404, 'NOT_FOUND', '发布任务不存在。');
+      const jobIdValue = id.data.toLowerCase();
+      const result = db.transaction(() => {
+        const job = retryTarget.get(jobIdValue, auth.deviceId) as { state: string; payloadPath: string | null } | undefined;
+        if (!job) return 'missing';
+        // 已排队或运行中的任务重复点击重试是幂等的。
+        if (job.state === 'queued' || job.state === 'running') return 'queued';
+        if (job.state === 'done') return 'done';
+        // 上传内容已被清理时无法重放，客户端需要重新导出。
+        if (!job.payloadPath) return 'expired';
+        retry.run(Date.now(), jobIdValue, auth.deviceId);
+        return 'retried';
+      }).immediate();
+      if (result === 'missing' || result === 'expired') return fail(request, reply, 404, 'NOT_FOUND', '找不到可重试的上传。');
+      if (result === 'done') return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务已完成，不能重试。');
+      startJobs();
+      reply.code(202);
+      return { code: 0, message: '', data: { jobId: jobIdValue, state: 'queued' }, requestId: request.id };
     });
   });
 }

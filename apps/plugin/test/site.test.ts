@@ -122,3 +122,29 @@ it('读取文章自动更新状态，文档不是文章时返回 null，并可�
   expect(transport.mock.calls[2]?.[1]?.method).toBe('POST');
   expect(new Headers(transport.mock.calls[2]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
 });
+
+it('上传断网时自动重试，同一任务 ID 与幂等键不会重复入队', async () => {
+  const jobId = '00000000-0000-4000-8000-000000000002';
+  const transport = vi.fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError('network'))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { jobId, state: 'queued' } }, { status: 202 }));
+  const site = new PublishSite('https://share.example.test', transport);
+  const form = new FormData();
+  form.set('manifest', '{}');
+  await site.submitShare(device, { jobId, form });
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(new Headers(transport.mock.calls[1]?.[1]?.headers).get('idempotency-key')).toBe(jobId);
+  expect(new Headers(transport.mock.calls[1]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+});
+
+it('手动重试保留的上传，未找到时抛出 NOT_FOUND', async () => {
+  const jobId = '00000000-0000-4000-8000-000000000003';
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { jobId, state: 'queued' } }, { status: 202 }))
+    .mockResolvedValueOnce(Response.json({ code: 'NOT_FOUND' }, { status: 404 }));
+  const site = new PublishSite('https://share.example.test', transport);
+  await site.retryJob(device, jobId);
+  expect(transport.mock.calls[0]?.[0]).toBe(`https://share.example.test/api/publish/jobs/${jobId}/retry`);
+  expect(transport.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error' });
+  await expect(site.retryJob(device, jobId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});

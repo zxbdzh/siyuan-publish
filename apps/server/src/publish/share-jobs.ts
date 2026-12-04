@@ -46,6 +46,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const done = db.prepare("UPDATE publish_jobs SET state = 'done', publication_id = ?, revision_id = ?, result_json = ?, updated_at = ? WHERE id = ?");
   const failed = db.prepare("UPDATE publish_jobs SET state = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?");
   const clearPayload = db.prepare('UPDATE publish_jobs SET payload_path = NULL WHERE id = ?');
+  const jobState = db.prepare('SELECT state FROM publish_jobs WHERE id = ?').pluck();
 
   // 博客文章：同一文档只保留一篇（D23），地址在 M2-2 先用文档 ID 兜底。
   const currentPost = db.prepare(`SELECT p.id AS publicationId, po.alias, po.status,
@@ -309,7 +310,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       app.log.error({ err: error, jobId: job.id }, '发布任务失败');
       failed.run('INTERNAL_ERROR', '发布失败，请重新提交。', Date.now(), job.id);
     }
-    if (job.payloadPath === `uploads/${job.id}`) {
+    // 失败或中断的任务保留上传内容，供作者手动重试；成功后才清理（M4-7 负责历史清理）。
+    if (jobState.get(job.id) === 'done' && job.payloadPath === `uploads/${job.id}`) {
       try {
         await rm(folder, { force: true, recursive: true, maxRetries: 2 });
         clearPayload.run(job.id);
@@ -336,9 +338,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   }
 
   app.addHook('onReady', async () => {
-    // shortcut: 单实例标记中断任务，失败重试与完整恢复由 M4-6 补齐。
+    const now = Date.now();
+    // 重启时正在执行的任务重放是幂等的：正文摘要相同不会新建版本，已提交的篇按 no-op 处理。
+    // 只自动重排有限次数，反复崩溃的任务留给作者手动重试（D100）。
+    db.prepare(`UPDATE publish_jobs SET state = 'queued', updated_at = ?
+      WHERE state = 'running' AND attempts < 3`).run(now);
     db.prepare(`UPDATE publish_jobs SET state = 'interrupted', updated_at = ?, error_code = 'INTERNAL_ERROR',
-      error_message = '发布被服务重启中断，请重新提交。' WHERE state = 'running'`).run(Date.now());
+      error_message = '发布被服务重启中断，请手动重试。' WHERE state = 'running'`).run(now);
     start();
   });
   app.addHook('onClose', async () => {
