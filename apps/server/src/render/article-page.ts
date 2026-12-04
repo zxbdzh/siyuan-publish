@@ -24,6 +24,9 @@ export type ArticlePageOptions = {
   afterArticle?: string;
   /** 首页或目录的站点内容，由服务端模板生成。 */
   listing?: string;
+  /** 仅公开博客使用索引版式；分享页和不可用页保持原来的外壳。 */
+  blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article'; note?: string;
+    parent?: { url: string; label: string } };
 };
 
 const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -112,62 +115,86 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .unavailable-home:hover { text-decoration: underline; text-underline-offset: .25em; }
 .unavailable-home:active { transform: translate(2px, 2px); box-shadow: none; }
 .unavailable-home:focus-visible { outline: 3px solid var(--unavailable-accent); outline-offset: 5px; }
-/* 博客区块的卡片式层级：用主题变量保持亮暗一致，不引入独立配色。 */
-.blog-section { margin-block: 2rem; }
-.blog-section > h2 { font-size: .78rem; font-weight: 650; text-transform: uppercase; letter-spacing: .12em;
-  color: var(--b3-theme-on-surface-light, #6b737c); margin: 0 0 .9rem; display: flex; align-items: center; gap: .6rem; }
-.blog-section > h2::after { content: ""; flex: 1; block-size: 1px; background: var(--b3-border-color, #d0d7de); }
-.blog-section a, .blog-neighbors a { color: var(--b3-theme-primary, inherit); overflow-wrap: anywhere;
-  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: .18em;
-  transition: color .15s, text-decoration-color .15s; }
-.blog-section a:hover, .blog-neighbors a:hover { text-decoration-color: currentColor; }
-.blog-intro { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 1.05rem; line-height: 1.75;
-  color: var(--b3-theme-on-surface, inherit); margin: 0 0 2rem; padding-inline-start: 1rem;
-  border-inline-start: 3px solid var(--b3-theme-primary, #3574f0); }
-.blog-roots, .blog-recent { list-style: none; margin: 0; padding: 0; }
-.blog-roots { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .65rem; }
-.blog-roots a { display: flex; align-items: center; min-block-size: 2.75rem; padding: .55rem .85rem;
-  border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 8px;
-  background: var(--b3-theme-surface, #f6f7f8); color: var(--b3-theme-on-surface, inherit);
-  text-decoration: none; font-weight: 550; transition: transform .15s, border-color .15s, box-shadow .15s; }
-.blog-roots a::before { content: ""; inline-size: .45rem; block-size: .45rem; margin-inline-end: .6rem;
-  border-radius: 50%; background: var(--b3-theme-primary, #3574f0); flex: none; }
-.blog-roots a:hover { transform: translateY(-2px); border-color: var(--b3-theme-primary, #3574f0);
-  box-shadow: 0 4px 14px rgba(0,0,0,.06); }
-/* 标签与归档共用一组紧凑的横向条目，数量用弱化色，不抢标题。 */
-.blog-terms { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .65rem; }
-.blog-terms a { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 2.5rem; padding: .45rem .9rem;
-  border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 8px;
-  background: var(--b3-theme-surface, #f6f7f8); color: var(--b3-theme-on-surface, inherit);
-  text-decoration: none; font-weight: 550; transition: border-color .15s; }
-.blog-terms a:hover { border-color: var(--b3-theme-primary, #3574f0); }
-.blog-term-count { color: var(--b3-theme-on-surface-light, #6b737c); font-size: .8rem; font-variant-numeric: tabular-nums; }
-.blog-links { display: flex; flex-wrap: wrap; gap: 1.25rem; }
-.blog-links a { color: var(--b3-theme-primary, inherit); font-weight: 550; }
-.blog-recent > li { padding-block: 1.15rem; border-block-start: 1px solid var(--b3-border-color, #d0d7de); }
-.blog-recent > li:first-child { border-block-start: 0; padding-block-start: 0; }
-.blog-recent h3 { margin: 0 0 .35rem; font-size: 1.05rem; line-height: 1.45; }
-.blog-recent p { margin: 0 0 .6rem; color: var(--b3-theme-on-surface, inherit); line-height: 1.65; overflow-wrap: anywhere; }
-.blog-meta, .blog-muted { color: var(--b3-theme-on-surface-light, #6b737c); font-size: .82rem; }
-.blog-meta { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: center; }
+/* 博客页统一用手记式纸墨排版。主题负责配色；无 Neo 或无清单时，手动切换也有完整的亮暗底色。 */
+.blog-page { --paper: var(--b3-theme-background, #f2f2ef); --tint: var(--b3-theme-surface, #e3e3de);
+  --text: var(--b3-theme-on-background, #171717); --cover: var(--b3-theme-accent, #7a0a0a);
+  --book-line: var(--_brutalism-ink, #454541); --muted: color-mix(in srgb, var(--text) 77%, var(--paper));
+  --leaf: color-mix(in srgb, var(--paper) 86%, white); --rule: color-mix(in srgb, var(--text) 31%, var(--paper)); --gutter: clamp(1.1rem, 5vw, 4rem);
+  --measure: 60rem; --display: 'Songti SC', 'Noto Serif CJK SC', 'SimSun', serif;
+  min-block-size: 100svh; background: var(--paper); color: var(--text); }
+[data-theme-mode="dark"] .blog-page { --paper: var(--b3-theme-background, #333); --tint: var(--b3-theme-surface, #404040);
+  --text: var(--b3-theme-on-background, #ededed); --cover: var(--b3-theme-accent, #ab8e8e); --book-line: var(--_brutalism-ink, #181818); }
+.blog-home-page { --measure: 65rem; } .blog-article-page { --measure: 47rem; }
+.blog-bar, .blog-main, .blog-foot { position: relative; box-sizing: border-box; inline-size: min(calc(100% - 2 * var(--gutter)), var(--measure)); margin-inline: auto; }
+.blog-bar, .blog-foot { display: flex; align-items: center; gap: clamp(.6rem, 2vw, 2rem); overflow-wrap: anywhere; }
+.blog-bar { min-block-size: 4rem; border-block-end: 2px solid var(--text); font-size: .9rem; }
+.blog-page :where(.blog-bar, .blog-cover, .blog-section, .blog-recent, .blog-tags, .blog-years, .blog-tree, .blog-foot) a { color: inherit; text-decoration: none; }
+.blog-page a:hover:not(.protyle a) { text-decoration: underline; text-underline-offset: .22em; }
+.blog-page :is(a, button):focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+.blog-brand { display: flex; align-items: center; gap: .6em; min-inline-size: 0; margin-inline-end: auto; font-weight: 750; }
+.blog-brand::before { content: ''; flex: none; width: .9rem; height: 1.1rem; background: var(--cover); border-inline-start: .3rem double var(--paper); outline: 1px solid var(--cover); }
+.blog-bar nav { display: flex; flex: none; gap: clamp(.25rem, 1.2vw, 1rem); }
+.blog-bar nav a { display: grid; align-items: center; min-block-size: 2.75rem; padding-inline: .2rem; }
+.blog-bar [aria-current] { color: color-mix(in srgb, var(--cover) 72%, var(--text)); font-weight: 750; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .5em; }
+.blog-bar .theme-toggle { flex: none; border-radius: 0; padding: .45rem .7rem; background: var(--tint); color: var(--text); border-color: var(--book-line); box-shadow: 2px 2px var(--book-line); }
+.blog-bar .theme-toggle::before { content: ''; display: inline-block; width: .75em; height: .75em; border: 1px solid; border-radius: 50%; margin-inline-end: .45em; background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.blog-main { margin-block-start: clamp(1.3rem, 3.3vw, 3rem); }
+.blog-cover { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: clamp(1.25rem, 3vw, 2.3rem);
+  border: 1px solid var(--book-line); border-inline-start: .55rem solid var(--cover); box-shadow: 3px 3px var(--book-line); background: var(--tint); margin-block-end: clamp(1.5rem, 3vw, 2.5rem); }
+.cover-text { min-inline-size: 0; overflow-wrap: anywhere; }
+.cover-tab { color: var(--muted); font-size: .85rem; font-weight: 650; }
+.cover-tab a { text-decoration: underline; text-underline-offset: .24em; }
+.blog-cover .article-title { color: var(--text); margin: .4rem 0 0; font: 800 clamp(2.4rem, 5.7vw, 4.4rem)/1.16 var(--display); }
+.cover-note { margin: .85rem 0 0; max-inline-size: 43em; white-space: pre-wrap; line-height: 1.65; font-size: .96rem; color: var(--muted); }
+.cover-books { display: block; flex: none; inline-size: clamp(8rem, 20vw, 15rem); }
+.blog-article-page .blog-cover { border-width: 0 0 2px; border-color: var(--text); box-shadow: none; background: none; padding: 0 0 1.5rem; }
+.blog-article-page .article-title { font-size: clamp(2rem, 4.5vw, 3.25rem); }
+.blog-main > .protyle { margin: 0 auto 2rem; max-inline-size: 47rem; }
+.blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
+.blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
+.blog-section > h2 { font-size: 1.18rem; margin: 0 0 .65rem; padding-block-end: .65rem; border-block-end: 2px solid var(--text); }
+.blog-shelf .blog-section + .blog-section, .blog-reading-nav { margin-block-start: 1.75rem; }
+.blog-page :is(.blog-roots, .blog-recent, .blog-tags, .blog-years, .blog-tree) { list-style: none; margin: 0; padding: 0; }
+.blog-roots a, .blog-neighbors a { display: block; padding: .8rem .95rem; background: var(--tint); box-shadow: var(--neo-main-shadow, 0 0 0 1px var(--book-line) inset, 2px 2px var(--book-line)); font-weight: 650; }
+.blog-roots li + li { margin-block-start: .55rem; }
+.blog-recent > li { padding-block: 1rem; border-block-end: 1px solid var(--rule); overflow-wrap: anywhere; }
+.blog-recent :is(h2, h3) { margin: 0; font-size: clamp(1.2rem, 2vw, 1.45rem); line-height: 1.45; }
+.blog-recent p { margin: .45rem 0 0; line-height: 1.7; }
+.blog-meta { display: flex; gap: .2rem .85rem; flex-wrap: wrap; align-items: center; margin-block-start: .4rem; font-size: .84rem; color: var(--muted); }
 .blog-meta time { font-variant-numeric: tabular-nums; }
-.blog-meta span { padding: .1rem .45rem; border-radius: 4px; background: var(--b3-theme-surface, #f0f1f2); }
-.blog-tree { margin-block: .35rem; padding-inline-start: 1.4rem; list-style: disc;
-  color: var(--b3-theme-on-surface-light, #6b737c); }
-.blog-tree li { padding-block: .25rem; overflow-wrap: anywhere; }
-.blog-tree li::marker { color: var(--b3-theme-primary, #3574f0); }
-.blog-neighbors { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem;
-  border-block-start: 1px solid var(--b3-border-color, #d0d7de); padding-block-start: 1rem; margin-block-start: 2rem; }
-.blog-neighbors a { display: block; min-inline-size: 0; padding: .8rem .95rem; border: 1px solid var(--b3-border-color, #d0d7de);
-  border-radius: 8px; background: var(--b3-theme-surface, #f6f7f8); text-decoration: none; font-size: .92rem;
-  transition: transform .15s, border-color .15s, box-shadow .15s; }
-.blog-neighbors a:hover { transform: translateY(-2px); border-color: var(--b3-theme-primary, #3574f0);
-  box-shadow: 0 4px 14px rgba(0,0,0,.06); }
-.blog-neighbors a[rel="next"] { text-align: end; margin-inline-start: auto; }
-@media (max-width: 30rem) {
-  .blog-neighbors a[rel="next"] { text-align: start; margin-inline-start: 0; }
-  .blog-roots, .blog-neighbors { grid-template-columns: 1fr; }
+.blog-meta a { color: var(--text); padding-block: .2rem; }
+/* 标签像打孔索引卡；年份则共享一条时间线，不把两种索引画成同一套按钮。 */
+.blog-tags { display: grid; gap: .85rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.blog-tags a { box-sizing: border-box; height: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: .35rem .75rem; position: relative;
+  padding: 1.4rem 1.25rem; border: 1px solid var(--book-line); box-shadow: 2px 2px var(--book-line); background: var(--paper); overflow-wrap: anywhere; }
+.blog-tags a::after { content: ''; position: absolute; inset: .55rem .55rem auto auto; width: .28rem; height: .28rem; border-radius: 50%; border: 1px solid var(--rule); background: var(--tint); }
+.blog-tags strong { font-size: 1.2rem; } .tag-mark { color: var(--cover); font: bold 1.65rem/1 Georgia, serif; }
+.blog-tags small { grid-column: 2; color: var(--muted); }
+.blog-years li { position: relative; padding-inline-start: 2rem; }
+.blog-years li::before { content: ''; position: absolute; inset: 0 auto 0 .5rem; width: 2px; background: var(--rule); }
+.blog-years li:first-child::before { top: 50%; } .blog-years li:last-child::before { bottom: 50%; }
+.blog-years li::after { content: ''; position: absolute; left: .25rem; top: calc(50% - .25rem); width: .6rem; height: .6rem; background: var(--cover); }
+.blog-years a { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .85rem .5rem .85rem 0; border-block-end: 1px solid var(--rule); }
+.blog-years strong { font: 700 2.35rem/1.25 Georgia, serif; } .blog-years small, .blog-years span { font: 400 .88rem/1.4 system-ui, sans-serif; color: var(--muted); }
+.blog-tree li > :is(span, a) { display: block; padding: .75rem .65rem; border-block-end: 1px solid var(--rule); overflow-wrap: anywhere; }
+.blog-tree a { font-weight: 650; } .blog-tree li > span { color: var(--muted); }
+.blog-tree .blog-tree { margin-inline-start: .8rem; padding-inline-start: .65rem; border-inline-start: 1px solid var(--rule); }
+/* 深层笔记保留列表语义，但限制继续缩窄文字列。 */
+.blog-tree .blog-tree .blog-tree .blog-tree .blog-tree { margin-inline-start: 0; padding-inline-start: 0; border: 0; }
+.blog-neighbors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-block-start: .8rem; }
+.blog-neighbors small { display: block; color: var(--muted); font-weight: 400; margin-block-end: .25rem; }
+.blog-neighbors [rel="next"] { grid-column: 2; text-align: end; }
+.blog-reading-nav .back-to-root { text-decoration: underline; text-underline-offset: .25em; }
+.blog-empty { color: var(--muted); padding-block: 1rem; }
+.blog-foot { justify-content: space-between; border-block-start: 1px solid var(--rule); padding-block: 1rem 2rem; margin-block-start: clamp(2rem, 4vw, 3.3rem); font-size: .85rem; color: var(--muted); }
+.blog-foot a { flex: none; text-decoration: underline; text-underline-offset: .22em; }
+@media (max-width: 42rem) {
+  .blog-home-grid { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; }
+  .cover-books { inline-size: 5.5rem; } .blog-cover { gap: .5rem; }
+  .blog-tags { grid-template-columns: repeat(2, minmax(0, 1fr)); } .blog-tags a { padding: 1rem .75rem; gap: .25rem .4rem; }
+  .blog-bar { gap: .6rem; } .blog-bar nav { gap: .45rem; } .blog-bar .theme-toggle { padding: .45rem; }
 }
+@media (max-width: 24rem) { .cover-books { display: none; } .blog-bar { flex-wrap: wrap; } }
 `.trim();
 
 function themeLinks(manifest: StaticManifest, theme: string, darkTheme: string): string {
@@ -205,6 +232,24 @@ function articleBody(html: string): string {  // 思源导出的片段可能已�
   return `<article class="protyle">${inner}</article>`;
 }
 
+// 插画沿用当前主题的纸色和墨色；不请求外部图片，也不把装饰内容读给屏幕阅读器。
+const notebooks = `<svg class="cover-books" aria-hidden="true" viewBox="0 0 260 144" fill="none" stroke-linejoin="round" stroke-width="2">
+  <g stroke="var(--book-line)"><path fill="var(--book-line)" d="m20 100 99-38 119 21-98 48z"/>
+  <path fill="var(--leaf)" d="m22 89 99-37 114 22v10l-98 45L22 101z"/><path fill="var(--tint)" d="m22 89 98-40 115 25-98 44z"/>
+  <path fill="var(--leaf)" d="m37 70 82-40 112 19v12l-90 48L37 83z"/><path fill="var(--tint)" d="m37 70 85-42 110 21-91 46z"/>
+  <path fill="var(--leaf)" d="m31 54 88-41 106 21v12l-86 47L31 67z"/><path fill="var(--cover)" d="m31 54 87-43 107 23-87 47z"/>
+  <path d="m41 57 86-44"/><path stroke="var(--paper)" d="m123 28 47 10m-57-5 31 7"/>
+  <path fill="var(--cover)" d="m167 68 9-5v17l-5-1-4 5z"/></g></svg>`;
+
+function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, title: string) {
+  const parent = blog.parent;
+  const location = parent ? `<a href="${escapeHtml(parent.url)}">${escapeHtml(parent.label)}</a>`
+    : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文' }[blog.section];
+  return `<header class="blog-cover"><div class="cover-text"><div class="cover-tab">${location}</div>
+    <h1 class="article-title">${title}</h1>${blog.note ? `<p class="cover-note">${escapeHtml(blog.note)}</p>` : ''}</div>
+    ${blog.section === 'article' ? '' : notebooks}</header>`;
+}
+
 /** 分享页与博客文章页共用的阅读外壳。 */
 export function renderArticlePage(options: ArticlePageOptions): string {
   const title = escapeHtml(options.title);
@@ -230,7 +275,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   ].filter(Boolean).join('\n');
 
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
-  const bar = `<header class="site-bar"><a class="site-name" href="/">${escapeHtml(options.showSiteName && options.siteName ? options.siteName : '返回首页')}</a>${toggle}</header>`;
+  const blog = options.blog;
+  const name = escapeHtml(options.siteName || (blog?.section === 'home' ? options.title : '返回首页'));
+  const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
+    <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档']] as const)
+      .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
+    : `<header class="site-bar"><a class="site-name" href="/">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
   const unavailable = options.html === null && options.listing === undefined;
   const main = unavailable
@@ -241,9 +291,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     <a class="unavailable-home" href="/">返回首页</a>
   </section>
 </main>`
-    : `<main class="article-wrap">
+    : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
   ${options.beforeArticle ?? ''}
-  <h1 class="article-title">${title}</h1>
+  ${blog ? blogHeader(blog, title) : `<h1 class="article-title">${title}</h1>`}
   ${options.html === null ? '' : articleBody(options.html)}
   ${options.listing ?? ''}
   ${options.afterArticle ?? ''}
@@ -263,9 +313,10 @@ ${head}
 <style nonce="${options.nonce}">${siteStyles}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
-<body${unavailable ? ' class="unavailable-page"' : ''}>
+<body${unavailable ? ' class="unavailable-page"' : blog ? ` class="blog-page blog-${blog.section}-page"` : ''}>
 ${textureLayer}${bar}
 ${main}
+${blog ? `<footer class="blog-foot"><span>${name}</span><a href="${blog.section === 'home' ? '/auth/github' : '/'}">${blog.section === 'home' ? '作者登录' : '返回首页'}</a></footer>` : ''}
 ${scripts}
 <script nonce="${options.nonce}">${toggleScript}</script>
 </body>

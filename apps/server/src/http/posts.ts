@@ -4,8 +4,8 @@ import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
-import { escapeHtml, renderArticlePage } from '../render/article-page.js';
-import { archiveIndex, articleNavigation, postListing, recentPosts, renderBlogTree, rootLinks, siteLinks, tagIndex } from '../render/blog-page.js';
+import { renderArticlePage } from '../render/article-page.js';
+import { archiveIndex, articleNavigation, homeListing, postListing, renderBlogTree, rootUrl, tagIndex } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { PageContext } from './shares.js';
 
@@ -44,11 +44,10 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const entries = publicEntries();
     const featured = entries.find((entry) => entry.documentId === config.homeDocumentId);
     const html = featured ? findBody.get(featured.publicationId) as string | undefined : undefined;
-    const intro = config.siteDescription ? `<p class="blog-intro">${escapeHtml(config.siteDescription)}</p>` : '';
-    const listing = intro + rootLinks(roots) + recentPosts(entries.slice(0, recentLimit).map((entry) => ({ ...entry, tags: discovery.tags(entry) })))
-      + siteLinks + '<p class="blog-section blog-muted"><a href="/auth/github">作者登录</a></p>';
+    const listing = homeListing(roots, entries.slice(0, recentLimit).map((entry) => ({ ...entry, tags: discovery.tags(entry) })));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
     return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
+      blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
       ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing,
     }));
   });
@@ -62,7 +61,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const tags = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     return reply.send(renderArticlePage({ ...page, nonce, title: '标签', html: null, showSiteName: true,
-      listing: tagIndex(tags) }));
+      blog: { section: 'tags', note: `按主题翻阅文章，当前收录 ${tags.length} 个公开标签。` }, listing: tagIndex(tags) }));
   });
 
   // 思源标签可以嵌套（#笔记/子类#），用通配段接收带斜杠的名字。
@@ -76,6 +75,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       }));
     }
     return reply.send(renderArticlePage({ ...page, nonce, title: `#${name}`, html: null, showSiteName: true,
+      blog: { section: 'tags', parent: { url: '/tags', label: '全部标签' }, note: `收录 ${entries.length} 篇文章` },
       listing: postListing(entries.map((entry) => ({ ...entry, tags: discovery.tags(entry) })), '这个标签下还没有文章。'),
     }));
   });
@@ -95,7 +95,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const years = [...counts].map(([year, count]) => ({ year, count })).sort((a, b) => b.year - a.year);
     return reply.send(renderArticlePage({ ...page, nonce, title: '归档', html: null, showSiteName: true,
-      listing: archiveIndex(years) }));
+      blog: { section: 'archive', note: `按首次发表时间整理，共 ${years.length} 个年份。` }, listing: archiveIndex(years) }));
   });
 
   app.get<{ Params: { year: string } }>('/archive/:year', async (request, reply) => {
@@ -108,6 +108,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       }));
     }
     return reply.send(renderArticlePage({ ...page, nonce, title: `${year} 年`, html: null, showSiteName: true,
+      blog: { section: 'archive', parent: { url: '/archive', label: '全部年份' }, note: `这一年首次发表了 ${entries.length} 篇文章` },
       listing: postListing(entries.map((entry) => ({ ...entry, tags: discovery.tags(entry) })), '这一年还没有文章。'),
     }));
   });
@@ -120,7 +121,8 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }));
     const tree = blogTree(discovery.entries().filter((entry) => discovery.coveredBy(entry, root)));
     return reply.send(renderArticlePage({ ...page, nonce, title: root.navName, html: null, showSiteName: true,
-      listing: `<nav class="blog-section" aria-label="目录">${renderBlogTree(tree) || '<p class="blog-muted">这个目录还没有文章。</p>'}</nav>`,
+      blog: { section: 'directory', note: '依照笔记目录，逐篇阅读。' },
+      listing: `<nav aria-label="目录">${renderBlogTree(tree) || '<p class="blog-empty">这个目录还没有文章。</p>'}</nav>`,
     }));
   });
 
@@ -164,6 +166,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const body = prepareArticleHtml(post.html);
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
+      blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
       features: body.features, showSiteName: true, afterArticle,
     }));
   });

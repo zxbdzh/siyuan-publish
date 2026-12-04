@@ -156,8 +156,9 @@ it('博客首页空状态和没有内容的根目录均可打开', async () => {
   expect((await app.inject('/')).body).toContain('还没有发布文章');
   root('one', '/', '技术笔记', 0);
   const home = load((await app.inject('/')).body);
-  const href = home('nav a').attr('href')!;
-  expect(home('nav a').first().text()).toBe('技术笔记');
+  const rootLink = home('nav a[href^="/blog/roots/"]').first();
+  const href = rootLink.attr('href')!;
+  expect(rootLink.text()).toBe('技术笔记');
   const directory = await app.inject(href);
   expect(directory.statusCode).toBe(200);
   expect(directory.body).toContain('这个目录还没有文章');
