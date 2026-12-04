@@ -44,6 +44,8 @@ pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan"
 
 资源按内容哈希写入 `<数据目录>/static/`，当前版本记录在 `static/manifest.json`，`/static/...` 直接对外提供。容器部署时对挂载的数据目录执行同一命令，或在容器内运行 `node dist/cli/import-static.js`（需把思源目录挂载进容器）。旧的哈希目录会保留，便于回滚。
 
+导入命令默认附带 Neo 1.8.6 的「新粗野主义 / retroconsole」阅读样式快照，写入 `static/manifest.json` 的 `extraCss` 后由所有阅读页自动加载。快照只包含静态阅读需要的配色、噪点纹理、硬阴影与标题序号，不加载 Neo+ 插件脚本，也不复现依赖编辑器的交互效果。需要自定义快照时传 `--neo-brutalism <目录>`，目录内需有 `theme.css` 和可选 `noise.png`；不希望附带样式时可删去清单中的 `extraCss`。主题或预设升级后需重新提取快照。
+
 阅读页默认使用 `daylight` / `midnight` 主题和 `github` / `base16/dracula` 代码高亮，可用 `THEME`、`DARK_THEME`、`CODE_THEME`、`CODE_DARK_THEME` 覆盖。公式在服务端预渲染，代码高亮与图表在浏览器执行，失败时保留源码。
 
 ### 配置博客首页
