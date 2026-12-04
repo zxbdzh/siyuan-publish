@@ -5,7 +5,7 @@ import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { escapeHtml, renderArticlePage } from '../render/article-page.js';
-import { articleNavigation, recentPosts, renderBlogTree, rootLinks } from '../render/blog-page.js';
+import { archiveIndex, articleNavigation, postListing, recentPosts, renderBlogTree, rootLinks, siteLinks, tagIndex } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { PageContext } from './shares.js';
 
@@ -32,19 +32,83 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   const findPostAlias = db.prepare(`SELECT po.alias, po.status FROM post_aliases pa
     JOIN posts po ON po.publication_id = pa.publication_id WHERE pa.alias = ?`);
   const findBody = db.prepare('SELECT r.html ' + liveBlogPost + ' AND po.publication_id = ? AND r.has_body = 1').pluck();
+  // 标签、归档和首页共用同一份可见文章：有正文且落在已启用根目录内。
+  const publicEntries = () => {
+    const roots = discovery.roots();
+    return discovery.entries().filter((entry) => entry.hasBody && roots.some((root) => discovery.coveredBy(entry, root)));
+  };
 
   app.get('/', async (_request, reply) => {
     const nonce = publicPage(reply);
     const roots = discovery.roots();
-    const entries = discovery.entries().filter((entry) => entry.hasBody && roots.some((root) => discovery.coveredBy(entry, root)));
+    const entries = publicEntries();
     const featured = entries.find((entry) => entry.documentId === config.homeDocumentId);
     const html = featured ? findBody.get(featured.publicationId) as string | undefined : undefined;
     const intro = config.siteDescription ? `<p class="blog-intro">${escapeHtml(config.siteDescription)}</p>` : '';
-    const listing = rootLinks(roots) + recentPosts(entries.slice(0, recentLimit).map((entry) => ({ ...entry, tags: discovery.tags(entry) })))
-      + '<p class="blog-section blog-muted"><a href="/auth/github">作者登录</a></p>';
+    const listing = intro + rootLinks(roots) + recentPosts(entries.slice(0, recentLimit).map((entry) => ({ ...entry, tags: discovery.tags(entry) })))
+      + siteLinks + '<p class="blog-section blog-muted"><a href="/auth/github">作者登录</a></p>';
     const body = html === undefined ? undefined : prepareArticleHtml(html);
     return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
-      ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing: intro + listing,
+      ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing,
+    }));
+  });
+
+  /** 标签索引：只汇总公开标签，数量按当前可见文章计算（D40）。 */
+  app.get('/tags', async (_request, reply) => {
+    const nonce = publicPage(reply);
+    const counts = new Map<string, number>();
+    for (const entry of publicEntries()) {
+      for (const tag of discovery.tags(entry)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    const tags = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    return reply.send(renderArticlePage({ ...page, nonce, title: '标签', html: null, showSiteName: true,
+      listing: tagIndex(tags) }));
+  });
+
+  // 思源标签可以嵌套（#笔记/子类#），用通配段接收带斜杠的名字。
+  app.get('/tags/*', async (request, reply) => {
+    const name = (request.params as { '*': string })['*'];
+    const nonce = publicPage(reply);
+    const entries = name ? publicEntries().filter((entry) => discovery.tags(entry).includes(name)) : [];
+    if (!entries.length) {
+      return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '标签不可用', html: null, showSiteName: true,
+        unavailableText: '这个标签下没有公开的文章。',
+      }));
+    }
+    return reply.send(renderArticlePage({ ...page, nonce, title: `#${name}`, html: null, showSiteName: true,
+      listing: postListing(entries.map((entry) => ({ ...entry, tags: discovery.tags(entry) })), '这个标签下还没有文章。'),
+    }));
+  });
+
+  // 归档按首次发布时间所在年份分组；用服务器本地时区，与作者看到的日期一致。
+  const yearOf = (entry: { publishedAt: number | null; updatedAt: number | null }) => {
+    const at = entry.publishedAt ?? entry.updatedAt;
+    return at === null ? undefined : new Date(at).getFullYear();
+  };
+
+  app.get('/archive', async (_request, reply) => {
+    const nonce = publicPage(reply);
+    const counts = new Map<number, number>();
+    for (const entry of publicEntries()) {
+      const year = yearOf(entry);
+      if (year !== undefined) counts.set(year, (counts.get(year) ?? 0) + 1);
+    }
+    const years = [...counts].map(([year, count]) => ({ year, count })).sort((a, b) => b.year - a.year);
+    return reply.send(renderArticlePage({ ...page, nonce, title: '归档', html: null, showSiteName: true,
+      listing: archiveIndex(years) }));
+  });
+
+  app.get<{ Params: { year: string } }>('/archive/:year', async (request, reply) => {
+    const nonce = publicPage(reply);
+    const year = /^\d{4}$/.test(request.params.year) ? Number(request.params.year) : undefined;
+    const entries = year === undefined ? [] : publicEntries().filter((entry) => yearOf(entry) === year);
+    if (!entries.length) {
+      return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '归档不可用', html: null, showSiteName: true,
+        unavailableText: '这一年没有公开的文章。',
+      }));
+    }
+    return reply.send(renderArticlePage({ ...page, nonce, title: `${year} 年`, html: null, showSiteName: true,
+      listing: postListing(entries.map((entry) => ({ ...entry, tags: discovery.tags(entry) })), '这一年还没有文章。'),
     }));
   });
 

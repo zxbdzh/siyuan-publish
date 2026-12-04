@@ -157,7 +157,7 @@ it('博客首页空状态和没有内容的根目录均可打开', async () => {
   root('one', '/', '技术笔记', 0);
   const home = load((await app.inject('/')).body);
   const href = home('nav a').attr('href')!;
-  expect(home('nav a').text()).toBe('技术笔记');
+  expect(home('nav a').first().text()).toBe('技术笔记');
   const directory = await app.inject(href);
   expect(directory.statusCode).toBe(200);
   expect(directory.body).toContain('这个目录还没有文章');
@@ -431,8 +431,7 @@ it('撤下后当前地址和旧别名都返回 410 页面', async () => {
   }
 });
 
-it('别名与其他文章冲突时该篇发布失败，原地址不受影响', async () => {
-  const batch = manifest([docs[1]!, docs[2]!]);
+it('别名与其他文章冲突时该篇发布失败，原地址不受影响', async () => {  const batch = manifest([docs[1]!, docs[2]!]);
   textById.set(childId, '第一章正文');
   textById.set(grandId, '小节正文');
   expect((await upload(batch)).statusCode).toBe(202);
@@ -446,4 +445,51 @@ it('别名与其他文章冲突时该篇发布失败，原地址不受影响', a
 
   expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(200);
   expect((await app.inject(`/blog/${grandId}`)).statusCode).toBe(200);
+});
+
+it('标签索引只列出公开标签，未公开标签地址不可访问', async () => {
+  root('one', `/${rootId}`, '技术笔记', 0);
+  await publish([
+    { ...docs[1]!, tags: ['公开', '私密'], treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+    { ...docs[2]!, tags: ['公开', '笔记/子类'], treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 },
+  ]);
+
+  const index = await app.inject('/tags');
+  expect(index.statusCode).toBe(200);
+  expect(index.body).toContain(`/tags/${encodeURIComponent('公开')}`);
+  expect(index.body).toContain(`/tags/${encodeURIComponent('笔记/子类')}`);
+  // 未公开标签既不进索引，也不能通过地址访问（D40）。
+  expect(index.body).not.toContain('私密');
+
+  const publicTag = await app.inject('/tags/公开');
+  expect(publicTag.statusCode).toBe(200);
+  expect(publicTag.body).toContain('第一章');
+  expect(publicTag.body).toContain('小节');
+
+  expect((await app.inject('/tags/私密')).statusCode).toBe(404);
+  // 嵌套标签名带斜杠，URL 里编码成 %2F 后仍按单个标签解析。
+  expect((await app.inject(`/tags/${encodeURIComponent('笔记/子类')}`)).statusCode).toBe(200);
+});
+
+it('年份归档按首次发布时间分组，没有文章的年份返回 404', async () => {
+  root('one', `/${rootId}`, '技术笔记', 0);
+  await publish([{ ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 }]);
+
+  const year = String(new Date().getFullYear());
+  const index = await app.inject('/archive');
+  expect(index.statusCode).toBe(200);
+  expect(index.body).toContain(year);
+
+  const listing = await app.inject(`/archive/${year}`);
+  expect(listing.statusCode).toBe(200);
+  expect(listing.body).toContain('第一章');
+
+  expect((await app.inject('/archive/1999')).statusCode).toBe(404);
+});
+
+it('首页提供标签和归档入口', async () => {
+  const home = await app.inject('/');
+  expect(home.statusCode).toBe(200);
+  expect(home.body).toContain('href="/tags"');
+  expect(home.body).toContain('href="/archive"');
 });

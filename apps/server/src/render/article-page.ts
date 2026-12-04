@@ -134,6 +134,16 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   border-radius: 50%; background: var(--b3-theme-primary, #3574f0); flex: none; }
 .blog-roots a:hover { transform: translateY(-2px); border-color: var(--b3-theme-primary, #3574f0);
   box-shadow: 0 4px 14px rgba(0,0,0,.06); }
+/* 标签与归档共用一组紧凑的横向条目，数量用弱化色，不抢标题。 */
+.blog-terms { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .65rem; }
+.blog-terms a { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 2.5rem; padding: .45rem .9rem;
+  border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 8px;
+  background: var(--b3-theme-surface, #f6f7f8); color: var(--b3-theme-on-surface, inherit);
+  text-decoration: none; font-weight: 550; transition: border-color .15s; }
+.blog-terms a:hover { border-color: var(--b3-theme-primary, #3574f0); }
+.blog-term-count { color: var(--b3-theme-on-surface-light, #6b737c); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.blog-links { display: flex; flex-wrap: wrap; gap: 1.25rem; }
+.blog-links a { color: var(--b3-theme-primary, inherit); font-weight: 550; }
 .blog-recent > li { padding-block: 1.15rem; border-block-start: 1px solid var(--b3-border-color, #d0d7de); }
 .blog-recent > li:first-child { border-block-start: 0; padding-block-start: 0; }
 .blog-recent h3 { margin: 0 0 .35rem; font-size: 1.05rem; line-height: 1.45; }
