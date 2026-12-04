@@ -39,12 +39,13 @@ const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publi
 // 站点只做阅读布局，颜色、字体和块外观交给思源主题的 b3 变量。
 const siteStyles = `
 :root { color-scheme: light dark; }
-html { background: var(--b3-theme-background, #fff); color: var(--b3-theme-on-background, #1f2328); }
+/* 背景颜色取 surface：Neo 等主题给 body 指定 surface 色，html 用同色才不会在内容区外露出分界。 */
+html { background: var(--b3-theme-surface, var(--b3-theme-background, #fff)); color: var(--b3-theme-on-background, #1f2328); }
 /* 背景只放到 html：Neo 这类主题会给 body 指定 surface 色，覆盖 body 会丢失主题层次。 */
 body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif); }
 .site-bar { position: sticky; inset-block-start: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   max-inline-size: 46rem; margin: 0 auto; padding: .85rem clamp(1rem, 4vw, 2rem);
-  background: var(--b3-theme-background, #fff); border-block-end: 1px solid var(--b3-border-color, #d0d7de); }
+  background: var(--b3-theme-surface, var(--b3-theme-background, #fff)); border-block-end: 1px solid var(--b3-border-color, #d0d7de); }
 .site-name { display: inline-flex; align-items: center; gap: .5rem; color: var(--b3-theme-on-background, inherit); font-weight: 650; letter-spacing: .01em; text-decoration: none; }
 .site-name::before { content: ""; inline-size: .6rem; block-size: .6rem; border-radius: 2px; background: var(--b3-theme-primary, #3574f0); }
 .theme-toggle { border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
