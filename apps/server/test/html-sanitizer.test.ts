@@ -27,6 +27,15 @@ describe('思源正文清洗', () => {
     expect(sanitizeDocumentHtml('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a href="unknown:example">未知链接</a><img src="assets/picture.png" alt="图片">')).toBe('<a href="https://example.test/">外链</a><a href="siyuan://blocks/20261203120000-abcdefg">引用</a><a>未知链接</a><img src="assets/picture.png" alt="图片" />');
   });
 
+  it('去掉 PDF 目录空锚点并保留标题内容和有效链接', () => {
+    const input = '<div class="h2" data-type="NodeHeading"><div spellcheck="false">'
+      + '<a href="pdf-outline://20261128153752-abcdefg"> </a>① 线性一致'
+      + ' <a href="https://example.test/">来源</a></div></div>'
+      + '<p><a href="pdf-outline://20261128153752-abcdefg">目录说明</a></p>';
+    expect(sanitizeDocumentHtml(input)).toBe('<div class="h2" data-type="NodeHeading"><div>① 线性一致'
+      + ' <a href="https://example.test/">来源</a></div></div><p><a>目录说明</a></p>');
+  });
+
   it('保留数据库块导出的表格快照', () => {
     // 内核 preview 导出的数据库块是 NodeTable 表格；清洗只需保留结构与单元格文本。
     const output = sanitizeDocumentHtml('<div data-node-id="20261204070113-xw1l9rx" data-type="NodeTable" class="table" colgroup="||">'

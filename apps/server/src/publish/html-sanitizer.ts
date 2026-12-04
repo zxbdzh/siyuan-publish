@@ -24,6 +24,7 @@ function cleanStyle(style: string): string | undefined {
 
 /** 清洗后的正文仍需改写资源和引用地址，才能交给阅读页。 */
 export function sanitizeDocumentHtml(html: string): string {
+  const pdfOutlineAnchors = new WeakSet<object>();
   return sanitizeHtml(html, {
     allowedTags: [
       'div', 'span', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li',
@@ -43,7 +44,10 @@ export function sanitizeDocumentHtml(html: string): string {
     // 编辑器控件与非正文容器连同子内容丢弃，普通未知标签则保留文字。
     nonTextTags: ['script', 'style', 'textarea', 'option', 'xmp', 'noscript', 'iframe',
       'object', 'embed', 'form', 'input', 'button', 'select', 'svg', 'math', 'template'],
-    exclusiveFilter: (frame) => frame.attribs.class?.split(/\s+/).some((name) => editorClasses.test(name)) ?? false,
+    exclusiveFilter: (frame) => {
+      if (pdfOutlineAnchors.has(frame.attribs) && !frame.text.trim() && frame.mediaChildren.length === 0) return true;
+      return frame.attribs.class?.split(/\s+/).some((name) => editorClasses.test(name)) ?? false;
+    },
     transformTags: {
       '*': (tagName, attribs) => {
         if (attribs.style !== undefined) {
@@ -65,6 +69,8 @@ export function sanitizeDocumentHtml(html: string): string {
         if (tagName === 'a' && attribs.href) {
           // 统一浏览器会忽略的换行、制表符和两端空白，再判断文内地址类型。
           const href = attribs.href.replace(/[\t\r\n]/g, '').trim();
+          // 记录思源的 PDF 目录占位链接，协议被清洗掉后就无法与普通空链接区分。
+          if (/^pdf-outline:\/\//i.test(href)) pdfOutlineAnchors.add(attribs);
           if (/^siyuan:/i.test(href)) {
             // 只保留下一阶段能够解析的思源块引用。
             if (blockLink.test(href)) attribs.href = href;
