@@ -6,6 +6,7 @@ import { publishManifestSchema } from '@siyuan-publish/shared';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
+import { blogBodyMetadata } from './blog-metadata.js';
 
 type QueuedJob = { id: string; deviceId: string; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
@@ -46,15 +47,22 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     WHERE p.kind = 'post' AND p.document_id = ?`);
   const createPostPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'post', ?, ?, ?)");
   const createPost = db.prepare("INSERT INTO posts (publication_id, alias, status, first_published_at, updated_at) VALUES (?, ?, 'active', ?, ?)");
-  const activatePost = db.prepare("UPDATE posts SET status = 'active', withdrawn_at = NULL, updated_at = ? WHERE publication_id = ?");
-  const withdrawPost = db.prepare("UPDATE posts SET status = 'withdrawn', withdrawn_at = ?, updated_at = ? WHERE publication_id = ?");
+  const activatePost = db.prepare("UPDATE posts SET status = 'active', withdrawn_at = NULL WHERE publication_id = ?");
+  const withdrawPost = db.prepare("UPDATE posts SET status = 'withdrawn', withdrawn_at = ? WHERE publication_id = ?");
+  const savePostLocation = db.prepare(`UPDATE posts SET notebook_id = ?, hpath = ?, tree_path = ?, sibling_order = ?
+    WHERE publication_id = ?`);
+  const savePostContent = db.prepare('UPDATE posts SET updated_at = ? WHERE publication_id = ?');
+  const saveBodyMetadata = db.prepare('UPDATE revisions SET has_body = ?, auto_summary = ? WHERE id = ?');
+  const addTag = db.prepare('INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING');
+  const linkTag = db.prepare('INSERT INTO post_tags (publication_id, tag_id) SELECT ?, id FROM tags WHERE name = ?');
+  const clearTags = db.prepare('DELETE FROM post_tags WHERE publication_id = ?');
   const withdrawRevision = db.prepare("UPDATE revisions SET state = 'withdrawn' WHERE id = ?");
   const restoreRevision = db.prepare("UPDATE revisions SET state = 'active' WHERE id = ?");
   // 按笔记本取当前文章，路径前缀在内存里比较，避免 hpath 中的 % 被 LIKE 当成通配符。
   const activePosts = db.prepare(`SELECT po.publication_id AS publicationId, po.alias, p.current_revision_id AS revisionId,
-      d.id AS documentId, d.hpath
+      d.id AS documentId, COALESCE(po.hpath, d.hpath) AS hpath, po.tree_path AS treePath
     FROM posts po JOIN publications p ON p.id = po.publication_id JOIN documents d ON d.id = p.document_id
-    WHERE p.kind = 'post' AND d.notebook_id = ? AND po.status = 'active'`);
+    WHERE p.kind = 'post' AND COALESCE(po.notebook_id, d.notebook_id) = ? AND po.status = 'active'`);
 
   const commit = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, html: string) => {
     const now = Date.now();
@@ -100,13 +108,16 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
    * 事务边界放在单篇文档上，asset 已在此前写入内容库。
    */
   const commitPost = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
-    doc: ReturnType<typeof publishManifestSchema.parse>['documents'][number], html: string) => {
+    doc: ReturnType<typeof publishManifestSchema.parse>['documents'][number], html: string,
+    { hasBody, autoSummary }: ReturnType<typeof blogBodyMetadata>) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) return undefined;
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
     const assetDigests = doc.assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
+    const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
     const revisionDigest = createHash('sha256')
-      .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests })).digest('hex');
+      .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests,
+        ...(tags.length ? { tags } : {}) })).digest('hex');
     const publicationId = current?.publicationId ?? randomUUID();
     const alias = current?.alias ?? doc.documentId;
 
@@ -116,34 +127,54 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       createPost.run(publicationId, alias, now, now);
     } else if (current.status !== 'active') {
       // 恢复父目录后重新发布：沿用原地址，保留首次发布时间。
-      activatePost.run(now, publicationId);
+      activatePost.run(publicationId);
     }
+    // 只调整目录位置或顺序时保留当前正文版本和更新时间。
+    if (doc.treePath || !current) savePostLocation.run(manifest.target.notebookId, doc.hpath,
+      doc.treePath ?? null, doc.siblingOrder ?? null, publicationId);
+    let revisionId = current?.revisionId;
     if (current?.digest !== revisionDigest) {
-      const revisionId = randomUUID();
+      revisionId = randomUUID();
       createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, doc.title, html, revisionDigest,
         doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId);
       store.addReferences(revisionId, doc.assets);
       if (current?.revisionId) supersede.run(current.revisionId);
       switchRevision.run(revisionId, now, publicationId);
+      savePostContent.run(now, publicationId);
+      clearTags.run(publicationId);
+      for (const tag of tags) {
+        addTag.run(tag);
+        linkTag.run(publicationId, tag);
+      }
     } else if (current?.revisionId && current.status !== 'active') {
       // 正文未变但之前被撤下，恢复当前版本即可，不重复建版本。
       restoreRevision.run(current.revisionId);
     }
+    // 旧版首次重发即使正文未变，也补齐列表所需的版本信息。
+    saveBodyMetadata.run(hasBody, autoSummary, revisionId);
     return { documentId: doc.documentId, alias };
   });
 
   /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
-  const withdrawMissing = db.transaction((manifest: ReturnType<typeof publishManifestSchema.parse>, keep: Set<string>) => {
+  const finishPosts = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
+    posts: Array<{ documentId: string; alias: string }>) => {
     const now = Date.now();
-    // shortcut: 撤下范围按发布时记录的 hpath 前缀判断，根目录改名后会漏撤；M2-4 换稳定地址时校正。
-    const rootPath = manifest.target.rootPath;
-    const underRoot = (hpath: string) => rootPath === '/' || hpath === rootPath || hpath.startsWith(`${rootPath}/`);
-    for (const row of activePosts.all(manifest.target.notebookId) as Array<{ publicationId: string; revisionId: string | null;
-      documentId: string; hpath: string }>) {
-      if (keep.has(row.documentId) || !underRoot(row.hpath)) continue;
-      withdrawPost.run(now, now, row.publicationId);
+    if (!enabledDevice.get(job.deviceId)) {
+      failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', now, job.id);
+      return;
+    }
+    const kept = new Set(manifest.documents.map((doc) => doc.documentId));
+    const { treePath, rootPath, notebookId, documentId } = manifest.target;
+    for (const row of activePosts.all(notebookId) as Array<{ publicationId: string; revisionId: string | null;
+      documentId: string; hpath: string; treePath: string | null }>) {
+      // 新版按内部路径判断，兼容未补齐内部路径的旧文章。
+      const root = treePath && row.treePath ? treePath : rootPath;
+      const path = treePath && row.treePath ? row.treePath : row.hpath;
+      if (kept.has(row.documentId) || !(row.documentId === documentId || root === '/' || path === root || path.startsWith(`${root}/`))) continue;
+      withdrawPost.run(now, row.publicationId);
       if (row.revisionId) withdrawRevision.run(row.revisionId);
     }
+    done.run(null, null, JSON.stringify({ posts }), now, job.id);
   });
 
   /** 逐篇读取正文与附件；单篇读取失败不影响其他篇。 */
@@ -161,7 +192,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     for (const doc of manifest.documents) {
       try {
         const html = await preparePost(job, manifest, folder, doc);
-        const result = commitPost.immediate(job, manifest, doc, html);
+        const result = commitPost.immediate(job, manifest, doc, html, blogBodyMetadata(html));
         // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。
         if (!result) break;
         posts.push(result);
@@ -170,15 +201,14 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         app.log.error({ err: error, jobId: job.id, documentId: doc.documentId }, '博客单篇发布失败');
       }
     }
-    if (!posts.length) {
+    if (manifest.documents.length && !posts.length) {
       const revoked = !enabledDevice.get(job.deviceId);
       if (revoked) failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', Date.now(), job.id);
       else failed.run('EXPORT_FAILED', '这批文档都未能发布，请检查正文和附件后重试。', Date.now(), job.id);
       return;
     }
-    // keep 用整批文档：失败的篇仍保有旧版，不能被当作“已移出”撤下。
-    withdrawMissing.immediate(manifest, new Set(manifest.documents.map((doc) => doc.documentId)));
-    done.run(null, null, JSON.stringify({ posts }), Date.now(), job.id);
+    // 失败篇仍在清单内，保有旧版，不能被当作“已移出”撤下。
+    finishPosts.immediate(job, manifest, posts);
   }
 
   async function execute(job: QueuedJob) {

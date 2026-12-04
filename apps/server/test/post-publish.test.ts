@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { load } from 'cheerio';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -31,16 +32,19 @@ function addDevice() {
   return { id, authorization: `Bearer ${token}` };
 }
 
-type Doc = { id: string; title: string; hpath: string; text: string };
+type Doc = { id: string; title: string; hpath: string; text: string; treePath?: string;
+  siblingOrder?: number; summary?: string; tags?: string[] };
 
-function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string }> = {}) {
+function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string }> = {}) {
   return {
     protocol: 1, jobId: overrides.jobId ?? randomUUID(), deviceId: device.id, deviceEpoch: 0, kind: 'post',
-    target: { documentId: rootId, notebookId, scope: 'tree', rootPath: overrides.rootPath ?? '/技术笔记' },
+    target: { documentId: rootId, notebookId, scope: overrides.treePath === '/' ? 'notebook' : 'tree',
+      rootPath: overrides.rootPath ?? '/技术笔记', treePath: overrides.treePath },
     baseRevisionId: null, sourceUpdatedAt: 1000,
     documents: docs.map((doc) => {
       const body = html(doc.text);
       return { documentId: doc.id, title: doc.title, hpath: doc.hpath, htmlPath: `docs/${doc.id}.html`,
+        treePath: doc.treePath, siblingOrder: doc.siblingOrder, summary: doc.summary, tags: doc.tags,
         digest: digest(body), assets: [], sourceUpdatedAt: 1000 };
     }),
   };
@@ -93,6 +97,7 @@ beforeEach(async () => {
   const config: Config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
     siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+    siteDescription: '合成 <站点> 介绍', homeDocumentId: grandId, publicTags: ['公开', '笔记/*'],
   };
   app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
   expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
@@ -134,6 +139,59 @@ function posts() {
     ORDER BY d.hpath`).all() as Array<{ documentId: string; alias: string; status: string; withdrawnAt: number | null;
       title: string | null; revisionState: string | null }>;
 }
+
+async function publish(docs: readonly Doc[], treePath = `/${rootId}`) {
+  for (const doc of docs) textById.set(doc.id, doc.text);
+  const batch = manifest(docs, { treePath });
+  expect((await upload(batch)).statusCode).toBe(202);
+  expect((await finished(batch.jobId)).state).toBe('done');
+}
+
+function root(id: string, path: string, name: string, sort: number, enabled = 1) {
+  db.prepare(`INSERT INTO blog_roots (id, notebook_id, path, nav_name, sort_order, enabled, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 0)`).run(id, notebookId, path, name, sort, enabled);
+}
+
+it('博客首页空状态和没有内容的根目录均可打开', async () => {
+  expect((await app.inject('/')).body).toContain('还没有发布文章');
+  root('one', '/', '技术笔记', 0);
+  const home = load((await app.inject('/')).body);
+  const href = home('nav a').attr('href')!;
+  expect(home('nav a').text()).toBe('技术笔记');
+  const directory = await app.inject(href);
+  expect(directory.statusCode).toBe(200);
+  expect(directory.body).toContain('这个目录还没有文章');
+});
+
+it('目录沿用同级次序，空父文档只作目录，文章展示子文档与前后篇', async () => {
+  root('one', `/${rootId}`, '阅读目录', 0);
+  await publish([
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, text: '&nbsp;', treePath: `/${rootId}/${childId}`, siblingOrder: 1 },
+    { ...docs[2]!, treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 },
+    { id: outsideId, title: '从这里开始', hpath: '/技术笔记/从这里开始', text: '导读',
+      treePath: `/${rootId}/${outsideId}`, siblingOrder: 0 },
+  ]);
+  const directory = load((await app.inject('/blog/roots/one')).body);
+  expect(directory('main li a').map((_, a) => directory(a).attr('href')).get()).toEqual([
+    `/blog/${rootId}`, `/blog/${outsideId}`, `/blog/${grandId}`,
+  ]);
+  expect(directory('main li ul li ul').text()).toContain('小节');
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(404);
+  const parent = load((await app.inject(`/blog/${rootId}`)).body);
+  expect(parent('nav[aria-label="子文档"]').text()).toContain('第一章');
+  const next = load((await app.inject(`/blog/${outsideId}`)).body);
+  expect(next('a[rel="prev"]').attr('href')).toBe(`/blog/${rootId}`);
+  expect(next('a[rel="next"]').attr('href')).toBe(`/blog/${grandId}`);
+});
+
+it('整棵树变成草稿时，确认过的空批次撤下旧文章', async () => {
+  root('one', `/${rootId}`, '阅读目录', 0);
+  await publish([{ ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 }]);
+  await publish([]);
+  expect((await app.inject('/')).body).not.toContain(`/blog/${rootId}`);
+  expect((await app.inject(`/blog/${rootId}`)).statusCode).toBe(404);
+});
 
 it('整棵子树发布后逐篇生成文章，地址暂用文档 ID', async () => {
   for (const doc of docs) textById.set(doc.id, doc.text);
