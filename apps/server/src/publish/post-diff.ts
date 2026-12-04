@@ -27,6 +27,15 @@ export type PostDiff = { added: PostDiffItem[]; modified: PostDiffItem[]; withdr
 type CurrentPost = { documentId: string; alias: string; hpath: string; treePath: string | null;
   title: string; revisionDigest: string };
 
+/** 批次撤下与接管预览共用同一判定，避免两边对“是否在根范围内”给出不同答案。 */
+export function isPostInScope(row: Pick<CurrentPost, 'documentId' | 'hpath' | 'treePath'>,
+  target: Pick<PublishTarget, 'treePath' | 'rootPath' | 'documentId'>): boolean {
+  // 新版按内部路径判断，兼容未补齐内部路径的旧文章。
+  const root = target.treePath && row.treePath ? target.treePath : target.rootPath;
+  const path = target.treePath && row.treePath ? row.treePath : row.hpath;
+  return row.documentId === target.documentId || root === '/' || path === root || path.startsWith(`${root}/`);
+}
+
 /**
  * 对比“设备将要发布的清单”和“网站当前文章”（D24）。
  * 范围判定与批次提交的撤下逻辑保持一致，否则预览会承诺撤下实际不会动的文章。
@@ -41,14 +50,7 @@ export function computePostDiff(db: AppDatabase, target: PublishTarget,
     WHERE po.status = 'active' AND COALESCE(po.notebook_id, d.notebook_id) = ?
     ORDER BY hpath`).all(target.notebookId) as CurrentPost[];
 
-  const { treePath, rootPath, documentId } = target;
-  const inScope = (row: CurrentPost) => {
-    // 新版按内部路径判断，兼容未补齐内部路径的旧文章。
-    const root = treePath && row.treePath ? treePath : rootPath;
-    const path = treePath && row.treePath ? row.treePath : row.hpath;
-    return row.documentId === documentId || root === '/' || path === root || path.startsWith(`${root}/`);
-  };
-  const current = new Map(rows.filter(inScope).map((row) => [row.documentId, row]));
+  const current = new Map(rows.filter((row) => isPostInScope(row, target)).map((row) => [row.documentId, row]));
   const proposed = new Set(documents.map((doc) => doc.documentId));
   const added: PostDiffItem[] = [];
   const modified: PostDiffItem[] = [];

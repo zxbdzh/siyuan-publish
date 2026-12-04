@@ -7,7 +7,7 @@ import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
-import { postRevisionDigest } from './post-diff.js';
+import { isPostInScope, postRevisionDigest } from './post-diff.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 
@@ -185,13 +185,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       return;
     }
     const kept = new Set(manifest.documents.map((doc) => doc.documentId));
-    const { treePath, rootPath, notebookId, documentId } = manifest.target;
+    const { notebookId } = manifest.target;
     for (const row of activePosts.all(notebookId) as Array<{ publicationId: string; revisionId: string | null;
       documentId: string; hpath: string; treePath: string | null }>) {
-      // 新版按内部路径判断，兼容未补齐内部路径的旧文章。
-      const root = treePath && row.treePath ? treePath : rootPath;
-      const path = treePath && row.treePath ? row.treePath : row.hpath;
-      if (kept.has(row.documentId) || !(row.documentId === documentId || root === '/' || path === root || path.startsWith(`${root}/`))) continue;
+      // 与接管预览共用范围判定，避免预览和实际撤下不一致。
+      if (kept.has(row.documentId) || !isPostInScope(row, manifest.target)) continue;
       withdrawPost.run(now, row.publicationId);
       if (row.revisionId) withdrawRevision.run(row.revisionId);
       removeSearchIndex(db, row.publicationId);
