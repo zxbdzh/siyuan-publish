@@ -82,18 +82,53 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .protyle-wysiwyg .math-error, .protyle-wysiwyg .mermaid-error { display: block; white-space: pre-wrap;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--b3-theme-error, #d23f31); }
 .protyle-wysiwyg [data-subtype="mermaid"] { overflow-x: auto; }
-/* 错误页：状态码与说明分层展示，返回首页作为唯一主操作，避免空荡的居中文字。 */
-.unavailable { box-sizing: border-box; min-block-size: calc(100svh - 3.7rem); padding: 1rem; display: grid; align-content: center; justify-items: center; text-align: center;
-  gap: 1rem; }
-.unavailable-code { font-size: .8rem; font-weight: 700; letter-spacing: .14em; line-height: 1;
-  padding: .45rem .7rem; border: 1px solid var(--b3-border-color, #d0d7de);
-  background: var(--b3-theme-surface, #f6f7f8); box-shadow: var(--neo-main-shadow, none); }
-.unavailable p { margin: 0; max-inline-size: 32rem; line-height: 1.7; color: var(--b3-theme-on-surface, inherit); }
-.unavailable-home { display: inline-flex; align-items: center; min-block-size: 2.5rem; padding: .55rem 1.1rem;
-  border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
-  background: var(--b3-theme-surface, #f6f7f8); color: var(--b3-theme-on-background, inherit);
-  text-decoration: none; font-weight: 550; box-shadow: var(--neo-main-shadow, none); }
-.unavailable-home:hover { border-color: var(--b3-theme-primary, #3574f0); }
+/* 仅错误页占满视口：让主区自动分配顶栏之外的高度，避免估算顶栏高度造成滚动条。 */
+.unavailable-page { --unavailable-accent: var(--b3-theme-accent, var(--b3-theme-primary, #3574f0));
+  --unavailable-ink: var(--_brutalism-ink, var(--b3-theme-on-background, #1f2328));
+  display: flex; flex-direction: column; min-block-size: 100svh;
+  background: var(--b3-theme-background, #fff); }
+.unavailable-page .site-bar { box-sizing: border-box; inline-size: 100%; max-inline-size: 50rem; flex: none;
+  background: transparent; border-block-end-color: color-mix(in srgb, var(--unavailable-ink) 30%, transparent); }
+.unavailable-page .site-name { min-inline-size: 0; overflow-wrap: anywhere; }
+.unavailable-page .site-name::before { border-radius: 0; background: var(--unavailable-accent); flex: none; }
+.unavailable-page .theme-toggle { flex: none; border-radius: 0; border-color: var(--unavailable-ink); }
+.unavailable { box-sizing: border-box; flex: 1; display: grid; place-items: center;
+  padding: clamp(1.75rem, 5vw, 3rem) clamp(1.25rem, 4vw, 2rem); }
+/* 分栏像一张带状态印记的纸页；所有颜色取当前主题，默认主题也保留清晰的硬边与阴影。 */
+.unavailable-panel { display: flex; inline-size: 100%; max-inline-size: 46rem;
+  border: 1.5px solid var(--unavailable-ink); box-shadow: 6px 6px 0 var(--unavailable-ink);
+  background: var(--b3-theme-background, #fff); }
+.unavailable-code { box-sizing: border-box; flex: 0 0 38%; display: flex; flex-direction: column; justify-content: center;
+  padding: 2.5rem 1.75rem; border-inline-end: 1.5px solid var(--unavailable-ink);
+  background: var(--b3-theme-surface, #f0f1f2); color: var(--unavailable-accent);
+  font: 800 clamp(5rem, 13vw, 7.5rem)/1 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  letter-spacing: -.08em; text-align: center; }
+.unavailable-code::after { content: ""; block-size: .6rem; margin-block-start: 1.5rem;
+  background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 7px); }
+.unavailable-content { flex: 1; min-inline-size: 0; padding: clamp(1.75rem, 4vw, 3rem);
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
+.unavailable .article-title { margin: 0 0 1rem; font-size: clamp(1.65rem, 3vw, 2rem); line-height: 1.35;
+  color: var(--b3-theme-on-background, #1f2328); overflow-wrap: anywhere; }
+.unavailable p { margin: 0; max-inline-size: 24em; font-size: .95rem; line-height: 1.85;
+  color: var(--b3-theme-on-background, #1f2328); overflow-wrap: anywhere; }
+/* 用主题正文色与底色反相，兼顾 Neo 暗色强调色和默认主题的按钮对比度。 */
+.unavailable-home { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
+  min-block-size: 2.75rem; margin-block-start: 2rem; padding: .7rem 1.35rem;
+  border: 1.5px solid var(--unavailable-ink); border-radius: 0;
+  background: var(--b3-theme-on-background, #1f2328); color: var(--b3-theme-background, #fff);
+  text-decoration: none; font-size: .9rem; font-weight: 650; line-height: 1.4;
+  box-shadow: var(--neo-main-shadow, 2px 2px 0 var(--unavailable-ink)); }
+.unavailable-home:hover { text-decoration: underline; text-underline-offset: .25em; }
+.unavailable-home:active { transform: translate(2px, 2px); box-shadow: none; }
+.unavailable-home:focus-visible { outline: 3px solid var(--unavailable-accent); outline-offset: 5px; }
+@media (max-width: 36rem) {
+  .unavailable-panel { flex-direction: column; max-inline-size: 26rem; }
+  .unavailable-code { flex-basis: auto; padding: 1.75rem; font-size: 6rem;
+    border-inline-end: 0; border-block-end: 1.5px solid var(--unavailable-ink); }
+  .unavailable-code::after { margin-block-start: 1rem; block-size: .4rem; }
+  .unavailable-content { padding: 1.75rem; }
+  .unavailable-home { margin-block-start: 1.5rem; }
+}
 /* 博客区块的卡片式层级：用主题变量保持亮暗一致，不引入独立配色。 */
 .blog-section { margin-block: 2rem; }
 .blog-section > h2 { font-size: .78rem; font-weight: 650; text-transform: uppercase; letter-spacing: .12em;
@@ -204,13 +239,18 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
   const bar = `<header class="site-bar"><a class="site-name" href="/">${escapeHtml(options.showSiteName && options.siteName ? options.siteName : '返回首页')}</a>${toggle}</header>`;
 
-  const unavailableCode = options.errorCode ? `<span class="unavailable-code">${escapeHtml(options.errorCode)}</span>` : '';
-  const main = options.html === null && options.listing === undefined
-    ? `<main class="article-wrap unavailable">
-  ${unavailableCode}
-  <h1 class="article-title">${title}</h1>
-  <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
-  <a class="unavailable-home" href="/">返回首页</a>
+  const unavailable = options.html === null && options.listing === undefined;
+  const unavailableCode = options.errorCode ? `<div class="unavailable-code" aria-label="HTTP ${escapeHtml(options.errorCode)}">${escapeHtml(options.errorCode)}</div>` : '';
+  const main = unavailable
+    ? `<main class="unavailable" aria-labelledby="unavailable-title">
+  <section class="unavailable-panel">
+    ${unavailableCode}
+    <div class="unavailable-content">
+      <h1 class="article-title" id="unavailable-title">${title}</h1>
+      <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
+      <a class="unavailable-home" href="/">返回首页</a>
+    </div>
+  </section>
 </main>`
     : `<main class="article-wrap">
   ${options.beforeArticle ?? ''}
@@ -234,7 +274,7 @@ ${head}
 <style nonce="${options.nonce}">${siteStyles}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
-<body>
+<body${unavailable ? ' class="unavailable-page"' : ''}>
 ${textureLayer}${bar}
 ${main}
 ${scripts}
