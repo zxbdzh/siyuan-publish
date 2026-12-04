@@ -103,6 +103,24 @@ it('额外主题只复制样式相关文件，不带上 README 和预览图', as
   expect(await readdir(path.join(dataDir, 'static', relative))).toEqual(['assets', 'theme.css', 'theme.json']);
 });
 
+it('导入 Neo 新粗野主义附加样式与纹理，写入清单', async () => {
+  const extraDir = path.join(root, 'neo-brutalism');
+  await fixture(path.join(extraDir, 'theme.css'), '[data-theme-mode="light"]{--_brutalism-ink: #4e4e4e}');
+  await fixture(path.join(extraDir, 'noise.png'), 'png');
+  const manifest = await importStaticAssets({ siyuanDir, dataDir, extraCssDir: extraDir });
+
+  expect(manifest.extraCss).toMatch(/^extra-css\/neo-brutalism\/[a-f0-9]{8}\/theme\.css$/);
+  expect(await readFile(path.join(dataDir, 'static', manifest.extraCss!), 'utf8')).toContain('--_brutalism-ink');
+  const noise = manifest.extraCss!.replace('theme.css', 'noise.png');
+  expect((await app.inject(`/static/${noise}`)).statusCode).toBe(200);
+});
+
+it('未指定 Neo 附加样式时清单保持旧格式，不产生空字段', async () => {
+  const manifest = await importStaticAssets({ siyuanDir, dataDir });
+  expect(manifest.extraCss).toBeUndefined();
+  expect(JSON.parse(await readFile(path.join(dataDir, 'static/manifest.json'), 'utf8'))).not.toHaveProperty('extraCss');
+});
+
 it('通过 /static 读取导入的样式与字体，并对带哈希路径使用不可变缓存', async () => {
   const manifest = await importStaticAssets({ siyuanDir, dataDir });
 

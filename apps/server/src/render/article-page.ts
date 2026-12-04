@@ -32,9 +32,9 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => escapes[char]!);
 }
 
-const themeScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme',m=null;try{m=localStorage.getItem(k)}catch(e){}m=m||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');r.dataset.themeMode=m;var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===m?'all':'not all';}})();`;
+const themeScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme',m=null;try{m=localStorage.getItem(k)}catch(e){}m=m||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');r.dataset.themeMode=m;if(r.classList.contains('neo-palette-retroconsole')){r.classList.toggle('neo-mode-light',m==='light');r.classList.toggle('neo-mode-dark',m==='dark')}var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===m?'all':'not all';}})();`;
 
-const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme';function a(v){r.dataset.themeMode=v;var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===v?'all':'not all';}var b=document.querySelector('[data-theme-toggle]');if(b){b.setAttribute('aria-pressed',v==='dark'?'true':'false');b.textContent=v==='dark'?'亮色':'暗色';}}a(r.dataset.themeMode==='dark'?'dark':'light');var b=document.querySelector('[data-theme-toggle]');if(b){b.addEventListener('click',function(){var n=r.dataset.themeMode==='dark'?'light':'dark';try{localStorage.setItem(k,n)}catch(e){}a(n);});}})();`;
+const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme';function a(v){r.dataset.themeMode=v;if(r.classList.contains('neo-palette-retroconsole')){r.classList.toggle('neo-mode-light',v==='light');r.classList.toggle('neo-mode-dark',v==='dark')}var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===v?'all':'not all';}var b=document.querySelector('[data-theme-toggle]');if(b){b.setAttribute('aria-pressed',v==='dark'?'true':'false');b.textContent=v==='dark'?'亮色':'暗色';}}a(r.dataset.themeMode==='dark'?'dark':'light');var b=document.querySelector('[data-theme-toggle]');if(b){b.addEventListener('click',function(){var n=r.dataset.themeMode==='dark'?'light':'dark';try{localStorage.setItem(k,n)}catch(e){}a(n);});}})();`;
 
 // 站点只做阅读布局，颜色、字体和块外观交给思源主题的 b3 变量。
 const siteStyles = `
@@ -176,6 +176,8 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const head = [
     options.manifest.base ? `<link rel="stylesheet" href="/static/${options.manifest.base}">` : '',
     themeLinks(options.manifest, options.theme, options.darkTheme),
+    // 附加样式排在主题后，让 Neo 预设变量和硬阴影覆盖主题默认值。
+    options.manifest.extraCss ? `<link rel="stylesheet" href="/static/${options.manifest.extraCss}">` : '',
     katex ? `<link rel="stylesheet" href="/static/${katex}">` : '',
     highlight ? highlightLinks(highlight, options.codeTheme ?? 'github', options.codeDarkTheme ?? 'base16/dracula') : '',
   ].filter(Boolean).join('\n');
@@ -202,8 +204,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   ${options.afterArticle ?? ''}
 </main>`;
 
+  // 附加样式是 Neo 预置 class 的选择器入口，必须在首屏 HTML 上就存在，避免闪一下默认主题。
+  const extraClass = options.manifest.extraCss ? ' class="neo-palette-retroconsole neo-mode-light"' : '';
+  const textureLayer = options.manifest.extraCss ? '<div id="neo-texture-layer" aria-hidden="true"></div>\n' : '';
+
   return `<!doctype html>
-<html lang="zh-CN" data-theme-mode="light">
+<html lang="zh-CN" data-theme-mode="light"${extraClass}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -213,7 +219,7 @@ ${head}
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
 <body>
-${bar}
+${textureLayer}${bar}
 ${main}
 ${scripts}
 <script nonce="${options.nonce}">${toggleScript}</script>

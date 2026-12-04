@@ -1,5 +1,27 @@
 import { expect, it } from 'vitest';
 import { prepareArticleHtml } from '../src/render/article-body.js';
+import { renderArticlePage } from '../src/render/article-page.js';
+
+const emptyManifest = { base: '', themes: {}, vendor: {} };
+
+it('清单含附加主题样式时，页面外壳输出对应 link', () => {
+  const html = renderArticlePage({
+    title: '测试', html: '<p>正文</p>', nonce: 'nonce',
+    manifest: { ...emptyManifest, extraCss: 'neo-brutalism/abc123/theme.css' },
+    theme: 'neo', darkTheme: 'neo',
+  });
+  expect(html).toContain('<link rel="stylesheet" href="/static/neo-brutalism/abc123/theme.css">');
+  expect(html).toContain('<html lang="zh-CN" data-theme-mode="light" class="neo-palette-retroconsole neo-mode-light">');
+  expect(html).toContain('<div id="neo-texture-layer" aria-hidden="true"></div>');
+});
+
+it('清单没有附加主题样式时不输出额外 link', () => {
+  const html = renderArticlePage({
+    title: '测试', html: '<p>正文</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo',
+  });
+  expect(html).not.toContain('neo-brutalism');
+});
 
 // 结构与思源 3.8.11 exportHTML 的实际输出保持一致。
 const inlineMath = '<p>前<span data-type="inline-math" data-subtype="math" data-content="x^2" class="render-node"></span>后</p>';

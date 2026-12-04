@@ -6,11 +6,13 @@ import path from 'node:path';
 /** 主题条目：URL 用于页面加载，modes 决定它负责亮色、暗色还是两者。 */
 export type StaticThemeEntry = { url: string; modes: string[] };
 
-/** 静态资源清单：值均为 /static 下的相对 URL，页面外壳直接拼接使用。 */
+/** 值均为 /static 下的相对 URL，页面外壳直接拼接使用。 */
 export type StaticManifest = {
   base: string;
   themes: Record<string, StaticThemeEntry>;
   vendor: Record<string, string>;
+  /** Neo 新粗野主义等站点附加样式；由导入命令写入，旧清单可缺省。 */
+  extraCss?: string | undefined;
 };
 
 export type StaticTheme = { name: string; dir: string };
@@ -21,6 +23,8 @@ export type ImportStaticOptions = {
   dataDir: string;
   /** 额外主题（如市场安装的 Neo），默认主题从安装目录读取。 */
   themes?: readonly StaticTheme[];
+  /** Neo 新粗野主义附加样式目录（theme.css + noise.png）；不传则保持旧清单。 */
+  extraCssDir?: string;
 };
 
 // 渲染脚本的入口文件；目录内其余文件（字体、样式、语言包）一并复制。
@@ -163,10 +167,25 @@ export async function importStaticAssets(options: ImportStaticOptions): Promise<
     if (installed) manifest.vendor[name] = installed;
   }
 
+  // 附加样式按内容哈希落盘；CSS 里的 noise.png 与它同目录，保持相对引用可用。
+  if (options.extraCssDir) {
+    const cssSource = path.join(options.extraCssDir, 'theme.css');
+    const css = await readFile(cssSource, 'utf8');
+    const version = createHash('sha256').update(css).digest('hex').slice(0, 8);
+    const targetDir = path.join(staticDir, 'extra-css', 'neo-brutalism', version);
+    await rm(targetDir, { recursive: true, force: true });
+    await mkdir(targetDir, { recursive: true });
+    await writeFile(path.join(targetDir, 'theme.css'), css);
+    // 纹理缺失时页面只少一层质感，不影响阅读，所以不阻断导入。
+    const noise = await readFile(path.join(options.extraCssDir, 'noise.png')).catch(() => null);
+    if (noise) await writeFile(path.join(targetDir, 'noise.png'), noise);
+    manifest.extraCss = `extra-css/neo-brutalism/${version}/theme.css`;
+  }
+
   // 合并已导入的主题，避免只发布一次新主题时把旧主题从清单里抹掉。
   try {
     const existing = JSON.parse(await readFile(path.join(staticDir, 'manifest.json'), 'utf8')) as {
-      themes?: Record<string, unknown>; vendor?: Record<string, string>;
+      themes?: Record<string, unknown>; vendor?: Record<string, string>; extraCss?: string;
     };
     const merged: Record<string, StaticThemeEntry> = {};
     for (const [name, entry] of Object.entries(existing.themes ?? {})) {
@@ -179,6 +198,7 @@ export async function importStaticAssets(options: ImportStaticOptions): Promise<
     }
     manifest.themes = { ...merged, ...manifest.themes };
     manifest.vendor = { ...existing.vendor, ...manifest.vendor };
+    if (!manifest.extraCss && existing.extraCss) manifest.extraCss = existing.extraCss;
   } catch {
     // 首次导入没有旧清单。
   }
