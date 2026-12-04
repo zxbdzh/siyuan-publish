@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
+import { publishManifestSchema, type PublishManifest } from '@siyuan-publish/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -601,4 +602,53 @@ it('接管预览按当前版本列出新增、修改与撤下，未授权不可�
   const outOfScope = await preview([tree[0]!], `/${rootId}/${childId}`);
   expect(outOfScope.statusCode).toBe(400);
   expect(outOfScope.json().code).toBe('INVALID_MANIFEST');
+});
+
+/** 直接落一个“已受理但还没执行”的任务，用来模拟接管前排队、接管后才提交的在途任务。 */
+async function queueStale(parsed: PublishManifest, bodies: ReadonlyMap<string, Buffer>) {
+  const { jobId, ...contents } = parsed;
+  const digest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');
+  const folder = join(dataDir, 'uploads', jobId);
+  await mkdir(join(folder, 'docs'), { recursive: true });
+  await writeFile(join(folder, 'manifest.json'), JSON.stringify(parsed));
+  for (const doc of parsed.documents) {
+    await writeFile(join(folder, `docs/${doc.documentId}.html`),
+      bodies.get(doc.documentId) ?? bodyById.get(doc.documentId) ?? html('正文'));
+  }
+  db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id, source_updated_at,
+      digest, payload_path, state, created_at, updated_at)
+    VALUES (?, ?, 0, ?, ?, ?, ?, 'queued', 0, 0)`)
+    .run(jobId, device.id, parsed.baseRevisionId, parsed.sourceUpdatedAt, digest, `uploads/${jobId}`);
+}
+
+it('接管后旧 epoch 的在途任务返回 EPOCH_STALE，不覆盖线上版本', async () => {
+  // 模拟已经切换到新设备：站点 epoch 变为 1，两个旧任务仍是 0。
+  db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 1, ?)').run(device.id);
+  const staleBody = Buffer.from('<p>旧任务的正文</p>');
+  const stalePost = publishManifestSchema.parse(manifest([
+    { ...docs[2]!, text: '旧任务的正文', treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 },
+  ], { treePath: `/${rootId}` }));
+  const shareBody = Buffer.from('<p>旧分享的正文</p>');
+  const staleShare = publishManifestSchema.parse({
+    protocol: 1, jobId: randomUUID(), deviceId: device.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId: rootId, notebookId, scope: 'doc', rootPath: '/技术笔记' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId: rootId, title: '技术笔记', hpath: '/技术笔记', htmlPath: `docs/${rootId}.html`,
+      digest: digest(shareBody), assets: [], sourceUpdatedAt: 1000 }],
+  });
+  const bodies = new Map([[grandId, staleBody], [rootId, shareBody]]);
+  await queueStale(stalePost, bodies);
+  await queueStale(staleShare, bodies);
+
+  // 新任务在受理时由服务端盖上当前 epoch，应正常完成，并顺带触发队列处理。
+  await publish([{ ...docs[1]!, text: '接管后的正文', treePath: `/${rootId}/${childId}`, siblingOrder: 0 }]);
+  expect((await app.inject(`/blog/${childId}`)).body).toContain('接管后的正文');
+
+  const states = db.prepare('SELECT id, state, error_code AS errorCode FROM publish_jobs WHERE id IN (?, ?)')
+    .all(stalePost.jobId, staleShare.jobId) as Array<{ id: string; state: string; errorCode: string | null }>;
+  expect(states.find((row) => row.id === stalePost.jobId)).toMatchObject({ state: 'failed', errorCode: 'EPOCH_STALE' });
+  expect(states.find((row) => row.id === staleShare.jobId)).toMatchObject({ state: 'failed', errorCode: 'EPOCH_STALE' });
+  // 旧任务没有留下文章或分享，也没有撤下任何现有内容。
+  expect(db.prepare("SELECT COUNT(*) FROM publications WHERE kind = 'post' AND document_id = ?").pluck().get(grandId)).toBe(0);
+  expect(db.prepare("SELECT COUNT(*) FROM publications WHERE kind = 'share' AND document_id = ?").pluck().get(rootId)).toBe(0);
 });

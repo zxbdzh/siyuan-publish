@@ -11,18 +11,20 @@ import { isPostInScope, postRevisionDigest } from './post-diff.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 
-type QueuedJob = { id: string; deviceId: string; digest: string; payloadPath: string };
+type QueuedJob = { id: string; deviceId: string; deviceEpoch: number; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
 type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
   revisionId: string | null; digest: string | null; seq: number | null };
 
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string) {
   const store = createAssetStore(db, dataDir);
-  const next = db.prepare(`SELECT id, device_id AS deviceId, digest, payload_path AS payloadPath
+  const next = db.prepare(`SELECT id, device_id AS deviceId, device_epoch AS deviceEpoch, digest, payload_path AS payloadPath
     FROM publish_jobs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1`);
   const claim = db.prepare(`UPDATE publish_jobs SET state = 'running', attempts = attempts + 1, updated_at = ?
     WHERE id = ? AND state = 'queued'`);
   const enabledDevice = db.prepare('SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL');
+  const siteEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
+  const epochOf = () => (siteEpoch.get() as number | undefined) ?? 0;
   const currentShare = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.digest, r.seq
     FROM revisions base JOIN publications p ON p.id = base.publication_id
     JOIN shares s ON s.publication_id = p.id
@@ -81,6 +83,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', now, job.id);
       return;
     }
+    // 接管后旧 epoch 的在途任务可以传完，但不得再切换线上版本（D100、D104）。
+    if (job.deviceEpoch !== epochOf()) {
+      failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', now, job.id);
+      return;
+    }
     const doc = manifest.documents[0]!;
     const { title, digest, summary, assets } = doc;
     // 固定分享只能通过明确指定的版本来替换；新建不会修改已有分享。M4 再处理基线冲突。
@@ -122,6 +129,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     { hasBody, autoSummary, text }: ReturnType<typeof blogBodyMetadata>) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) return undefined;
+    // 每篇都在自己的事务里再校验一次：接管发生在批次中途时，后续篇不得继续覆盖。
+    if (job.deviceEpoch !== epochOf()) return 'stale' as const;
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
     const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
     const revisionDigest = postRevisionDigest(doc);
@@ -184,6 +193,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', now, job.id);
       return;
     }
+    // 批次处理期间接管发生：保留线上内容，不再按旧清单撤下其余文章。
+    if (job.deviceEpoch !== epochOf()) {
+      failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', now, job.id);
+      return;
+    }
     const kept = new Set(manifest.documents.map((doc) => doc.documentId));
     const { notebookId } = manifest.target;
     for (const row of activePosts.all(notebookId) as Array<{ publicationId: string; revisionId: string | null;
@@ -210,10 +224,12 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
 
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
     const posts: Array<{ documentId: string; alias: string; revisionId?: string | null }> = [];
+    let stale = false;
     for (const doc of manifest.documents) {
       try {
         const html = await preparePost(job, manifest, folder, doc);
         const result = commitPost.immediate(job, manifest, doc, html, blogBodyMetadata(html));
+        if (result === 'stale') { stale = true; break; }
         // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。
         if (!result) break;
         posts.push(result);
@@ -221,6 +237,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         // 单篇失败只保留该篇旧版；日志仍记录具体原因。
         app.log.error({ err: error, jobId: job.id, documentId: doc.documentId }, '博客单篇发布失败');
       }
+    }
+    // 已提交的篇保留（D104），其余不再覆盖，也不再按旧清单撤下。
+    if (stale) {
+      failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', Date.now(), job.id);
+      return;
     }
     if (manifest.documents.length && !posts.length) {
       const revoked = !enabledDevice.get(job.deviceId);

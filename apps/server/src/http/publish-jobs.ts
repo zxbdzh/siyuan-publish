@@ -32,6 +32,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
   const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
     source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`);
+  // 手动发布在入队时盖当前版本；以后自动任务仍可携带自己的旧 epoch（D100）。
+  const siteEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
 
   function requireDevice(request: FastifyRequest, reply: FastifyReply) {
     reply.header('cache-control', 'no-store');
@@ -80,8 +82,9 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           if (existing || byId.get(jobId) || existsSync(destination)) return {};
           const now = Date.now();
           // 先使完整目录可用再提交队列；事务失败由外层清除已经改名的目录。
-          insert.run(jobId, deviceId, manifest.deviceEpoch, manifest.baseRevisionId, manifest.sourceUpdatedAt,
-            digest, `uploads/${jobId}`, now, now, key.data ?? null);
+          // 手动发布不信任清单里的 epoch，由服务端在受理时盖当前值（DESIGN 6.4）。
+          insert.run(jobId, deviceId, (siteEpoch.get() as number | undefined) ?? 0, manifest.baseRevisionId,
+            manifest.sourceUpdatedAt, digest, `uploads/${jobId}`, now, now, key.data ?? null);
           renameSync(staging, destination);
           moved = destination;
           return { job: { jobId, state: 'queued', digest } };
