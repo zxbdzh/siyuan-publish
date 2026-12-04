@@ -58,6 +58,11 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
     ${liveBlogPost} AND po.discoverable = 1 ORDER BY po.first_published_at DESC, po.alias ASC`);
   const listTags = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
     WHERE pt.publication_id = ? ORDER BY t.name`);
+  // 列表页一次取回全部标签；按文章逐篇查询在 1 万篇时是 1 万次 SQL，会明显拖慢标签和归档页。
+  const listAllTags = db.prepare(`SELECT pt.publication_id AS publicationId, t.name FROM post_tags pt
+    JOIN tags t ON t.id = pt.tag_id ORDER BY t.name`);
+  const isPublicTag = (name: string) => publicTags.some((rule) =>
+    rule.endsWith('/*') ? name.startsWith(rule.slice(0, -1)) : name === rule);
   const coveredBy = (entry: BlogEntry, root: BlogRoot) => isCoveredByBlogRoots({ notebookId: entry.notebookId,
     // 旧版只有标题路径，无法确认子树归属；整本笔记本和根文档自身仍可确认。
     path: entry.treePath ?? `/${entry.documentId}`,
@@ -68,7 +73,18 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
     roots: () => listRoots.all() as BlogRoot[],
     entries: () => listEntries.all() as BlogEntry[],
     coveredBy,
-    tags: (entry: BlogEntry): string[] => publicTags.length ? (listTags.pluck().all(entry.publicationId) as string[])
-      .filter((name) => publicTags.some((rule) => rule.endsWith('/*') ? name.startsWith(rule.slice(0, -1)) : name === rule)) : [],
+    tags: (entry: BlogEntry): string[] => publicTags.length
+      ? (listTags.pluck().all(entry.publicationId) as string[]).filter(isPublicTag) : [],
+    tagsOf: (publicationIds: readonly string[]): Map<string, string[]> => {
+      const grouped = new Map<string, string[]>();
+      if (!publicTags.length) return grouped;
+      const wanted = new Set(publicationIds);
+      for (const { publicationId, name } of listAllTags.iterate() as Iterable<{ publicationId: string; name: string }>) {
+        if (!wanted.has(publicationId) || !isPublicTag(name)) continue;
+        const names = grouped.get(publicationId);
+        if (names) names.push(name); else grouped.set(publicationId, [name]);
+      }
+      return grouped;
+    },
   };
 }

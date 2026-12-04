@@ -37,6 +37,11 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const roots = discovery.roots();
     return discovery.entries().filter((entry) => entry.hasBody && roots.some((root) => discovery.coveredBy(entry, root)));
   };
+  // 列表页一次批量取标签，避免按文章逐篇查询。
+  const withTags = <T extends { publicationId: string }>(entries: readonly T[]) => {
+    const tags = discovery.tagsOf(entries.map((entry) => entry.publicationId));
+    return entries.map((entry) => ({ ...entry, tags: tags.get(entry.publicationId) ?? [] }));
+  };
 
   app.get('/', async (_request, reply) => {
     const nonce = publicPage(reply);
@@ -44,7 +49,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const entries = publicEntries();
     const featured = entries.find((entry) => entry.documentId === config.homeDocumentId);
     const html = featured ? findBody.get(featured.publicationId) as string | undefined : undefined;
-    const listing = homeListing(roots, entries.slice(0, recentLimit).map((entry) => ({ ...entry, tags: discovery.tags(entry) })));
+    const listing = homeListing(roots, withTags(entries.slice(0, recentLimit)));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
     return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
@@ -56,8 +61,8 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   app.get('/tags', async (_request, reply) => {
     const nonce = publicPage(reply);
     const counts = new Map<string, number>();
-    for (const entry of publicEntries()) {
-      for (const tag of discovery.tags(entry)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    for (const entry of withTags(publicEntries())) {
+      for (const tag of entry.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
     const tags = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     return reply.send(renderArticlePage({ ...page, nonce, title: '标签', html: null, showSiteName: true,
@@ -68,7 +73,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   app.get('/tags/*', async (request, reply) => {
     const name = (request.params as { '*': string })['*'];
     const nonce = publicPage(reply);
-    const entries = name ? publicEntries().filter((entry) => discovery.tags(entry).includes(name)) : [];
+    const entries = name ? withTags(publicEntries()).filter((entry) => entry.tags.includes(name)) : [];
     if (!entries.length) {
       return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '标签不可用', html: null, showSiteName: true,
         unavailableText: '这个标签下没有公开的文章。',
@@ -76,7 +81,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     return reply.send(renderArticlePage({ ...page, nonce, title: `#${name}`, html: null, showSiteName: true,
       blog: { section: 'tags', parent: { url: '/tags', label: '全部标签' }, note: `收录 ${entries.length} 篇文章` },
-      listing: postListing(entries.map((entry) => ({ ...entry, tags: discovery.tags(entry) })), '这个标签下还没有文章。'),
+      listing: postListing(entries, '这个标签下还没有文章。'),
     }));
   });
 
@@ -109,7 +114,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     return reply.send(renderArticlePage({ ...page, nonce, title: `${year} 年`, html: null, showSiteName: true,
       blog: { section: 'archive', parent: { url: '/archive', label: '全部年份' }, note: `这一年首次发表了 ${entries.length} 篇文章` },
-      listing: postListing(entries.map((entry) => ({ ...entry, tags: discovery.tags(entry) })), '这一年还没有文章。'),
+      listing: postListing(withTags(entries), '这一年还没有文章。'),
     }));
   });
 
