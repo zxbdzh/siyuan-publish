@@ -7,6 +7,7 @@ import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
 import { archiveIndex, articleNavigation, homeListing, postListing, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
+import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
 import { searchPosts } from '../search/query.js';
 import type { PageContext } from './shares.js';
 
@@ -24,7 +25,7 @@ function publicPage(reply: FastifyReply) {
 }
 
 export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
-  config: Pick<Config, 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
+  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   const findPost = db.prepare(`SELECT r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
   // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
@@ -56,6 +57,33 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
       ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing,
     }));
+  });
+
+  // 订阅与收录只包含允许搜索引擎收录的公开文章；撤下、转草稿后自然消失（D117）。
+  const indexableEntries = () => publicEntries().filter((entry) => entry.indexable === 1);
+  const toFeedPost = ({ alias, title, summary, publishedAt, updatedAt }: ReturnType<typeof publicEntries>[number]): FeedPost =>
+    ({ alias, title, summary, publishedAt, updatedAt });
+  const feedSite = () => ({ name: page.siteName ?? defaultTitle, url: (config.siteUrl ?? '').replace(/\/$/, ''),
+    description: config.siteDescription ?? '' });
+
+  app.get('/feed.xml', async (_request, reply) => {
+    reply.header('cache-control', 'public, max-age=300').type('application/rss+xml; charset=utf-8');
+    return reply.send(renderRss(feedSite(), indexableEntries().slice(0, recentLimit).map(toFeedPost)));
+  });
+
+  app.get('/atom.xml', async (_request, reply) => {
+    reply.header('cache-control', 'public, max-age=300').type('application/atom+xml; charset=utf-8');
+    return reply.send(renderAtom(feedSite(), indexableEntries().slice(0, recentLimit).map(toFeedPost)));
+  });
+
+  app.get('/sitemap.xml', async (_request, reply) => {
+    reply.header('cache-control', 'public, max-age=300').type('application/xml; charset=utf-8');
+    return reply.send(renderSitemap(feedSite(), indexableEntries().map(toFeedPost)));
+  });
+
+  app.get('/robots.txt', async (_request, reply) => {
+    reply.header('cache-control', 'public, max-age=300').type('text/plain; charset=utf-8');
+    return reply.send(renderRobots(feedSite()));
   });
 
   /** 标签索引：只汇总公开标签，数量按当前可见文章计算（D40）。 */

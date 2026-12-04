@@ -5,7 +5,7 @@ export type BlogRoot = { id: string; notebookId: string; path: string; navName: 
 export type BlogArticle = { alias: string; title: string };
 type BlogEntry = BlogArticle & {
   publicationId: string; documentId: string; notebookId: string; treePath: string | null; hpath: string;
-  siblingOrder: number | null; hasBody: number; publishedAt: number | null; updatedAt: number | null;
+  siblingOrder: number | null; hasBody: number; indexable: number; publishedAt: number | null; updatedAt: number | null;
   summary: string;
 };
 export type BlogNode = { entry: BlogEntry; children: BlogNode[] };
@@ -53,7 +53,7 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
   const listEntries = db.prepare(`SELECT po.publication_id AS publicationId, d.id AS documentId, po.alias, r.title,
       COALESCE(po.notebook_id, d.notebook_id) AS notebookId, po.tree_path AS treePath,
       COALESCE(po.hpath, d.hpath) AS hpath, po.sibling_order AS siblingOrder, r.has_body AS hasBody,
-      po.first_published_at AS publishedAt, po.updated_at AS updatedAt,
+      po.indexable, po.first_published_at AS publishedAt, po.updated_at AS updatedAt,
       COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary
     ${liveBlogPost} AND po.discoverable = 1 ORDER BY po.first_published_at DESC, po.alias ASC`);
   const listTags = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id

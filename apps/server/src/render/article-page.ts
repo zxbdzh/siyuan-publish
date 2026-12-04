@@ -273,6 +273,8 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     options.manifest.extraCss ? `<link rel="stylesheet" href="/static/${options.manifest.extraCss}">` : '',
     katex ? `<link rel="stylesheet" href="/static/${katex}">` : '',
     highlight ? highlightLinks(highlight, options.codeTheme ?? 'github', options.codeDarkTheme ?? 'base16/dracula') : '',
+    // 让浏览器和阅读器能自动发现站点订阅源。
+    '<link rel="alternate" type="application/rss+xml" title="RSS" href="/feed.xml">',
   ].filter(Boolean).join('\n');
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
