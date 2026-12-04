@@ -242,64 +242,114 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .blog-search button:active { transform: translate(2px, 2px); box-shadow: none; }
 .blog-main > .protyle { margin: 0 auto 2rem; max-inline-size: 47rem; }
 .blog-article-body > .protyle { margin: 0 auto 2rem; max-inline-size: 47rem; }
-/* 目录：窄屏是正文上方的折叠块；宽屏移到右侧成为粘附导航（D53）。 */
-.blog-toc { min-inline-size: 0; margin-block-end: 1.5rem; border: 1px solid var(--book-line); border-radius: 0;
-  background: var(--tint); box-shadow: 2px 2px var(--book-line); }
-.blog-toc details { padding: .25rem .75rem; }
-.blog-toc summary { display: flex; align-items: center; min-block-size: 44px; cursor: pointer;
-  color: var(--text); font-weight: 750; list-style: none; }
-.blog-toc summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* 目录沿页边细线展开；层级只缩进文字，让当前节标记始终落在同一条索引线上。 */
+.blog-toc { min-inline-size: 0; margin-block-end: 1.75rem; padding-block: .25rem .65rem;
+  border-block: 1px solid var(--rule); color: var(--muted); }
+.blog-toc details { margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.blog-toc details > summary { box-sizing: border-box; display: flex; align-items: center; justify-content: flex-start; gap: .75rem;
+  min-block-size: 44px; margin: 0; padding: 0 .25rem; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: var(--text); font: 700 .95rem/1.5 var(--display); letter-spacing: .12em; text-align: start; list-style: none; cursor: pointer; }
+/* 导出主题自带折叠箭头和悬停底色，目录使用自己的轻量标记。 */
+.blog-toc details > summary::before { content: none; }
+.blog-toc details > summary:hover { color: var(--cover); background: transparent; }
+.blog-toc summary:focus-visible { outline: 2px solid var(--cover); outline-offset: 2px; }
 .blog-toc summary::-webkit-details-marker { display: none; }
-.blog-toc summary::after { content: ''; margin-inline-start: auto; width: .5rem; height: .5rem;
-  border-inline-end: 1.5px solid currentColor; border-block-end: 1.5px solid currentColor;
+.blog-toc summary::after { content: ''; flex: none; margin-inline: auto .35rem; width: .35rem; height: .35rem;
+  border-inline-end: 1px solid currentColor; border-block-end: 1px solid currentColor;
   transform: rotate(45deg); transition: transform .15s; }
 .blog-toc details:not([open]) summary::after { transform: rotate(-45deg); }
-.blog-toc ol { list-style: none; margin: .2rem 0 .3rem; padding: .35rem 0 0; border-block-start: 1px solid var(--rule); }
-.blog-toc li { margin: 0; }
-.blog-toc a { box-sizing: border-box; display: grid; align-content: center; min-block-size: 44px; padding: .35rem .45rem;
-  border-inline-start: 3px solid transparent; color: var(--text); font-size: .87rem; line-height: 1.5;
-  white-space: normal; overflow-wrap: anywhere; text-decoration: none; }
-.blog-toc a[aria-current="location"] { border-inline-start-color: var(--cover); background: var(--paper);
-  color: color-mix(in srgb, var(--cover) 55%, var(--text)); font-weight: 750; }
-.blog-toc .toc-l2 { padding-inline-start: .55rem; }
-.blog-toc .toc-l3 { padding-inline-start: 1.25rem; }
-.blog-toc .toc-l4 { padding-inline-start: 1.95rem; }
+.blog-toc ol { list-style: none; margin: .55rem .25rem .35rem; padding: 0; border-inline-start: 1px solid var(--rule); }
+.blog-toc li { margin: 0; padding: 0; }
+.blog-toc a { position: relative; box-sizing: border-box; display: block; padding: .55rem .5rem .55rem 1rem;
+  color: var(--muted); font-size: .85rem; line-height: 1.65; white-space: normal; overflow-wrap: anywhere;
+  text-decoration: none; transition: color .15s, background .15s; }
+.blog-toc a::before { content: ''; position: absolute; inset: .55rem auto .55rem -1px; inline-size: 2px; background: transparent; }
+.blog-page .blog-toc a:hover { color: var(--text); background: color-mix(in srgb, var(--tint) 45%, transparent); text-decoration: none; }
+.blog-toc a[aria-current="location"] { color: var(--cover); font-weight: 650; }
+.blog-toc a[aria-current="location"]::before { background: var(--cover); }
+.blog-toc .toc-l1 a { color: var(--text); font-weight: 650; }
+.blog-toc .toc-l1 a[aria-current="location"] { color: var(--cover); }
+.blog-toc .toc-l2 a { padding-inline-start: 1.85rem; }
+.blog-toc .toc-l3 a { padding-inline-start: 2.7rem; }
+.blog-toc .toc-l4 a { padding-inline-start: 3.55rem; }
 .blog-article-body .protyle-wysiwyg img[aria-haspopup="dialog"] { cursor: zoom-in; }
 .blog-article-body img[aria-haspopup="dialog"]:focus-visible, .blog-article-body .blog-copy:focus-visible,
 .blog-lightbox button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 body.blog-lightbox-open { overflow: hidden; }
-.blog-lightbox { position: fixed; inset: 0; z-index: 1000; box-sizing: border-box; display: grid;
-  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); justify-items: center; gap: .75rem; overflow: auto;
-  padding: 1rem; padding-block-end: max(1rem, env(safe-area-inset-bottom)); background: #111; }
-.blog-lightbox > img { align-self: center; min-inline-size: 0; min-block-size: 0; max-inline-size: 100%; max-block-size: 100%;
-  inline-size: auto; block-size: auto; object-fit: contain; cursor: zoom-in; }
-/* 原尺寸查看：解除适应窗口的限制，超出部分靠弹层滚动。 */
-.blog-lightbox > img.is-zoomed { max-inline-size: none; max-block-size: none; align-self: start; cursor: zoom-out; }
-.blog-lightbox-controls { display: flex; gap: .75rem; }
-.blog-lightbox button, .blog-article-body .blog-copy { display: inline-flex; align-items: center; justify-content: center;
-  padding: .35rem .55rem; border: 1px solid var(--book-line); border-radius: 0; box-shadow: 2px 2px var(--book-line);
-  background: var(--paper); color: var(--text); font: inherit; cursor: pointer; }
-.blog-lightbox button { min-inline-size: 44px; min-block-size: 44px; }
-.blog-lightbox button:disabled { opacity: .55; cursor: default; }
-.blog-lightbox button:focus-visible { outline-color: white; }
+/* 深墨背景随纸色轻微变化；底栏固定在视口内，原尺寸滚动时也能随时关闭。 */
+.blog-lightbox { --viewer: color-mix(in srgb, var(--paper) 12%, #101313);
+  --viewer-panel: color-mix(in srgb, var(--paper) 10%, #1c1f1f); --viewer-rule: #ffffff38;
+  position: fixed; inset: 0; z-index: 1000; box-sizing: border-box; display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: auto; overscroll-behavior: contain;
+  padding: clamp(1rem, 3vw, 2.5rem); padding-block-end: calc(6.5rem + env(safe-area-inset-bottom)); background: var(--viewer); }
+.blog-lightbox > img { box-sizing: border-box; min-inline-size: 0; min-block-size: 0; max-inline-size: 100%; max-block-size: 100%;
+  inline-size: auto; block-size: auto; object-fit: contain; padding: clamp(.35rem, .75vw, .65rem);
+  border: 1px solid color-mix(in srgb, var(--paper) 70%, #fff); background: var(--paper);
+  box-shadow: 3px 3px 0 #0008; cursor: zoom-in; }
+/* 原尺寸从左上方展开，确保手机也能滚到图片的起始边缘。 */
+.blog-lightbox > img.is-zoomed { max-inline-size: none; max-block-size: none; place-self: start; margin-inline: auto; cursor: zoom-out; }
+.blog-lightbox-controls { position: fixed; z-index: 1; inset: auto auto max(1.25rem, env(safe-area-inset-bottom)) 50%;
+  transform: translateX(-50%); box-sizing: border-box; display: flex; align-items: center; gap: .25rem;
+  max-inline-size: calc(100% - 1.5rem); padding: .35rem; border: 1px solid var(--viewer-rule);
+  background: var(--viewer-panel); color: #f2f2ef; box-shadow: 2px 2px 0 #0008; }
+.blog-lightbox button { display: inline-flex; flex: none; align-items: center; justify-content: center;
+  box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; padding: .5rem;
+  border: 1px solid transparent; border-radius: 0; background: transparent; color: inherit; font: inherit;
+  box-shadow: none; cursor: pointer; transition: background .15s, border-color .15s; }
+.blog-lightbox button:not(:disabled):hover, .blog-lightbox button[aria-pressed="true"] { background: #ffffff12; border-color: var(--viewer-rule); }
+.blog-lightbox button:not(:disabled):active { background: #ffffff24; }
+.blog-lightbox button:disabled { opacity: .3; cursor: default; }
+.blog-lightbox button:focus-visible { outline: 2px solid #f2f2ef; outline-offset: -3px; }
+.blog-lightbox button:last-child { margin-inline-start: .25rem; border-inline-start-color: var(--viewer-rule); }
+.blog-lightbox-count { min-inline-size: 5ch; padding-inline: .5rem; color: #d3d4d0; text-align: center;
+  white-space: nowrap; font: .78rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .blog-lightbox button svg, .blog-article-body .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-/* 只给增强后的代码块留工具栏空间，不遮住首行，也不改变无脚本时的排版。 */
-.blog-article-body .code-block.has-blog-copy { position: relative; padding-block-start: 2.5rem; }
-.blog-article-body .blog-copy { position: absolute; inset: .25rem .35rem auto auto; z-index: 1;
-  min-block-size: 2rem; gap: .35rem; font-size: .8rem; line-height: 1.2; }
+/* 工具栏占独立一行，语言标签与复制按钮共享底线；反馈预留宽度，状态变化不挤动代码。 */
+.blog-article-body .code-block.has-blog-copy { position: relative; padding-block-start: 2.75rem;
+  border: 1px solid var(--rule); border-radius: 0; outline: 0; box-shadow: 2px 2px 0 var(--book-line); }
+.blog-article-body .code-block.has-blog-copy::before { content: ''; position: absolute; inset: 0 0 auto; block-size: 2.75rem;
+  box-sizing: border-box; border-block-end: 1px solid var(--rule); background: color-mix(in srgb, var(--tint) 45%, transparent); pointer-events: none; }
+.blog-article-body .code-block.has-blog-copy > .protyle-action { position: absolute; inset: 0 0 auto; box-sizing: border-box;
+  display: flex; align-items: center; min-inline-size: 0; block-size: 2.75rem; padding: 0 7.5rem 0 .85rem;
+  color: var(--muted); font-size: .75rem; pointer-events: none; }
+.blog-article-body .code-block.has-blog-copy > .protyle-action::before,
+.blog-article-body .code-block.has-blog-copy > .protyle-action::after { content: none; }
+.blog-article-body .code-block.has-blog-copy > .protyle-action .protyle-action__language { min-inline-size: 0; margin: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: inherit; opacity: 1; }
+.blog-article-body .blog-copy { position: absolute; inset: .3rem .4rem auto auto; z-index: 1; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center; inline-size: 8em; min-block-size: 2.15rem;
+  gap: .4rem; padding: .35rem .55rem; border: 1px solid transparent; border-radius: 0; box-shadow: none;
+  background: transparent; color: var(--muted); font: 400 .75rem/1.2 var(--b3-font-family, system-ui, sans-serif);
+  white-space: nowrap; cursor: pointer; transition: color .15s, background .15s, border-color .15s; }
+.blog-article-body .has-blog-copy:hover .blog-copy, .blog-article-body .blog-copy:focus-visible {
+  color: var(--text); border-color: var(--rule); background: var(--paper); }
+.blog-article-body .blog-copy:hover { border-color: var(--text); box-shadow: 2px 2px 0 var(--book-line); }
+.blog-article-body .blog-copy:active { transform: translate(1px, 1px); box-shadow: none; }
+.blog-article-body .blog-copy[data-state="success"] { color: var(--text); border-color: var(--cover); background: var(--paper); }
+.blog-article-body .blog-copy[data-state="error"] { color: var(--cover); border-color: currentColor; background: var(--paper); }
 .blog-copy-buffer { position: fixed; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
 /* 目录跳转后给标题留出呼吸空间。 */
 .protyle-wysiwyg :is(h1, h2, h3, h4) { scroll-margin-block-start: 1.2rem; }
 @media (min-width: 66rem) {
   /* 正文列加目录副列后总宽超过原来的 47rem，版心要随之放宽。 */
-  .blog-article-page { --measure: 63rem; }
-  .blog-article-page .blog-main { display: grid; grid-template-columns: minmax(0, 47rem) 13.5rem;
-    grid-template-areas: "cover cover" "body toc"; justify-content: center; column-gap: 2.5rem; align-items: start; }
+  .blog-article-page { --measure: 65rem; }
+  .blog-article-page .blog-main { display: grid; grid-template-columns: minmax(0, 47rem) 14.5rem;
+    grid-template-areas: "cover cover" "body toc"; justify-content: center; column-gap: 3.5rem; align-items: start; }
   .blog-article-page .blog-main > .blog-cover { grid-area: cover; }
   .blog-article-page .blog-main > .blog-article-body { grid-area: body; min-inline-size: 0; }
   .blog-article-page .blog-main > .blog-toc { grid-area: toc; position: sticky; inset-block-start: 1.5rem;
-    margin: 0; max-block-size: calc(100svh - 3rem); overflow: auto; }
+    margin: 0; padding: 0 .35rem; border: 0; max-block-size: calc(100svh - 3rem); overflow: auto;
+    scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
+  .blog-toc details > summary { padding-inline: 1rem .25rem; font-size: .9rem; }
+  .blog-toc ol { margin: .6rem 0 .35rem; }
+  .blog-toc a { padding-block: .4rem; }
+}
+@media (max-width: 65.999rem) {
+  .blog-toc a { min-block-size: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .blog-toc summary::after, .blog-toc a, .blog-lightbox button, .blog-article-body .blog-copy { transition: none; }
 }
 .blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
@@ -393,7 +443,9 @@ body.blog-lightbox-open { overflow: hidden; }
 .blog-page .av-view .av-search:focus-within, .blog-page .av-view .av-tools button:focus-visible,
 .blog-page .av-view .av-sortable:focus-visible { outline: 2px solid var(--cover); outline-offset: 2px; }
 @media (max-width: 42rem) {
-  .blog-article-body .blog-copy { min-block-size: 44px; padding-inline: .7rem; }
+  .blog-article-body .code-block.has-blog-copy { padding-block-start: 3.25rem; }
+  .blog-article-body .code-block.has-blog-copy::before, .blog-article-body .code-block.has-blog-copy > .protyle-action { block-size: 3.25rem; }
+  .blog-article-body .blog-copy { inset-block-start: .25rem; min-block-size: 44px; padding-inline: .7rem; }
   .blog-page .av-view .av-tools { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: .55rem; }
   .blog-page .av-view .av-search { min-block-size: 2.75rem; }
   .blog-page .av-view .av-filter { min-block-size: 2.65rem; }
@@ -452,6 +504,8 @@ const articleToolsScript = `(function(){
     dialog.className = 'blog-lightbox'; dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', '图片预览');
     const controls = document.createElement('div'); controls.className = 'blog-lightbox-controls';
+    const count = document.createElement('span'); count.className = 'blog-lightbox-count';
+    count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
     const prev = button('上一张', 'm10 3-5 5 5 5'), next = button('下一张', 'm6 3 5 5-5 5');
     const close = button('关闭', 'm4 4 8 8m0-8-8 8');
     // 放大镜图标：D73 要求灯箱可缩放，按钮在原始尺寸与适应窗口之间切换。
@@ -460,7 +514,7 @@ const articleToolsScript = `(function(){
     const buttons = images.length === 1 ? [zoom, close] : [prev, next, zoom, close];
     for (const el of [prev, next, close, zoom]) el.setAttribute('aria-label', el.title);
     prev.disabled = next.disabled = images.length === 1;
-    controls.append(prev, next, zoom, close); dialog.append(preview, controls);
+    controls.append(prev, count, next, zoom, close); dialog.append(preview, controls);
     let current = 0, trigger, background = [], zoomed = false;
     function setZoom(on) {
       zoomed = on; preview.classList.toggle('is-zoomed', on);
@@ -471,6 +525,7 @@ const articleToolsScript = `(function(){
     function show(index) {
       current = (index + images.length) % images.length;
       const image = images[current];
+      count.textContent = (current + 1) + ' / ' + images.length;
       setZoom(false);
       preview.alt = image.alt || ('图片 ' + (current + 1)); preview.src = image.currentSrc || image.src;
     }
@@ -535,9 +590,9 @@ const articleToolsScript = `(function(){
     block.classList.add('has-blog-copy'); block.append(el);
     let timer;
     el.addEventListener('click', async () => {
-      try { await copy(source.textContent, el); label.textContent = '已复制'; }
-      catch { label.textContent = '复制失败'; }
-      clearTimeout(timer); timer = setTimeout(() => { label.textContent = '复制'; }, 1800);
+      try { await copy(source.textContent, el); label.textContent = '已复制'; el.dataset.state = 'success'; }
+      catch { label.textContent = '复制失败'; el.dataset.state = 'error'; }
+      clearTimeout(timer); timer = setTimeout(() => { label.textContent = '复制'; delete el.dataset.state; }, 1800);
     });
   });
 })();`;
