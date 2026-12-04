@@ -79,3 +79,61 @@ export function articleNavigation(root: BlogRoot, node: BlogNode, previous?: Blo
     ${next ? `<a rel="next" href="${blogUrl(next.alias)}"><small>下一篇</small>${escapeHtml(next.title)}</a>` : ''}
   </div>` : ''}</nav>`;
 }
+
+/** 反链：哪些公开文章引用了当前文章的块或文档本身。 */
+export function backlinkSection(entries: readonly BlogArticle[]) {
+  if (!entries.length) return '';
+  return `<nav class="blog-section blog-backlinks" aria-labelledby="backlinks-heading">
+  <h2 id="backlinks-heading">引用这篇文章</h2>
+  <ul>${entries.map((entry) => `<li>${articleLink(entry)}</li>`).join('')}</ul>
+</nav>`;
+}
+
+/** 相关文章：只列同一博客内共享至少两个标签的公开文章，数量由调用方限制。 */
+export function relatedSection(entries: readonly BlogArticle[]) {
+  if (!entries.length) return '';
+  return `<nav class="blog-section blog-related" aria-labelledby="related-heading">
+  <h2 id="related-heading">相关文章</h2>
+  <ul>${entries.map((entry) => `<li>${articleLink(entry)}</li>`).join('')}</ul>
+</nav>`;
+}
+
+/** 块引用悬浮预览的数据；键是 ref ID，值是目标文章标题、地址和块文本。 */
+export type RefPreview = { title: string; url: string; text: string };
+
+// 预览数据放在 JSON 脚本里，正文的 data-ref-id 由脚本按需挂上浮层。
+export const refPreviewScript = `(function(){
+var node=document.getElementById('ref-preview-data');
+if(!node)return;
+var map={};try{map=JSON.parse(node.textContent||'{}')}catch(e){return;}
+var tip=document.createElement('div');tip.className='ref-preview';tip.setAttribute('role','tooltip');tip.hidden=true;
+document.body.appendChild(tip);
+var current=null;
+function hide(){tip.hidden=true;current=null;}
+function show(el,info){
+  current=el;tip.textContent='';
+  var title=document.createElement('a');title.href=info.url;title.textContent=info.title;
+  tip.appendChild(title);
+  if(info.text){var text=document.createElement('p');text.textContent=info.text;tip.appendChild(text);}
+  tip.hidden=false;
+  var rect=el.getBoundingClientRect(),left=Math.min(rect.left,window.innerWidth-tip.offsetWidth-8);
+  tip.style.left=Math.max(8,left)+'px';
+  tip.style.top=(rect.bottom+6)+'px';
+}
+var refs=document.querySelectorAll('[data-ref-id]');
+for(var i=0;i<refs.length;i++){
+  (function(el){
+    var info=map[el.getAttribute('data-ref-id')];
+    if(!info)return;
+    el.classList.add('ref-previewable');el.tabIndex=0;
+    el.addEventListener('mouseenter',function(){show(el,info)});
+    el.addEventListener('focus',function(){show(el,info)});
+    el.addEventListener('mouseleave',function(){if(document.activeElement!==el)hide()});
+    el.addEventListener('blur',hide);
+    // 手机没有 hover，点一下切换预览；Esc 关闭。
+    el.addEventListener('click',function(){if(current===el)hide();else show(el,info)});
+    el.addEventListener('keydown',function(event){if(event.key==='Escape')hide()});
+  })(refs[i]);
+}
+window.addEventListener('scroll',hide,{passive:true});
+})();`;

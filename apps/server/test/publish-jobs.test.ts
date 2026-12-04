@@ -108,7 +108,7 @@ it('设备上传后得到分享链接，访客立即可阅读处理后的正文'
   expect(page.headers).toMatchObject({ 'cache-control': 'private, no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
   expect(page.body).toContain('合成文档 &lt;示例&gt;');
   expect(page.body).toContain('<h2 id="article-intro">合成正文</h2>');
-  expect(page.body).toContain('<span class="ref-unavailable">本地引用</span>');
+  expect(page.body).toContain('<span class="ref-unavailable" data-ref-id="20261203120000-g2p4zkn">本地引用</span>');
   expect(page.body).not.toContain('应移除');
   const $ = load(page.body);
   const table = $('main [role="region"][tabindex="0"][aria-label="表格"] table');

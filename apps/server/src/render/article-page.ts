@@ -242,7 +242,19 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
 .blog-section > h2 { font-size: 1.18rem; margin: 0 0 .65rem; padding-block-end: .65rem; border-block-end: 2px solid var(--text); }
 .blog-shelf .blog-section + .blog-section, .blog-reading-nav { margin-block-start: 1.75rem; }
-.blog-page :is(.blog-roots, .blog-recent, .blog-tags, .blog-years, .blog-tree) { list-style: none; margin: 0; padding: 0; }
+.blog-page :is(.blog-roots, .blog-recent, .blog-tags, .blog-years, .blog-tree, .blog-backlinks, .blog-related) { list-style: none; margin: 0; padding: 0; }
+/* 反链与相关文章沿用索引卡的列表语言，条目之间只用细线分隔。 */
+.blog-backlinks ul, .blog-related ul { list-style: none; margin: 0; padding: 0; }
+.blog-backlinks li, .blog-related li { padding-block: .55rem; border-block-end: 1px solid var(--rule); }
+.blog-backlinks li:last-child, .blog-related li:last-child { border-block-end: 0; }
+.blog-backlinks a, .blog-related a { font-weight: 650; text-decoration: underline; text-underline-offset: .18em; }
+/* 块引用预览：位置由脚本写入，宽度不超过视口；只有可预览的引用才加下划线。 */
+.ref-previewable { text-decoration: underline dotted; text-underline-offset: .18em; cursor: help; }
+.ref-preview { position: fixed; z-index: 40; box-sizing: border-box; max-inline-size: min(22rem, calc(100vw - 1rem)); padding: .7rem .8rem;
+  border: 1px solid var(--book-line); background: var(--paper); color: var(--text);
+  box-shadow: var(--neo-main-shadow, 0 0 0 1px var(--book-line) inset, 3px 3px var(--book-line)); font-size: .84rem; line-height: 1.6; }
+.ref-preview a { display: block; margin-block-end: .2rem; font-weight: 700; }
+.ref-preview p { margin: 0; color: var(--muted); }
 .blog-roots a, .blog-neighbors a { display: block; padding: .8rem .95rem; background: var(--tint); box-shadow: var(--neo-main-shadow, 0 0 0 1px var(--book-line) inset, 2px 2px var(--book-line)); font-weight: 650; }
 .blog-roots li + li { margin-block-start: .55rem; }
 .blog-recent > li { padding-block: 1rem; border-block-end: 1px solid var(--rule); overflow-wrap: anywhere; }

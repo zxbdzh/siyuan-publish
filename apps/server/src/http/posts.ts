@@ -5,10 +5,11 @@ import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
-import { archiveIndex, articleNavigation, homeListing, postListing, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex } from '../render/blog-page.js';
+import { archiveIndex, articleNavigation, backlinkSection, blogUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
 import { searchPosts } from '../search/query.js';
+import { backlinkIds, collectRefIds, refTargets, relatedIds } from '../interactions.js';
 import type { PageContext } from './shares.js';
 
 // 手动别名允许中文等文字（URL 会按 UTF-8 编码），保留字符在清单校验时已排除。
@@ -27,7 +28,7 @@ function publicPage(reply: FastifyReply) {
 export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
   config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
-  const findPost = db.prepare(`SELECT r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+  const findPost = db.prepare(`SELECT p.id AS publicationId, r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
   // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
   const findPostStatus = db.prepare("SELECT status FROM posts WHERE alias = ?");
   // 改过地址的文章保留旧别名，访问旧地址时 301 到当前地址（D26）。
@@ -178,7 +179,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
 
   app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
-    const post = aliasPattern.test(alias) ? findPost.get(alias) as { title: string; html: string; indexable: number } | undefined : undefined;
+    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; title: string; html: string; indexable: number } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
       const historical = aliasPattern.test(alias)
@@ -215,9 +216,30 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       if (node) afterArticle = articleNavigation(root, node, articles[index - 1]?.entry, articles[index + 1]?.entry);
     }
     const body = prepareArticleHtml(post.html);
+    // 反链、相关文章和块引用预览都只用当前可见的公开文章（D81）。
+    const visible = new Map(withTags(publicEntries()).map((entry) => [entry.publicationId, entry]));
+    const backlinks = backlinkIds(db, post.publicationId, 10).flatMap((id) => visible.get(id) ?? []);
+    const related = [...relatedIds(db, post.publicationId, 5)]
+      .flatMap(([id, shared]) => {
+        const entry = visible.get(id);
+        return entry ? [{ entry, shared }] : [];
+      })
+      .sort((a, b) => b.shared - a.shared || (b.entry.publishedAt ?? 0) - (a.entry.publishedAt ?? 0))
+      .slice(0, 3).map(({ entry }) => entry);
+    const previews: Record<string, RefPreview> = {};
+    for (const [refId, target] of refTargets(db, collectRefIds(post.html))) {
+      const entry = visible.get(target.publicationId);
+      if (!entry || target.publicationId === post.publicationId) continue;
+      previews[refId] = { title: entry.title, url: blogUrl(entry.alias), text: target.text };
+    }
+    // JSON 里的 < 必须转义，避免提前闭合 script。
+    const previewHtml = Object.keys(previews).length
+      ? `<script type="application/json" nonce="${nonce}" id="ref-preview-data">${JSON.stringify(previews).replace(/</g, '\\u003c')}</script>
+<script nonce="${nonce}">${refPreviewScript}</script>` : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
-      features: body.features, showSiteName: true, afterArticle,
+      features: body.features, showSiteName: true,
+      afterArticle: afterArticle + backlinkSection(backlinks) + relatedSection(related) + previewHtml,
     }));
   });
 }

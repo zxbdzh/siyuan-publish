@@ -27,6 +27,10 @@ export function rewriteDocumentLinks(html: string, assets: readonly Pick<AssetRe
   const blockRefs = '[data-type~="block-ref"]';
   $(`a[href^="siyuan:"], ${blockRefs}, ${blockRefs} a, a:has(${blockRefs})`).each((_, element) => {
     const node = $(element).addClass('ref-unavailable');
+    // 链接不再可点，但目标 ID 要留给反链和块引用悬浮预览。
+    const target = node.attr('data-ref-id')
+      ?? /^siyuan:\/\/blocks\/([A-Za-z0-9_-]{1,64})$/.exec(node.attr('href') ?? '')?.[1];
+    if (target) node.attr('data-ref-id', target);
     if (element.name === 'a') {
       node.removeAttr('href');
       // 移动已经清洗的节点，保留行内格式和块引用属性。

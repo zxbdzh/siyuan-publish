@@ -33,7 +33,7 @@ function addDevice() {
 }
 
 type Doc = { id: string; title: string; hpath: string; text: string; treePath?: string;
-  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string };
+  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string; body?: string };
 
 function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string }> = {}) {
   return {
@@ -42,7 +42,7 @@ function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; root
       rootPath: overrides.rootPath ?? '/技术笔记', treePath: overrides.treePath },
     baseRevisionId: null, sourceUpdatedAt: 1000,
     documents: docs.map((doc) => {
-      const body = html(doc.text);
+      const body = bodyById.get(doc.id) ?? html(doc.text);
       return { documentId: doc.id, title: doc.title, hpath: doc.hpath, htmlPath: `docs/${doc.id}.html`,
         treePath: doc.treePath, siblingOrder: doc.siblingOrder, summary: doc.summary, tags: doc.tags, alias: doc.alias,
         digest: digest(body), assets: [], sourceUpdatedAt: 1000 };
@@ -56,7 +56,7 @@ function upload(manifestValue: ReturnType<typeof manifest>) {
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifestValue)}\r\n`),
     ...manifestValue.documents.flatMap((doc) => [
       Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${doc.htmlPath}"\r\nContent-Type: text/html\r\n\r\n`),
-      html(textById.get(doc.documentId) ?? '正文'), Buffer.from('\r\n'),
+      bodyById.get(doc.documentId) ?? html(textById.get(doc.documentId) ?? '正文'), Buffer.from('\r\n'),
     ]),
     Buffer.from(`--${boundary}--\r\n`),
   ]);
@@ -66,6 +66,7 @@ function upload(manifestValue: ReturnType<typeof manifest>) {
 }
 
 const textById = new Map<string, string>();
+const bodyById = new Map<string, Buffer>();
 
 /** 阅读页外壳需要主题清单；这里直接写入最小的导入结果。 */
 async function seedStatic() {
@@ -91,6 +92,7 @@ async function seedStatic() {
 
 beforeEach(async () => {
   textById.clear();
+  bodyById.clear();
   dataDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-post-'));
   await seedStatic();
   db = await openDatabase(dataDir);
@@ -141,7 +143,10 @@ function posts() {
 }
 
 async function publish(docs: readonly Doc[], treePath = `/${rootId}`) {
-  for (const doc of docs) textById.set(doc.id, doc.text);
+  for (const doc of docs) {
+    textById.set(doc.id, doc.text);
+    if (doc.body) bodyById.set(doc.id, Buffer.from(doc.body));
+  }
   const batch = manifest(docs, { treePath });
   expect((await upload(batch)).statusCode).toBe(202);
   expect((await finished(batch.jobId)).state).toBe('done');
@@ -513,4 +518,39 @@ it('发布后可按正文和短词搜索，撤下后从结果消失', async () =
   const withdrawn = await app.inject(`/search?q=${encodeURIComponent('第一章正文')}`);
   expect(withdrawn.statusCode).toBe(200);
   expect(withdrawn.body).toContain('没有找到');
+});
+
+const targetBlock = '20261203120000-ref0001';
+
+it('引用已发布文章后，双方出现反链、相关文章与块引用预览', async () => {
+  root('one', `/${rootId}`, '技术笔记', 0);
+  await publish([
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, tags: ['公开', '主题'], treePath: `/${rootId}/${childId}`, siblingOrder: 1,
+      body: `<p>参见 <span data-type="block-ref" data-ref-id="${targetBlock}">目标块文字</span></p>` },
+    { ...docs[2]!, tags: ['公开', '主题'], treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0,
+      body: `<div data-node-id="${targetBlock}" data-type="NodeParagraph"><p>目标块文字</p></div>` },
+  ]);
+
+  // 引用者页面：预览数据带着目标文章和块文本，由脚本挂到 block-ref 上。
+  const quoting = await app.inject(`/blog/${childId}`);
+  expect(quoting.statusCode).toBe(200);
+  expect(quoting.body).toContain('id="ref-preview-data"');
+  expect(quoting.body).toContain(targetBlock);
+  expect(quoting.body).toContain('目标块文字');
+  expect(quoting.body).toContain(`/blog/${grandId}`);
+  expect(quoting.body).toContain('ref-previewable');
+
+  // 目标页面：反链和相关文章都只链到公开文章。
+  const target = await app.inject(`/blog/${grandId}`);
+  expect(target.statusCode).toBe(200);
+  expect(target.body).toContain('引用这篇文章');
+  expect(target.body).toContain('相关文章');
+  expect(target.body).toContain(`href="/blog/${childId}"`);
+
+  // 撤下引用者后，反链随之消失。
+  await publish([{ ...docs[2]!, tags: ['公开', '主题'], treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0,
+    body: `<div data-node-id="${targetBlock}" data-type="NodeParagraph"><p>目标块文字</p></div>` }]);
+  const afterWithdraw = await app.inject(`/blog/${grandId}`);
+  expect(afterWithdraw.body).not.toContain('引用这篇文章');
 });

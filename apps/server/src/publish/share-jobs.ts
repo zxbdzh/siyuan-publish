@@ -8,6 +8,7 @@ import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
+import { removeInteractions, saveInteractions } from '../interactions.js';
 
 type QueuedJob = { id: string; deviceId: string; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
@@ -64,6 +65,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const clearTags = db.prepare('DELETE FROM post_tags WHERE publication_id = ?');
   const withdrawRevision = db.prepare("UPDATE revisions SET state = 'withdrawn' WHERE id = ?");
   const restoreRevision = db.prepare("UPDATE revisions SET state = 'active' WHERE id = ?");
+  // 老文章第一次重发时补建块索引；之后只有正文变化才重建。
+  const hasInteractions = db.prepare('SELECT 1 FROM post_blocks WHERE publication_id = ? LIMIT 1').pluck();
   // 按笔记本取当前文章，路径前缀在内存里比较，避免 hpath 中的 % 被 LIKE 当成通配符。
   const activePosts = db.prepare(`SELECT po.publication_id AS publicationId, po.alias, p.current_revision_id AS revisionId,
       d.id AS documentId, COALESCE(po.hpath, d.hpath) AS hpath, po.tree_path AS treePath
@@ -166,6 +169,12 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     saveBodyMetadata.run(hasBody, autoSummary, revisionId);
     // 索引与版本同事务：正文、标题、标签任一变化都整体重建。
     saveSearchIndex(db, { publicationId, title: doc.title, text, tags });
+    // 块索引与引用目标同样跟随当前版本；空文档或撤下内容不留反链数据。
+    if (hasBody && (current?.digest !== revisionDigest || !hasInteractions.get(publicationId))) {
+      saveInteractions(db, publicationId, html);
+    } else if (!hasBody) {
+      removeInteractions(db, publicationId);
+    }
     return { documentId: doc.documentId, alias };
   });
 
@@ -188,6 +197,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       withdrawPost.run(now, row.publicationId);
       if (row.revisionId) withdrawRevision.run(row.revisionId);
       removeSearchIndex(db, row.publicationId);
+      removeInteractions(db, row.publicationId);
     }
     done.run(null, null, JSON.stringify({ posts }), now, job.id);
   });

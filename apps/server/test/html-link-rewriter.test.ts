@@ -31,7 +31,7 @@ it('思源文档链接和块引用保留文字及行内格式，访客无法点�
   ].join(''), []);
 
   expect(output).toBe([
-    '<span class="ref-unavailable"><strong>文档 &amp; 示例</strong></span>',
+    '<span class="ref-unavailable" data-ref-id="20261203120000-abcdefg"><strong>文档 &amp; 示例</strong></span>',
     '<span data-type="block-ref" data-ref-id="20261203120000-abcdefg" class="ref-unavailable">导出块引用</span>',
     '<span data-type="block-ref" data-ref-id="20261203120000-bcdefgh" class="ref-unavailable">块引用</span>',
   ].join(''));
