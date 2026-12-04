@@ -1,7 +1,7 @@
 import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
 import { readDraft, setDraft } from './blog-draft.js';
-import { fetchBlogTree, scanBlogTree } from './blog-tree.js';
+import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
 import { preparePostBatch, prepareShare, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
 import { PublishSite, SiteError, type Pairing } from './site.js';
@@ -135,13 +135,16 @@ export default class SiyuanPublish extends Plugin {
       const root = await resolvePublishRoot(target, this.transport);
       showMessage('正在扫描文档树…');
       const scanned = scanBlogTree(await fetchBlogTree(target.notebookId, this.transport), root.path);
+      if (!scanned.length) throw new Error('未能确认这个根目录下的文档。');
       const docs = scanned.filter((doc) => !doc.draft);
-      if (!docs.length) throw new Error('这个根目录下没有可发布的文档（可能都被标记为草稿）。');
       const skipped = scanned.length - docs.length;
+      const order = await fetchBlogSiblingOrder(target.notebookId, docs, this.transport);
       const sources = [];
       for (const [index, doc] of docs.entries()) {
         showMessage(`正在导出 ${index + 1}/${docs.length}：${doc.title}`);
-        sources.push(await exportDocument(doc.id, target.notebookId, this.transport));
+        const source = await exportDocument(doc.id, target.notebookId, this.transport, true);
+        if (source.treePath !== doc.path.slice(0, -3)) throw new Error('导出时文档位置已变化，请重新发布。');
+        sources.push({ ...source, siblingOrder: order.get(doc.id) });
       }
       const site = new PublishSite(origin, this.transport);
       await site.checkDevice(device);

@@ -60,11 +60,16 @@ export const avSnapshotSchema = z.object({
 });
 export type AvSnapshot = z.infer<typeof avSnapshotSchema>;
 
+// 发布树的内部路径只含文档 ID，历史清单仍可不带这组字段。
+const treePathSchema = z.string().max(1024).regex(/^(?:\/\d{14}-[a-z0-9]{7})+$/);
+
 export const manifestDocumentSchema = z
   .object({
     documentId: documentIdSchema,
     title: z.string().min(1).max(512),
     hpath: z.string().startsWith('/'),
+    treePath: treePathSchema.optional(),
+    siblingOrder: z.number().int().nonnegative().max(1_000_000).optional(),
     html: z.string().optional(),
     htmlPath: safeRelativePathSchema.optional(),
     digest: sha256HexSchema,
@@ -84,6 +89,7 @@ export const publishTargetSchema = z.object({
   notebookId: z.string().min(1),
   scope: z.enum(['doc', 'tree', 'notebook']),
   rootPath: z.string().startsWith('/'),
+  treePath: z.union([z.literal('/'), treePathSchema]).optional(),
 });
 export type PublishTarget = z.infer<typeof publishTargetSchema>;
 
@@ -97,9 +103,19 @@ export const publishManifestSchema = z
     target: publishTargetSchema,
     baseRevisionId: z.string().nullable(),
     sourceUpdatedAt: z.number().int().nonnegative(),
-    documents: z.array(manifestDocumentSchema).min(1).max(1_000),
+    documents: z.array(manifestDocumentSchema).max(1_000),
   })
   .superRefine((manifest, ctx) => {
+    const { target, documents } = manifest;
+    // 空批次只用于确认带内部路径的博客树已没有可发布内容。
+    if ((!documents.length && (manifest.kind !== 'post' || !target.treePath)) ||
+        (target.treePath !== undefined && (target.scope === 'doc' ||
+          (target.scope === 'notebook' ? target.treePath !== '/' : !target.treePath.endsWith(`/${target.documentId}`)))) ||
+        documents.some((doc) => (doc.treePath !== undefined) !== (doc.siblingOrder !== undefined) ||
+          (target.treePath === undefined ? doc.treePath !== undefined : !doc.treePath?.endsWith(`/${doc.documentId}`) ||
+            !(target.treePath === '/' || target.treePath === doc.treePath || doc.treePath.startsWith(`${target.treePath}/`))))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['documents'], message: '博客文档必须位于清单指定的发布范围内' });
+    }
     // 单篇分享只能提交一个文档；树/整本分享才允许多篇。
     if (manifest.kind === 'share' && manifest.target.scope === 'doc' && manifest.documents.length !== 1) {
       ctx.addIssue({

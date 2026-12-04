@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { fetchBlogTree, scanBlogTree, type BlogTreeRow } from '../src/blog-tree.js';
+import { fetchBlogTree, fetchBlogSiblingOrder, scanBlogTree, type BlogTreeRow } from '../src/blog-tree.js';
 
 const notebookId = '20261203000000-book001';
 const root = '20261203000000-root001';
@@ -68,6 +68,25 @@ it('文档树分页读取，并批量补上自定义属性里的草稿状态', a
   expect(url).toBe('/api/query/sql');
   expect(JSON.parse(String(init?.body)).stmt).toContain('OFFSET 1');
   expect(transport.mock.calls[2]![0]).toBe('/api/attr/batchGetBlockAttrs');
+});
+
+it('读取思源实际的同级排序，发布子树时根文档仍保留原来的位置', async () => {
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { files: [
+      { id: other, path: `/${other}.sy` }, { id: root, path: `/${root}.sy` },
+    ] } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { files: [{ id: child, path: `/${root}/${child}.sy` }] } }));
+  const order = await fetchBlogSiblingOrder(notebookId, tree.slice(0, 2), transport);
+  expect([...order]).toEqual([[root, 1], [child, 0]]);
+  expect(transport.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+    ['/api/filetree/listDocsByPath', { notebook: notebookId, path: '/', maxListCount: 0, showHidden: true }],
+    ['/api/filetree/listDocsByPath', { notebook: notebookId, path: `/${root}.sy`, maxListCount: 0, showHidden: true }],
+  ]);
+});
+
+it('只发布子树时仍继承发布范围之外的祖先草稿状态', () => {
+  const scanned = scanBlogTree([row(root, `/${root}.sy`, '/技术笔记', true), tree[1]!, tree[2]!], `/${root}/${child}`);
+  expect(scanned.map((entry) => [entry.id, entry.draft])).toEqual([[child, true], [grand, true]]);
 });
 
 it('拒绝来自其他笔记本或字段异常的文档行', async () => {

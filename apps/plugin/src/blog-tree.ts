@@ -36,22 +36,47 @@ const isDraft = (attrs: Record<string, unknown> | undefined) =>
 
 /**
  * 只保留根目录覆盖的文档；草稿状态沿路径前缀继承。
- * 输出保持输入顺序（查询已按思源路径排序），后续前后篇关系依赖这个顺序。
+ * 输出保持输入顺序；站点导航另外使用思源文档树接口返回的同级次序。
  */
 export function scanBlogTree(rows: readonly BlogTreeRow[], rootPath: string): BlogTreeDocument[] {
-  const picked: BlogTreeRow[] = [];
-  for (const row of rows) {
+  const valid = rows.flatMap((row) => {
     const path = internalPath(row.path);
-    if (!path || row.id !== path.split('/').at(-1) || !contains(rootPath, path)) continue;
-    picked.push(row);
+    return path && row.id === path.split('/').at(-1) ? [{ row, path }] : [];
+  });
+  // 先看整本笔记本的草稿标记，直接从子树发布也不能绕过根外祖先。
+  const drafts = new Set(valid.filter(({ row }) => row.ownDraft).map(({ path }) => path));
+  return valid.filter(({ path }) => contains(rootPath, path)).map(({ row, path }) => ({
+    ...row, draft: row.ownDraft || ancestors(path).some((parent) => drafts.has(parent)),
+  }));
+}
+
+/** 取各层同级次序，局部重发时也能与未重发的兄弟文档比较。 */
+export async function fetchBlogSiblingOrder(notebookId: string, rows: readonly BlogTreeRow[], transport: typeof fetch = fetch) {
+  const groups = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const parent = row.path.slice(0, row.path.lastIndexOf('/')) || '/';
+    if (!groups.has(parent)) groups.set(parent, new Set());
+    groups.get(parent)!.add(row.path);
   }
-  // 先按深度排序确定父级，再按原顺序输出；同路径重复行不会互相覆盖。
-  const drafts = new Map<string, boolean>();
-  for (const row of [...picked].sort((a, b) => a.path.split('/').length - b.path.split('/').length)) {
-    const path = internalPath(row.path)!;
-    drafts.set(path, row.ownDraft || ancestors(path).some((parent) => drafts.get(parent) === true));
+  const order = new Map<string, number>();
+  for (const [path, wanted] of groups) {
+    // 不覆盖 sort，沿用思源对该目录生效的顺序；取完整列表，避免位置受界面显示上限影响。
+    const response = await transport('/api/filetree/listDocsByPath', {
+      ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ notebook: notebookId, path: path === '/' ? path : `${path}.sy`, maxListCount: 0, showHidden: true }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error('思源未能读取同级文档顺序。');
+    const result = await response.json() as { code?: unknown; data?: { files?: unknown } } | null;
+    if (result?.code !== 0 || !Array.isArray(result.data?.files)) throw new Error('思源未能读取同级文档顺序。');
+    for (const [index, file] of (result.data.files as KernelRow[]).entries()) {
+      if (typeof file?.id !== 'string' || typeof file.path !== 'string' ||
+          !file.path.endsWith(`/${file.id}.sy`) || !wanted.delete(file.path)) continue;
+      order.set(file.id, index);
+    }
+    if (wanted.size) throw new Error('读取顺序时文档树已变化，请重新发布。');
   }
-  return picked.map((row) => ({ ...row, draft: drafts.get(internalPath(row.path)!) === true }));
+  return order;
 }
 
 type KernelRow = { id?: unknown; path?: unknown; hpath?: unknown; content?: unknown } | null;

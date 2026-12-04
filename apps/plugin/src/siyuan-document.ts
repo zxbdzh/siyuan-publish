@@ -5,6 +5,10 @@ export type SourceDocument = {
   notebookId: string;
   title: string;
   hpath: string;
+  treePath?: string;
+  siblingOrder?: number | undefined;
+  summary?: string | undefined;
+  tags?: string[] | undefined;
   sourceUpdatedAt: number;
   html: string;
   assets: { path: string; blob: Blob }[];
@@ -186,7 +190,8 @@ function sourceTimestamp(value: unknown): number {
   return Math.max(0, date.getTime());
 }
 
-export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch): Promise<SourceDocument> {
+export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch,
+  blog = false): Promise<SourceDocument> {
   if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) throw new Error('思源文档或笔记本 ID 无效。');
   const id = { id: documentId };
   const location = await kernelJson(transport, '/api/filetree/getPathByID', id) as { notebook?: unknown; path?: unknown } | null;
@@ -199,7 +204,8 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (typeof hpath !== 'string' || !hpath.startsWith('/')) throw new Error('思源未返回有效的文档路径。');
   const preview = await kernelJson(transport, '/api/export/exportPreviewHTML', {
     ...id, addTitle: false, merge: false, keepJSEmbed: false,
-  }) as { id?: unknown; type?: unknown; content?: unknown; name?: unknown; attrs?: { title?: unknown; updated?: unknown } } | null;
+  }) as { id?: unknown; type?: unknown; content?: unknown; name?: unknown;
+    attrs?: { title?: unknown; updated?: unknown; tags?: unknown; 'custom-blog-summary'?: unknown } } | null;
   if (preview?.id !== documentId || preview.type !== 'NodeDocument' || typeof preview.content !== 'string') {
     throw new Error('思源未返回有效的根文档预览。');
   }
@@ -221,5 +227,11 @@ export async function exportDocument(documentId: string, notebookId: string, tra
     remaining -= blob.size;
     assets.push({ path, blob });
   }
-  return { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets };
+  const source = { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets };
+  if (!blog) return source;
+  const attrs = preview.attrs;
+  const summary = typeof attrs?.['custom-blog-summary'] === 'string' ? attrs['custom-blog-summary'].trim().slice(0, 2_000) : undefined;
+  const tags = typeof attrs?.tags === 'string' ? attrs.tags.split(',').map((tag) => tag.trim()) : [];
+  return { ...source, treePath: path.slice(0, -3), summary: summary || undefined,
+    tags: tags.filter((tag) => tag && tag.length <= 128).slice(0, 100) };
 }

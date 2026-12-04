@@ -45,7 +45,7 @@ export async function prepareShare(source: SourceDocument, device: Device, jobId
   return { jobId, form };
 }
 
-export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string };
+export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string };
 
 const maxFiles = 2000;
 const maxUpload = 256 * 1024 * 1024;
@@ -56,7 +56,7 @@ const maxUpload = 256 * 1024 * 1024;
  */
 export async function preparePostBatch(sources: readonly SourceDocument[], target: PostBatchTarget,
   device: Device, jobId = newJobId()): Promise<PreparedShare> {
-  if (!sources.length) throw new SiteError('INVALID_MANIFEST');
+  if (!sources.length && !target.path) throw new SiteError('INVALID_MANIFEST');
   const files = new Map<string, Blob>();
   const htmls = sources.map((source) => {
     const path = `docs/${source.documentId}.html`;
@@ -77,6 +77,7 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
     }
     const html = htmls[index]!;
     documents.push({ documentId: source.documentId, title: source.title, hpath: source.hpath, htmlPath: html.path,
+      treePath: source.treePath, siblingOrder: source.siblingOrder, tags: source.tags, summary: source.summary,
       digest: await digest(html.blob), assets: refs, sourceUpdatedAt: source.sourceUpdatedAt });
   }
   if (files.size > maxFiles || [...files.values()].some((blob) => blob.size > 20 * 1024 * 1024) ||
@@ -84,7 +85,7 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
   const manifest = publishManifestSchema.safeParse({
     protocol: PROTOCOL_VERSION, jobId, deviceId: device.deviceId, deviceEpoch: 0, kind: 'post',
     target: { documentId: target.documentId, notebookId: target.notebookId,
-      scope: target.hpath === '/' ? 'notebook' : 'tree', rootPath: target.hpath },
+      scope: target.path === '/' || target.hpath === '/' ? 'notebook' : 'tree', rootPath: target.hpath, treePath: target.path },
     baseRevisionId: null,
     sourceUpdatedAt: Math.max(0, ...sources.map((source) => source.sourceUpdatedAt)),
     documents,
