@@ -42,7 +42,11 @@ const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publi
 // 数据库快照导出后只是一张静态表；这里补上筛选、排序和分页，只操作已发布的 DOM 行。
 const avTableScript = `(function(){
 function num(text){var n=parseFloat(text.replace(/[^0-9.\\-]/g,''));return isNaN(n)?null:n;}
-function make(tag,cls,text){var el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el;}
+function make(tag,cls){var el=document.createElement(tag);if(cls)el.className=cls;return el;}
+function icon(d){
+  var ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');path.setAttribute('d',d);svg.appendChild(path);return svg;
+}
 var tables=document.querySelectorAll('[data-type="NodeTable"] table');
 for(var i=0;i<tables.length;i++)setup(tables[i]);
 function setup(table){
@@ -51,18 +55,26 @@ function setup(table){
   var rows=[].slice.call(body.rows);
   // 行数少的表格不加工具条，避免工具条比表格本身还高。
   if(rows.length<6)return;
-  var host=table.closest('[data-type="NodeTable"]')||table.parentNode;
-  host.setAttribute('data-av-table','');
   var heads=[].slice.call(head.rows[0].cells);
-  var pageSize=20,page=0,sortCol=-1,sortDir=1,query='';
-  var tools=make('div','av-tools');
-  var input=make('input','av-filter');input.type='search';input.placeholder='筛选这些行';
-  input.setAttribute('aria-label','筛选表格行');
-  var info=make('span','av-info');info.setAttribute('aria-live','polite');
-  var prev=make('button',null,'上一页');prev.type='button';
-  var next=make('button',null,'下一页');next.type='button';
-  tools.appendChild(input);tools.appendChild(info);tools.appendChild(prev);tools.appendChild(next);
-  host.insertBefore(tools,host.firstChild);
+  var pageSize=20,page=0,pages=1,sortCol=-1,sortDir=1,query='';
+  // 筛选栏和滚动区共用外框，宽表只在原有的可聚焦滚动区内移动。
+  var scroll=table.closest('.table-scroll')||table,view=make('div','av-view');
+  scroll.before(view);view.setAttribute('data-av-table','');view.appendChild(scroll);table.classList.add('av-grid');
+  var tools=make('div','av-tools'),search=make('label','av-search'),pager=make('div','av-pager');
+  var input=make('input','av-filter');input.type='search';input.placeholder='筛选表格行';
+  input.setAttribute('aria-label','筛选表格行');search.append(icon('M11 6.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-1.3 3.2L14 14'),input);
+  var info=make('span','av-info');info.setAttribute('role','status');
+  var count=make('span'),position=make('span','av-position');info.append(count,position);
+  function pageButton(label,cls){var b=make('button',cls);b.type='button';b.setAttribute('aria-label',label);b.title=label;return b;}
+  var prev=pageButton('上一页','av-prev'),next=pageButton('下一页','av-next');
+  prev.append(icon('m10 3-5 5 5 5'));next.append(icon('m6 3 5 5-5 5'));
+  pager.append(info,prev,next);tools.append(search,pager);view.prepend(tools);
+  // 只对整列都是数字的快照做尾部对齐，不把编号、日期或混合文本当成数量列。
+  heads.forEach(function(cell,index){
+    if(rows.every(function(row){var c=row.cells[index];return c&&/^[+-]?\\d+(?:\\.\\d+)?$/.test(c.textContent.trim());})){
+      cell.classList.add('av-number');rows.forEach(function(row){row.cells[index].classList.add('av-number');});
+    }
+  });
   function applySort(){
     for(var i=0;i<heads.length;i++)heads[i].setAttribute('aria-sort',i===sortCol?(sortDir>0?'ascending':'descending'):'none');
   }
@@ -77,7 +89,7 @@ function setup(table){
         return x.trim().localeCompare(y.trim(),'zh-CN',{numeric:true})*sortDir;
       });
     }
-    var pages=Math.max(1,Math.ceil(visible.length/pageSize));
+    pages=Math.max(1,Math.ceil(visible.length/pageSize));
     if(page>pages-1)page=pages-1;
     for(var i=0;i<rows.length;i++)rows[i].hidden=true;
     for(var i=0;i<visible.length;i++){
@@ -86,13 +98,13 @@ function setup(table){
     }
     // 未匹配的行按原顺序留在末尾，保持导出时的相对位置。
     for(var i=0;i<rows.length;i++)if(visible.indexOf(rows[i])<0)body.appendChild(rows[i]);
-    info.textContent=visible.length?('第 '+(page+1)+' / '+pages+' 页，共 '+visible.length+' 行'):'没有匹配的行';
+    count.textContent=visible.length+' 行';position.textContent=visible.length?'第 '+(page+1)+' / '+pages+' 页':'没有匹配';
     prev.disabled=page<=0;next.disabled=page>=pages-1;
     applySort();
   }
   input.addEventListener('input',function(){query=input.value.trim().toLowerCase();page=0;render();});
   prev.addEventListener('click',function(){if(page>0){page--;render();}});
-  next.addEventListener('click',function(){page++;render();});
+  next.addEventListener('click',function(){if(page<pages-1){page++;render();}});
   [].forEach.call(heads,function(cell,index){
     cell.classList.add('av-sortable');cell.tabIndex=0;
     cell.addEventListener('click',function(){
@@ -270,19 +282,51 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   .blog-tags { grid-template-columns: repeat(2, minmax(0, 1fr)); } .blog-tags a { padding: 1rem .75rem; gap: .25rem .4rem; }
   .blog-bar { gap: .6rem; } .blog-bar nav { gap: .45rem; } .blog-bar .theme-toggle { padding: .45rem; }
 }
-/* 数据库表格快照的筛选、排序和分页工具条：全部跟随主题变量，亮暗一致。 */
-.av-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-block: .6rem .2rem; font-size: .85rem; }
-.av-filter { flex: 1 1 12rem; min-inline-size: 8rem; padding: .35rem .55rem; border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
-  background: var(--b3-theme-background, #fff); color: inherit; font: inherit; }
-.av-info { color: var(--b3-theme-on-surface, #6a737d); font-variant-numeric: tabular-nums; }
-.av-tools button { padding: .3rem .6rem; border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
-  background: var(--b3-theme-surface, #f5f5f5); color: inherit; font: inherit; cursor: pointer; }
-.av-tools button:disabled { opacity: .45; cursor: default; }
-.av-tools button:not(:disabled):hover { border-color: var(--b3-theme-primary, #3574f0); }
-.av-sortable { cursor: pointer; user-select: none; }
-.av-sortable[aria-sort="ascending"]::after { content: " ↑"; }
-.av-sortable[aria-sort="descending"]::after { content: " ↓"; }
-.av-tools :is(button, input):focus-visible, .av-sortable:focus-visible { outline: 2px solid var(--b3-theme-primary, #3574f0); outline-offset: 2px; }
+/* 数据库快照专属阅读区：工具、滚动表格和列宽共享同一个版心。 */
+.blog-page .av-view { inline-size: 100%; min-inline-size: 0; margin-block: 1rem 1.4rem; }
+.blog-page .av-view .av-tools { box-sizing: border-box; display: grid; grid-template-columns: 15rem minmax(0, 1fr); align-items: center;
+  gap: 1rem; inline-size: 100%; margin: 0 0 .55rem; padding: .55rem .65rem; border: 1px solid var(--book-line);
+  background: var(--tint); color: var(--text); font-size: .84rem; }
+.blog-page .av-view .av-search { box-sizing: border-box; display: flex; align-items: center; gap: .55rem; min-inline-size: 0;
+  min-block-size: 2.4rem; padding-inline: .7rem; border: 1px solid var(--book-line); background: var(--leaf); }
+.blog-page .av-view .av-search svg { flex: none; inline-size: 1rem; block-size: 1rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.blog-page .av-view .av-filter { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; padding: .35rem 0; border: 0; outline: 0;
+  background: transparent; color: var(--text); font: inherit; }
+.blog-page .av-view .av-filter::placeholder { color: var(--muted); opacity: 1; }
+.blog-page .av-view .av-pager { display: flex; align-items: center; justify-content: flex-end; gap: .5rem; min-inline-size: 0; }
+.blog-page .av-view .av-info { display: flex; align-items: center; gap: .65rem; margin-inline-end: auto; color: var(--muted); white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+.blog-page .av-view .av-info > :first-child { color: var(--text); font-weight: 650; }
+.blog-page .av-view .av-position { color: var(--muted); }
+.blog-page .av-view .av-tools button { box-sizing: border-box; display: grid; place-items: center; flex: none; inline-size: 2.4rem; min-block-size: 2.4rem;
+  padding: .35rem; border: 1px solid var(--book-line); border-radius: 0; background: var(--leaf); color: var(--text); font: inherit;
+  box-shadow: 2px 2px var(--book-line); cursor: pointer; transition: transform .12s, box-shadow .12s; }
+.blog-page .av-view .av-tools button svg { inline-size: 1rem; block-size: 1rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.blog-page .av-view .av-tools button:disabled { color: var(--muted); opacity: .6; cursor: default; box-shadow: none; }
+.blog-page .av-view .av-tools button:not(:disabled):hover { background: var(--paper); }
+.blog-page .av-view .av-tools button:not(:disabled):active { transform: translate(2px, 2px); box-shadow: none; }
+.blog-page .av-view .table-scroll { box-sizing: border-box; inline-size: 100%; }
+.blog-page .av-view table.av-grid { min-inline-size: 100%; }
+.blog-page .av-view table.av-grid tr { block-size: 2.75rem; }
+.blog-page .av-view table.av-grid :is(th, td) { padding: .6rem .75rem; line-height: 1.45; }
+.blog-page .av-view table.av-grid thead > tr > :is(th, td) { background: var(--tint); color: var(--text); font-weight: 700; }
+.blog-page .av-view table.av-grid tbody > tr > :is(th, td) { border-block-end: 1px solid var(--rule); }
+.blog-page .av-view table.av-grid :is(th, td).av-number { inline-size: 1%; white-space: nowrap; text-align: end; font-variant-numeric: tabular-nums; }
+.blog-page .av-view .av-sortable { cursor: pointer; user-select: none; }
+.blog-page .av-view .av-sortable[aria-sort="ascending"]::after { content: " ↑"; }
+.blog-page .av-view .av-sortable[aria-sort="descending"]::after { content: " ↓"; }
+.blog-page .av-view .av-search:focus-within, .blog-page .av-view .av-tools button:focus-visible,
+.blog-page .av-view .av-sortable:focus-visible { outline: 2px solid var(--cover); outline-offset: 2px; }
+@media (max-width: 42rem) {
+  .blog-page .av-view .av-tools { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: .55rem; }
+  .blog-page .av-view .av-search { min-block-size: 2.75rem; }
+  .blog-page .av-view .av-filter { min-block-size: 2.65rem; }
+  .blog-page .av-view .av-pager { gap: .5rem; }
+  .blog-page .av-view .av-info { gap: .45rem; }
+  .blog-page .av-view .av-tools button { inline-size: 2.75rem; min-block-size: 2.75rem; }
+  .blog-page .av-view table.av-grid tr { block-size: 2.5rem; }
+  .blog-page .av-view table.av-grid :is(th, td) { padding: .5rem .6rem; }
+}
 @media (max-width: 24rem) { .cover-books { display: none; } .blog-bar { flex-wrap: wrap; } }
 `.trim();
 
