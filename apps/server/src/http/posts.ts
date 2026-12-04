@@ -1,37 +1,85 @@
 import { randomBytes } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
+import { blogTree, createBlogDiscovery, liveBlogPost, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
-import { renderArticlePage } from '../render/article-page.js';
+import { escapeHtml, renderArticlePage } from '../render/article-page.js';
+import { articleNavigation, recentPosts, renderBlogTree, rootLinks } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { PageContext } from './shares.js';
 
-// M2-2 的文章地址暂用思源文档 ID；M2-4 换易读别名后放宽这里即可。
+// 易读别名与旧地址跳转由 M2-5 处理。
 const aliasPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const recentLimit = 20;
+const defaultTitle = '思源发布站';
 
-export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext) {
-  const findPost = db.prepare(`SELECT d.title, r.html
-    FROM posts po JOIN publications p ON p.id = po.publication_id
-    JOIN documents d ON d.id = p.document_id
-    JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
-    WHERE po.alias = ? AND po.status = 'active' AND r.state = 'active'`);
+function publicPage(reply: FastifyReply) {
+  const nonce = randomBytes(16).toString('base64');
+  reply.header('cache-control', 'no-cache').header('referrer-policy', 'strict-origin-when-cross-origin')
+    .header('x-content-type-options', 'nosniff').header('content-security-policy', contentSecurityPolicy(nonce))
+    .type('text/html; charset=utf-8');
+  return nonce;
+}
+
+export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
+  config: Pick<Config, 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
+  const discovery = createBlogDiscovery(db, config.publicTags ?? []);
+  const findPost = db.prepare(`SELECT r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+  const findBody = db.prepare('SELECT r.html ' + liveBlogPost + ' AND po.publication_id = ? AND r.has_body = 1').pluck();
+
+  app.get('/', async (_request, reply) => {
+    const nonce = publicPage(reply);
+    const roots = discovery.roots();
+    const entries = discovery.entries().filter((entry) => entry.hasBody && roots.some((root) => discovery.coveredBy(entry, root)));
+    const featured = entries.find((entry) => entry.documentId === config.homeDocumentId);
+    const html = featured ? findBody.get(featured.publicationId) as string | undefined : undefined;
+    const intro = config.siteDescription ? `<p class="blog-intro">${escapeHtml(config.siteDescription)}</p>` : '';
+    const listing = rootLinks(roots) + recentPosts(entries.slice(0, recentLimit).map((entry) => ({ ...entry, tags: discovery.tags(entry) })))
+      + '<p class="blog-section blog-muted"><a href="/auth/github">作者登录</a></p>';
+    const body = html === undefined ? undefined : prepareArticleHtml(html);
+    return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
+      ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing: intro + listing,
+    }));
+  });
+
+  app.get<{ Params: { id: string } }>('/blog/roots/:id', async (request, reply) => {
+    const nonce = publicPage(reply);
+    const root = discovery.roots().find((entry) => entry.id === request.params.id);
+    if (!root) return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '目录不可用', html: null,
+      unavailableText: '这个目录尚未启用或已停用。', showSiteName: true,
+    }));
+    const tree = blogTree(discovery.entries().filter((entry) => discovery.coveredBy(entry, root)));
+    return reply.send(renderArticlePage({ ...page, nonce, title: root.navName, html: null, showSiteName: true,
+      listing: `<nav class="blog-section" aria-label="目录">${renderBlogTree(tree) || '<p class="blog-muted">这个目录还没有文章。</p>'}</nav>`,
+    }));
+  });
 
   app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
-    const post = aliasPattern.test(alias) ? findPost.get(alias) as { title: string; html: string } | undefined : undefined;
-    const nonce = randomBytes(16).toString('base64');
-    reply.header('cache-control', 'no-cache').header('referrer-policy', 'strict-origin-when-cross-origin')
-      .header('x-content-type-options', 'nosniff').header('content-security-policy', contentSecurityPolicy(nonce))
-      .type('text/html; charset=utf-8');
+    const post = aliasPattern.test(alias) ? findPost.get(alias) as { title: string; html: string; indexable: number } | undefined : undefined;
+    const nonce = publicPage(reply);
     if (!post) {
-      return reply.code(404).send(renderArticlePage({
-        title: '文章不可用', html: null, nonce, ...page, showSiteName: true,
+      return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '文章不可用', html: null, showSiteName: true,
         unavailableText: '这篇文章尚未发布或已撤下。',
       }));
     }
+    if (!post.indexable) reply.header('x-robots-tag', 'noindex');
+    const entries = discovery.entries();
+    const current = entries.find((entry) => entry.alias === alias);
+    const root = current && discovery.roots().find((entry) => discovery.coveredBy(current, entry));
+    let afterArticle = '';
+    if (root) {
+      // 重叠根按首页配置顺序选择，同一文章从任何入口访问都得到一致的前后篇。
+      const articles = [...walkBlogTree(blogTree(entries.filter((entry) => discovery.coveredBy(entry, root))))]
+        .filter(({ entry }) => entry.hasBody);
+      const index = articles.findIndex(({ entry }) => entry.alias === alias);
+      const node = articles[index];
+      if (node) afterArticle = articleNavigation(root, node, articles[index - 1]?.entry, articles[index + 1]?.entry);
+    }
     const body = prepareArticleHtml(post.html);
-    return reply.send(renderArticlePage({
-      title: post.title, html: body.html, features: body.features, nonce, ...page, showSiteName: true,
+    return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
+      features: body.features, showSiteName: true, afterArticle,
     }));
   });
 }

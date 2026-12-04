@@ -9,6 +9,9 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   SITE_URL: z.string().url().optional(),
   SITE_NAME: z.string().min(1).optional(),
+  SITE_DESCRIPTION: z.string().trim().max(2_000).optional(),
+  BLOG_HOME_DOCUMENT_ID: z.string().regex(/^\d{14}-[a-z0-9]{7}$/).optional(),
+  BLOG_PUBLIC_TAGS: z.string().default(''),
   THEME: z.string().min(1).default('daylight'),
   DARK_THEME: z.string().min(1).default('midnight'),
   // 代码高亮主题名对应思源内置 highlight.js 的 styles 目录，可带子目录（如 base16/dracula）。
@@ -32,6 +35,9 @@ export type Config = {
   codeTheme?: string | undefined;
   codeDarkTheme?: string | undefined;
   siteName?: string | undefined;
+  siteDescription?: string | undefined;
+  homeDocumentId?: string | undefined;
+  publicTags?: string[] | undefined;
   githubClientId: string | undefined;
   githubClientSecret: string | undefined;
 };
@@ -56,6 +62,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     codeTheme: parsed.data.CODE_THEME,
     codeDarkTheme: parsed.data.CODE_DARK_THEME,
     siteName: parsed.data.SITE_NAME,
+    siteDescription: parsed.data.SITE_DESCRIPTION,
+    homeDocumentId: parsed.data.BLOG_HOME_DOCUMENT_ID,
+    publicTags: parsed.data.BLOG_PUBLIC_TAGS.split(',').map((tag) => tag.trim()).filter(Boolean),
     githubClientId: parsed.data.GITHUB_CLIENT_ID,
     githubClientSecret: parsed.data.GITHUB_CLIENT_SECRET,
   };

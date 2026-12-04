@@ -1,0 +1,74 @@
+import type { AppDatabase } from '../db.js';
+import { isCoveredByBlogRoots } from './blog-coverage.js';
+
+export type BlogRoot = { id: string; notebookId: string; path: string; navName: string };
+export type BlogArticle = { alias: string; title: string };
+type BlogEntry = BlogArticle & {
+  publicationId: string; documentId: string; notebookId: string; treePath: string | null; hpath: string;
+  siblingOrder: number | null; hasBody: number; publishedAt: number | null; updatedAt: number | null;
+  summary: string;
+};
+export type BlogNode = { entry: BlogEntry; children: BlogNode[] };
+
+export const liveBlogPost = `FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
+  JOIN documents d ON d.id = p.document_id
+  JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
+  WHERE po.status = 'active' AND r.state = 'active'`;
+
+const pathOf = (entry: BlogEntry) => entry.treePath ?? entry.hpath;
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
+
+export function blogTree(entries: readonly BlogEntry[]): BlogNode[] {
+  const roots: BlogNode[] = [];
+  const nodes = new Map<string, BlogNode>();
+  const key = (entry: BlogEntry, path: string) => `${entry.notebookId}:${entry.treePath ? 'id' : 'title'}:${path}`;
+  for (const entry of entries) nodes.set(key(entry, pathOf(entry)), { entry, children: [] });
+  for (const node of nodes.values()) {
+    const { entry } = node;
+    let parent = parentOf(pathOf(entry));
+    // 祖先未公开时提升子文档，避免从路径泄漏祖先名称。
+    while (parent && !nodes.has(key(entry, parent))) parent = parentOf(parent);
+    const parentNode = parent ? nodes.get(key(entry, parent)) : undefined;
+    (parentNode?.children ?? roots).push(node);
+  }
+  const sort = (items: BlogNode[]) => {
+    items.sort(({ entry: a }, { entry: b }) => (a.siblingOrder ?? Infinity) - (b.siblingOrder ?? Infinity) ||
+      a.hpath.localeCompare(b.hpath, 'zh-CN') || a.alias.localeCompare(b.alias));
+    for (const item of items) sort(item.children);
+    return items;
+  };
+  return sort(roots);
+}
+
+export function* walkBlogTree(nodes: readonly BlogNode[]): Generator<BlogNode> {
+  for (const node of nodes) {
+    yield node;
+    yield* walkBlogTree(node.children);
+  }
+}
+
+export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string[]) {
+  const listRoots = db.prepare(`SELECT id, notebook_id AS notebookId, path, nav_name AS navName
+    FROM blog_roots WHERE enabled = 1 ORDER BY sort_order, created_at, id`);
+  const listEntries = db.prepare(`SELECT po.publication_id AS publicationId, d.id AS documentId, po.alias, r.title,
+      COALESCE(po.notebook_id, d.notebook_id) AS notebookId, po.tree_path AS treePath,
+      COALESCE(po.hpath, d.hpath) AS hpath, po.sibling_order AS siblingOrder, r.has_body AS hasBody,
+      po.first_published_at AS publishedAt, po.updated_at AS updatedAt,
+      COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary
+    ${liveBlogPost} AND po.discoverable = 1 ORDER BY po.first_published_at DESC, po.alias ASC`);
+  const listTags = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
+    WHERE pt.publication_id = ? ORDER BY t.name`);
+  const coveredBy = (entry: BlogEntry, root: BlogRoot) => isCoveredByBlogRoots({ notebookId: entry.notebookId,
+    // 旧版只有标题路径，无法确认子树归属；整本笔记本和根文档自身仍可确认。
+    path: entry.treePath ?? `/${entry.documentId}`,
+  }, [{ ...root, enabled: true }]) || (!entry.treePath && root.notebookId === entry.notebookId &&
+    root.path.endsWith(`/${entry.documentId}`));
+
+  return {
+    roots: () => listRoots.all() as BlogRoot[],
+    entries: () => listEntries.all() as BlogEntry[],
+    coveredBy,
+    tags: (entry: BlogEntry): string[] => publicTags.length ? (listTags.pluck().all(entry.publicationId) as string[])
+      .filter((name) => publicTags.some((rule) => rule.endsWith('/*') ? name.startsWith(rule.slice(0, -1)) : name === rule)) : [],
+  };
+}

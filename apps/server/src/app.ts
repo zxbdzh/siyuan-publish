@@ -16,7 +16,7 @@ import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
 import { registerShareJobs } from './publish/share-jobs.js';
 import { readStaticManifest } from './static-assets.js';
-import { isSetupComplete, registerSetupRoutes, SETUP_COMPLETE_PAGE } from './http/setup.js';
+import { isSetupComplete, registerSetupRoutes } from './http/setup.js';
 
 export const SERVER_VERSION = '0.1.0';
 
@@ -59,7 +59,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     if (!isSetupComplete(options.db)) return reply.redirect('/setup');
   });
 
-  app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(SETUP_COMPLETE_PAGE));
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
@@ -76,7 +75,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     siteName: options.config.siteName,
   };
   registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page);
-  registerPostRoutes(app, options.db, page);
+  registerPostRoutes(app, options.db, page, options.config);
   registerStaticRoutes(app, options.config.dataDir);
 
   app.addHook('onSend', async (request, reply, payload) => {

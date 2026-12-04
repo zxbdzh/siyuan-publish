@@ -20,6 +20,10 @@ export type ArticlePageOptions = {
   siteName?: string | undefined;
   showSiteName?: boolean;
   unavailableText?: string;
+  beforeArticle?: string;
+  afterArticle?: string;
+  /** 首页或目录的站点内容，由服务端模板生成。 */
+  listing?: string;
 };
 
 const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -73,6 +77,24 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--b3-theme-error, #d23f31); }
 .protyle-wysiwyg [data-subtype="mermaid"] { overflow-x: auto; }
 .unavailable { min-block-size: 60svh; display: grid; align-content: center; text-align: center; }
+.blog-section { margin-block: 1.75rem; }
+.blog-section h2 { font-size: 1.125rem; margin: 0 0 .65rem; }
+.blog-section a, .blog-neighbors a { color: var(--b3-theme-primary, inherit); overflow-wrap: anywhere; }
+.blog-intro { white-space: pre-wrap; overflow-wrap: anywhere; }
+.blog-roots, .blog-recent { list-style: none; margin: 0; padding: 0; }
+.blog-roots { display: flex; flex-wrap: wrap; gap: .5rem; }
+.blog-roots a { display: inline-block; padding: .45rem .65rem; border: 1px solid var(--b3-border-color, #8886); border-radius: 6px; }
+.blog-recent > li { padding-block: 1rem; border-block-start: 1px solid var(--b3-border-color, #8886); }
+.blog-recent h3, .blog-recent p { margin: 0 0 .45rem; overflow-wrap: anywhere; }
+.blog-meta, .blog-muted { color: var(--b3-theme-on-surface, inherit); font-size: .875rem; }
+.blog-meta { display: flex; flex-wrap: wrap; gap: .35rem .65rem; }
+.blog-tree { margin-block: .35rem; padding-inline-start: 1.2rem; }
+.blog-tree li { padding-block: .2rem; overflow-wrap: anywhere; }
+.blog-neighbors { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .65rem 1rem;
+  border-block-start: 1px solid var(--b3-border-color, #8886); padding-block-start: 1rem; }
+.blog-neighbors a { flex: 1 1 12rem; min-inline-size: 0; }
+.blog-neighbors a[rel="next"] { text-align: end; margin-inline-start: auto; }
+@media (max-width: 30rem) { .blog-neighbors a[rel="next"] { text-align: start; } }
 `.trim();
 
 function themeLinks(manifest: StaticManifest, theme: string, darkTheme: string): string {
@@ -133,18 +155,19 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   ].filter(Boolean).join('\n');
 
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
-  const bar = options.showSiteName && options.siteName
-    ? `<header class="site-bar"><a class="site-name" href="/">${escapeHtml(options.siteName)}</a>${toggle}</header>`
-    : `<div class="site-bar">${toggle}</div>`;
+  const bar = `<header class="site-bar"><a class="site-name" href="/">${escapeHtml(options.showSiteName && options.siteName ? options.siteName : '返回首页')}</a>${toggle}</header>`;
 
-  const main = options.html === null
+  const main = options.html === null && options.listing === undefined
     ? `<main class="article-wrap unavailable">
   <h1 class="article-title">${title}</h1>
   <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
 </main>`
     : `<main class="article-wrap">
+  ${options.beforeArticle ?? ''}
   <h1 class="article-title">${title}</h1>
-  ${articleBody(options.html)}
+  ${options.html === null ? '' : articleBody(options.html)}
+  ${options.listing ?? ''}
+  ${options.afterArticle ?? ''}
 </main>`;
 
   return `<!doctype html>

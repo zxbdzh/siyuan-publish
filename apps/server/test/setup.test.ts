@@ -118,7 +118,7 @@ describe('setup 初始化', () => {
     ]);
     expect((await app.inject({ method: 'GET', url: '/setup' })).statusCode).toBe(303);
     expect((await app.inject({ method: 'GET', url: '/setup' })).headers.location).toBe('/setup/complete');
-    expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('初始化完成');
+    expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('还没有发布文章');
     expect((await app.inject({ method: 'GET', url: '/healthz' })).statusCode).toBe(200);
   });
 
@@ -140,7 +140,7 @@ describe('setup 初始化', () => {
 
     expect((await app.inject({ method: 'GET', url: '/setup' })).statusCode).toBe(303);
     expect((await app.inject({ method: 'GET', url: '/setup' })).headers.location).toBe('/setup/complete');
-    expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('初始化完成');
+    expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('还没有发布文章');
     expect((await app.inject({ method: 'GET', url: '/healthz' })).statusCode).toBe(200);
   });
 
