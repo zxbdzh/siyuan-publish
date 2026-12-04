@@ -39,6 +39,75 @@ const themeScript = `(function(){var r=document.documentElement,k='siyuan-publis
 
 const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme';function a(v){r.dataset.themeMode=v;if(r.classList.contains('neo-palette-retroconsole')){r.classList.toggle('neo-mode-light',v==='light');r.classList.toggle('neo-mode-dark',v==='dark')}var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===v?'all':'not all';}var b=document.querySelector('[data-theme-toggle]');if(b){b.setAttribute('aria-pressed',v==='dark'?'true':'false');b.textContent=v==='dark'?'亮色':'暗色';}}a(r.dataset.themeMode==='dark'?'dark':'light');var b=document.querySelector('[data-theme-toggle]');if(b){b.addEventListener('click',function(){var n=r.dataset.themeMode==='dark'?'light':'dark';try{localStorage.setItem(k,n)}catch(e){}a(n);});}})();`;
 
+// 数据库快照导出后只是一张静态表；这里补上筛选、排序和分页，只操作已发布的 DOM 行。
+const avTableScript = `(function(){
+function num(text){var n=parseFloat(text.replace(/[^0-9.\\-]/g,''));return isNaN(n)?null:n;}
+function make(tag,cls,text){var el=document.createElement(tag);if(cls)el.className=cls;if(text)el.textContent=text;return el;}
+var tables=document.querySelectorAll('[data-type="NodeTable"] table');
+for(var i=0;i<tables.length;i++)setup(tables[i]);
+function setup(table){
+  var head=table.tHead,body=table.tBodies[0];
+  if(!head||!body)return;
+  var rows=[].slice.call(body.rows);
+  // 行数少的表格不加工具条，避免工具条比表格本身还高。
+  if(rows.length<6)return;
+  var host=table.closest('[data-type="NodeTable"]')||table.parentNode;
+  host.setAttribute('data-av-table','');
+  var heads=[].slice.call(head.rows[0].cells);
+  var pageSize=20,page=0,sortCol=-1,sortDir=1,query='';
+  var tools=make('div','av-tools');
+  var input=make('input','av-filter');input.type='search';input.placeholder='筛选这些行';
+  input.setAttribute('aria-label','筛选表格行');
+  var info=make('span','av-info');info.setAttribute('aria-live','polite');
+  var prev=make('button',null,'上一页');prev.type='button';
+  var next=make('button',null,'下一页');next.type='button';
+  tools.appendChild(input);tools.appendChild(info);tools.appendChild(prev);tools.appendChild(next);
+  host.insertBefore(tools,host.firstChild);
+  function applySort(){
+    for(var i=0;i<heads.length;i++)heads[i].setAttribute('aria-sort',i===sortCol?(sortDir>0?'ascending':'descending'):'none');
+  }
+  function render(){
+    var visible=rows.filter(function(row){return !query||row.textContent.toLowerCase().indexOf(query)>-1;});
+    if(sortCol>=0){
+      visible.sort(function(a,b){
+        var x=(a.cells[sortCol]||{}).textContent||'',y=(b.cells[sortCol]||{}).textContent||'';
+        var nx=num(x),ny=num(y);
+        // 两边都像数字时按数值排，否则按中文文本排；日期等混合内容退回文本比较。
+        if(nx!==null&&ny!==null&&x.trim()&&y.trim())return (nx-ny)*sortDir;
+        return x.trim().localeCompare(y.trim(),'zh-CN',{numeric:true})*sortDir;
+      });
+    }
+    var pages=Math.max(1,Math.ceil(visible.length/pageSize));
+    if(page>pages-1)page=pages-1;
+    for(var i=0;i<rows.length;i++)rows[i].hidden=true;
+    for(var i=0;i<visible.length;i++){
+      var row=visible[i];body.appendChild(row);
+      row.hidden=i<page*pageSize||i>=(page+1)*pageSize;
+    }
+    // 未匹配的行按原顺序留在末尾，保持导出时的相对位置。
+    for(var i=0;i<rows.length;i++)if(visible.indexOf(rows[i])<0)body.appendChild(rows[i]);
+    info.textContent=visible.length?('第 '+(page+1)+' / '+pages+' 页，共 '+visible.length+' 行'):'没有匹配的行';
+    prev.disabled=page<=0;next.disabled=page>=pages-1;
+    applySort();
+  }
+  input.addEventListener('input',function(){query=input.value.trim().toLowerCase();page=0;render();});
+  prev.addEventListener('click',function(){if(page>0){page--;render();}});
+  next.addEventListener('click',function(){page++;render();});
+  [].forEach.call(heads,function(cell,index){
+    cell.classList.add('av-sortable');cell.tabIndex=0;
+    cell.addEventListener('click',function(){
+      if(sortCol===index)sortDir=-sortDir;else{sortCol=index;sortDir=1;}
+      page=0;render();
+    });
+    // 表头是键盘焦点，Enter/空格与点击等价。
+    cell.addEventListener('keydown',function(event){
+      if(event.key==='Enter'||event.key===' '){event.preventDefault();cell.click();}
+    });
+  });
+  render();
+}
+})();`;
+
 // 站点只做阅读布局，颜色、字体和块外观交给思源主题的 b3 变量。
 const siteStyles = `
 :root { color-scheme: light dark; }
@@ -201,6 +270,19 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   .blog-tags { grid-template-columns: repeat(2, minmax(0, 1fr)); } .blog-tags a { padding: 1rem .75rem; gap: .25rem .4rem; }
   .blog-bar { gap: .6rem; } .blog-bar nav { gap: .45rem; } .blog-bar .theme-toggle { padding: .45rem; }
 }
+/* 数据库表格快照的筛选、排序和分页工具条：全部跟随主题变量，亮暗一致。 */
+.av-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-block: .6rem .2rem; font-size: .85rem; }
+.av-filter { flex: 1 1 12rem; min-inline-size: 8rem; padding: .35rem .55rem; border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
+  background: var(--b3-theme-background, #fff); color: inherit; font: inherit; }
+.av-info { color: var(--b3-theme-on-surface, #6a737d); font-variant-numeric: tabular-nums; }
+.av-tools button { padding: .3rem .6rem; border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
+  background: var(--b3-theme-surface, #f5f5f5); color: inherit; font: inherit; cursor: pointer; }
+.av-tools button:disabled { opacity: .45; cursor: default; }
+.av-tools button:not(:disabled):hover { border-color: var(--b3-theme-primary, #3574f0); }
+.av-sortable { cursor: pointer; user-select: none; }
+.av-sortable[aria-sort="ascending"]::after { content: " ↑"; }
+.av-sortable[aria-sort="descending"]::after { content: " ↓"; }
+.av-tools :is(button, input):focus-visible, .av-sortable:focus-visible { outline: 2px solid var(--b3-theme-primary, #3574f0); outline-offset: 2px; }
 @media (max-width: 24rem) { .cover-books { display: none; } .blog-bar { flex-wrap: wrap; } }
 `.trim();
 
@@ -279,6 +361,8 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
   const scripts = [
+    // 只有正文里真的带数据库导出表格时才输出这段脚本，普通文章不多付体积。
+    options.html?.includes('data-type="NodeTable"') ? `<script nonce="${options.nonce}">${avTableScript}</script>` : '',
     highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
     mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
   ].filter(Boolean).join('\n');

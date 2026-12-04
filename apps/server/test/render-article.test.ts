@@ -73,3 +73,20 @@ it('分享凭据只补到站内资源地址上', () => {
   expect(result.html).toContain('/assets/abc/1.png?share=share-id-123');
   expect(result.html).toContain('href="https://example.test"');
 });
+
+// 思源数据库块导出的表格快照，外层带 NodeTable 标记。
+const avTable = '<div data-type="NodeTable" class="table"><div contenteditable="false"><table>'
+  + '<thead><tr><th>名称</th><th>数量</th></tr></thead><tbody>'
+  + '<tr><td>第一行</td><td>42</td></tr><tr><td>第二行</td><td>7</td></tr></tbody></table></div></div>';
+
+it('正文含数据库表格时注入筛选排序分页脚本', () => {
+  const html = renderArticlePage({ title: '测试', html: avTable, nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo' });
+  expect(html).toContain('data-av-table');
+});
+
+it('普通正文不注入数据库表格脚本', () => {
+  const html = renderArticlePage({ title: '测试', html: '<p>正文</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo' });
+  expect(html).not.toContain('data-av-table');
+});
