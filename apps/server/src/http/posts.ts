@@ -5,8 +5,9 @@ import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
-import { archiveIndex, articleNavigation, homeListing, postListing, renderBlogTree, rootUrl, tagIndex } from '../render/blog-page.js';
+import { archiveIndex, articleNavigation, homeListing, postListing, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
+import { searchPosts } from '../search/query.js';
 import type { PageContext } from './shares.js';
 
 // 手动别名允许中文等文字（URL 会按 UTF-8 编码），保留字符在清单校验时已排除。
@@ -115,6 +116,22 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     return reply.send(renderArticlePage({ ...page, nonce, title: `${year} 年`, html: null, showSiteName: true,
       blog: { section: 'archive', parent: { url: '/archive', label: '全部年份' }, note: `这一年首次发表了 ${entries.length} 篇文章` },
       listing: postListing(withTags(entries), '这一年还没有文章。'),
+    }));
+  });
+
+  app.get<{ Querystring: { q?: string } }>('/search', async (request, reply) => {
+    const nonce = publicPage(reply);
+    const query = (request.query.q ?? '').trim().slice(0, 100);
+    // 索引里可能留着已撤下或未公开的内容，统一用当前可见文章再过滤一次（D44）。
+    const visible = new Map(withTags(publicEntries()).map((entry) => [entry.publicationId, entry]));
+    const results = searchPosts(db, query).flatMap((hit) => {
+      const entry = visible.get(hit.publicationId);
+      return entry ? [{ ...entry, snippet: hit.snippet }] : [];
+    });
+    return reply.send(renderArticlePage({ ...page, nonce, title: query ? `搜索：${query}` : '搜索', html: null,
+      showSiteName: true,
+      blog: { section: 'search', note: query ? `找到 ${results.length} 篇文章` : '搜索标题、正文和标签。' },
+      listing: searchForm(query) + (query ? searchResults(results, query) : ''),
     }));
   });
 

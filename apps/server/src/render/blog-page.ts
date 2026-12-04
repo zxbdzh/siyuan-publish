@@ -21,17 +21,34 @@ export function renderBlogTree(nodes: readonly BlogNode[]): string {
 
 type BlogPost = BlogArticle & { summary: string; updatedAt: number | null; tags: string[] };
 
+// 列表项和搜索结果共用同一组时间与标签，避免两处格式漂移。
+function postMeta(post: BlogPost) {
+  const date = post.updatedAt === null ? '' : new Date(post.updatedAt).toISOString();
+  const time = date ? `<time datetime="${date}">更新于 ${date.slice(0, 10)}</time>` : '';
+  const tags = post.tags.map((tag) => `<a href="${tagUrl(tag)}">#${escapeHtml(tag)}</a>`).join('');
+  return time || tags ? `<div class="blog-meta">${time}${tags}</div>` : '';
+}
+
 export function postListing(posts: readonly BlogPost[], emptyText: string, heading: 'h2' | 'h3' = 'h2') {
   if (!posts.length) return `<p class="blog-empty">${escapeHtml(emptyText)}</p>`;
   const items = posts.map((post) => {
-    const date = post.updatedAt === null ? '' : new Date(post.updatedAt).toISOString();
-    const time = date ? `<time datetime="${date}">更新于 ${date.slice(0, 10)}</time>` : '';
-    const tags = post.tags.map((tag) => `<a href="${tagUrl(tag)}">#${escapeHtml(tag)}</a>`).join('');
     // 上游可能以标题代替缺失的摘要，不重复占用阅读空间。
     const summary = post.summary && post.summary !== post.title ? `<p>${escapeHtml(post.summary)}</p>` : '';
-    return `<li><${heading}>${articleLink(post)}</${heading}>${summary}${time || tags ? `<div class="blog-meta">${time}${tags}</div>` : ''}</li>`;
+    return `<li><${heading}>${articleLink(post)}</${heading}>${summary}${postMeta(post)}</li>`;
   }).join('');
   return `<ol class="blog-recent">${items}</ol>`;
+}
+
+export function searchForm(query: string) {
+  return `<form class="blog-search" role="search" action="/search" method="get">
+  <input type="search" name="q" value="${escapeHtml(query)}" placeholder="搜索标题、正文或标签" aria-label="搜索文章" maxlength="100"${query ? '' : ' autofocus'}>
+  <button type="submit">搜索</button></form>`;
+}
+
+export function searchResults(posts: readonly (BlogPost & { snippet: string })[], query: string) {
+  if (!posts.length) return `<p class="blog-empty">没有找到与「${escapeHtml(query)}」匹配的文章。</p>`;
+  return `<ol class="blog-recent">${posts.map((post) => `<li>
+  <h2>${articleLink(post)}</h2><p>${escapeHtml(post.snippet)}</p>${postMeta(post)}</li>`).join('')}</ol>`;
 }
 
 export function homeListing(roots: readonly BlogRoot[], posts: readonly BlogPost[]) {

@@ -25,7 +25,7 @@ export type ArticlePageOptions = {
   /** 首页或目录的站点内容，由服务端模板生成。 */
   listing?: string;
   /** 仅公开博客使用索引版式；分享页和不可用页保持原来的外壳。 */
-  blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article'; note?: string;
+  blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article' | 'search'; note?: string;
     parent?: { url: string; label: string } };
 };
 
@@ -149,6 +149,13 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .cover-books { display: block; flex: none; inline-size: clamp(8rem, 20vw, 15rem); }
 .blog-article-page .blog-cover { border-width: 0 0 2px; border-color: var(--text); box-shadow: none; background: none; padding: 0 0 1.5rem; }
 .blog-article-page .article-title { font-size: clamp(2rem, 4.5vw, 3.25rem); }
+/* 搜索框沿用纸墨风格，移动端保持大点击区域。 */
+.blog-search { display: flex; gap: .55rem; margin-block-end: clamp(1.5rem, 3vw, 2.2rem); }
+.blog-search input { flex: 1; min-inline-size: 0; padding: .7rem .85rem; border: 1px solid var(--book-line);
+  background: var(--leaf); color: var(--text); font: inherit; box-shadow: var(--neo-main-shadow, 2px 2px var(--book-line)); }
+.blog-search button { flex: none; padding: .7rem 1.1rem; border: 1px solid var(--book-line); background: var(--cover);
+  color: var(--paper); font: inherit; font-weight: 700; box-shadow: 2px 2px var(--book-line); cursor: pointer; }
+.blog-search button:active { transform: translate(2px, 2px); box-shadow: none; }
 .blog-main > .protyle { margin: 0 auto 2rem; max-inline-size: 47rem; }
 .blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
@@ -244,7 +251,7 @@ const notebooks = `<svg class="cover-books" aria-hidden="true" viewBox="0 0 260 
 function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, title: string) {
   const parent = blog.parent;
   const location = parent ? `<a href="${escapeHtml(parent.url)}">${escapeHtml(parent.label)}</a>`
-    : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文' }[blog.section];
+    : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文', search: '搜索' }[blog.section];
   return `<header class="blog-cover"><div class="cover-text"><div class="cover-tab">${location}</div>
     <h1 class="article-title">${title}</h1>${blog.note ? `<p class="cover-note">${escapeHtml(blog.note)}</p>` : ''}</div>
     ${blog.section === 'article' ? '' : notebooks}</header>`;
@@ -278,7 +285,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const blog = options.blog;
   const name = escapeHtml(options.siteName || (blog?.section === 'home' ? options.title : '返回首页'));
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
-    <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档']] as const)
+    <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['search', '/search', '搜索']] as const)
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="/">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 

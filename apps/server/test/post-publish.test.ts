@@ -494,3 +494,23 @@ it('首页提供标签和归档入口', async () => {
   expect(home.body).toContain('href="/tags"');
   expect(home.body).toContain('href="/archive"');
 });
+
+it('发布后可按正文和短词搜索，撤下后从结果消失', async () => {
+  root('one', `/${rootId}`, '技术笔记', 0);
+  await publish([{ ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 }]);
+
+  const byBody = await app.inject(`/search?q=${encodeURIComponent('第一章正文')}`);
+  expect(byBody.statusCode).toBe(200);
+  expect(byBody.body).toContain('第一章');
+  expect(byBody.body).toContain(`/blog/${childId}`);
+
+  // 两个字走 LIKE 兜底（D44）。
+  const byShort = await app.inject(`/search?q=${encodeURIComponent('正文')}`);
+  expect(byShort.statusCode).toBe(200);
+  expect(byShort.body).toContain('第一章');
+
+  await publish([]);
+  const withdrawn = await app.inject(`/search?q=${encodeURIComponent('第一章正文')}`);
+  expect(withdrawn.statusCode).toBe(200);
+  expect(withdrawn.body).toContain('没有找到');
+});

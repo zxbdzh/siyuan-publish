@@ -7,6 +7,7 @@ import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
+import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 
 type QueuedJob = { id: string; deviceId: string; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
@@ -32,7 +33,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const createPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'share', ?, ?, ?)");
   const createShare = db.prepare("INSERT INTO shares (publication_id, short_id, visibility, created_at) VALUES (?, ?, 'link', ?)");
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
-      source_updated_at, created_at, created_by_device_id, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`);
+      source_updated_at, created_at, created_by_device_id, state, plain_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`);
   const supersede = db.prepare("UPDATE revisions SET state = 'superseded' WHERE id = ?");
   const switchRevision = db.prepare('UPDATE publications SET current_revision_id = ?, updated_at = ? WHERE id = ?');
   const done = db.prepare("UPDATE publish_jobs SET state = 'done', publication_id = ?, revision_id = ?, result_json = ?, updated_at = ? WHERE id = ?");
@@ -99,7 +101,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     }
     const revisionId = randomUUID();
     createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, html, revisionDigest, summary ?? null,
-      doc.sourceUpdatedAt, now, job.deviceId);
+      doc.sourceUpdatedAt, now, job.deviceId, null);
     store.addReferences(revisionId, assets);
     if (current) supersede.run(current.revisionId);
     switchRevision.run(revisionId, now, publicationId);
@@ -113,7 +115,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
    */
   const commitPost = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
     doc: ReturnType<typeof publishManifestSchema.parse>['documents'][number], html: string,
-    { hasBody, autoSummary }: ReturnType<typeof blogBodyMetadata>) => {
+    { hasBody, autoSummary, text }: ReturnType<typeof blogBodyMetadata>) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) return undefined;
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
@@ -146,7 +148,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (current?.digest !== revisionDigest) {
       revisionId = randomUUID();
       createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, doc.title, html, revisionDigest,
-        doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId);
+        doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId, text);
       store.addReferences(revisionId, doc.assets);
       if (current?.revisionId) supersede.run(current.revisionId);
       switchRevision.run(revisionId, now, publicationId);
@@ -162,6 +164,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     }
     // 旧版首次重发即使正文未变，也补齐列表所需的版本信息。
     saveBodyMetadata.run(hasBody, autoSummary, revisionId);
+    // 索引与版本同事务：正文、标题、标签任一变化都整体重建。
+    saveSearchIndex(db, { publicationId, title: doc.title, text, tags });
     return { documentId: doc.documentId, alias };
   });
 
@@ -183,6 +187,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       if (kept.has(row.documentId) || !(row.documentId === documentId || root === '/' || path === root || path.startsWith(`${root}/`))) continue;
       withdrawPost.run(now, row.publicationId);
       if (row.revisionId) withdrawRevision.run(row.revisionId);
+      removeSearchIndex(db, row.publicationId);
     }
     done.run(null, null, JSON.stringify({ posts }), now, job.id);
   });
