@@ -672,6 +672,8 @@ sequenceDiagram
 | POST | `/api/auth/device/approve` | 作者登录后按短码确认设备 |
 | POST | `/api/auth/device/token` | 原插件凭领取凭据换取设备令牌，只返回一次 |
 | GET | `/api/device/me` | 插件校验设备令牌，读取本机授权状态 |
+| GET | `/api/device/posts/:documentId` | 插件读取文章的自动更新与暂停状态 |
+| POST | `/api/device/posts/:documentId/resume` | 插件手动恢复自动更新 |
 | GET | `/api/devices` | 作者查看设备与撤销状态 |
 | POST | `/api/devices/:id/revoke` | 作者撤销指定设备 |
 | GET | `/api/status` | 服务版本、容量、最近备份、未完成任务 |

@@ -154,6 +154,49 @@ export function registerDeviceAuthRoutes(
     return ok(request, result.device);
   });
 
+  const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused
+    FROM posts po JOIN publications p ON p.id = po.publication_id
+    WHERE p.document_id = ? ORDER BY p.updated_at DESC LIMIT 1`);
+  const resumePost = db.prepare(`UPDATE posts SET auto_update_paused = 0
+    WHERE publication_id = (SELECT p.id FROM publications p WHERE p.kind = 'post' AND p.document_id = ?
+      ORDER BY p.updated_at DESC LIMIT 1)`);
+
+  type PostStateRow = { alias: string; status: string; autoUpdatePaused: number };
+  type PostStateResult = { ok: true; state: PostStateRow } | { ok: false; reply: FastifyReply };
+
+  function devicePostState(request: FastifyRequest, reply: FastifyReply, documentId: string): PostStateResult {
+    noStore(reply);
+    const auth = authenticateDevice(db, request.headers.authorization);
+    if (auth.status === 'revoked') {
+      return { ok: false, reply: fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。') };
+    }
+    if (auth.status !== 'authenticated') {
+      return { ok: false, reply: fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。') };
+    }
+    if (!/^\d{14}-[a-z0-9]{7}$/.test(documentId)) {
+      return { ok: false, reply: fail(request, reply, 404, 'NOT_FOUND', '找不到这篇文章。') };
+    }
+    const state = postState.get(documentId) as PostStateRow | undefined;
+    if (!state) return { ok: false, reply: fail(request, reply, 404, 'NOT_FOUND', '这个文档还不是博客文章。') };
+    return { ok: true, state };
+  }
+
+  /** 插件读取文章是否因历史恢复而暂停自动更新（D34）。 */
+  app.get<{ Params: { documentId: string } }>('/api/device/posts/:documentId', async (request, reply) => {
+    const result = devicePostState(request, reply, request.params.documentId);
+    if (!result.ok) return result.reply;
+    return ok(request, { documentId: request.params.documentId, ...result.state,
+      autoUpdatePaused: result.state.autoUpdatePaused === 1 });
+  });
+
+  /** 作者检查完源笔记后手动恢复自动更新；只清暂停标记，不触发发布。 */
+  app.post<{ Params: { documentId: string } }>('/api/device/posts/:documentId/resume', async (request, reply) => {
+    const result = devicePostState(request, reply, request.params.documentId);
+    if (!result.ok) return result.reply;
+    resumePost.run(request.params.documentId);
+    return ok(request, { documentId: request.params.documentId, ...result.state, autoUpdatePaused: false });
+  });
+
   app.get('/admin/devices', async (request, reply) => {
     noStore(reply).header('referrer-policy', 'no-referrer');
     if (!authorAuth.getAuthor(request)) return reply.redirect('/auth/github?next=devices');

@@ -2,9 +2,12 @@ import type { PreparedShare } from './publish.js';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
 export type Device = { deviceId: string; deviceToken: string };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
 export type PostResult = { documentId: string; alias: string; url: string };
+/** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
+export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean };
 export type JobStatus = { state: 'queued' | 'running' }
   | { state: 'done'; shareUrl: string }
   | { state: 'done'; posts: PostResult[] }
@@ -72,6 +75,32 @@ export class PublishSite {
     const data = await this.request('/api/publish/jobs', { method: 'POST', body: form,
       headers: { ...this.authorization(device), 'idempotency-key': jobId }, signal: AbortSignal.timeout(120_000) });
     if (data.jobId !== jobId) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  /** 读取当前文档的博客自动更新状态；文档还不是博客文章时返回 null。 */
+  async getPostState(device: Device, documentId: string): Promise<PostState | null> {
+    if (!documentIdPattern.test(documentId)) return null;
+    try {
+      return this.parsePostState(await this.request(`/api/device/posts/${documentId}`,
+        { headers: this.authorization(device) }));
+    } catch (error) {
+      if (error instanceof SiteError && error.code === 'NOT_FOUND') return null;
+      throw error;
+    }
+  }
+
+  /** 作者检查完源笔记后手动恢复自动更新。 */
+  async resumeAutoUpdate(device: Device, documentId: string): Promise<PostState> {
+    if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
+    return this.parsePostState(await this.request(`/api/device/posts/${documentId}/resume`,
+      { method: 'POST', headers: this.authorization(device) }));
+  }
+
+  private parsePostState(data: Record<string, unknown>): PostState {
+    const { documentId, alias, status, autoUpdatePaused } = data;
+    if (typeof documentId !== 'string' || !documentIdPattern.test(documentId) || typeof alias !== 'string' ||
+      typeof status !== 'string' || typeof autoUpdatePaused !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+    return { documentId, alias, status, autoUpdatePaused };
   }
 
   async getJob(device: Device, jobId: string): Promise<JobStatus> {

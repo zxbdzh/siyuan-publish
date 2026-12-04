@@ -33,3 +33,18 @@ it('拒绝把设备授权引导到另一站点', async () => {
   await expect(site.startPairing('合成设备', 'desktop')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   expect(() => new PublishSite('http://share.example.test')).toThrow('HTTPS');
 });
+
+it('读取文章自动更新状态，文档不是文章时返回 null，并可手动恢复', async () => {
+  const payload = { documentId: '20261204120000-doc0001', alias: 'post', status: 'active', autoUpdatePaused: true };
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: payload }))
+    .mockResolvedValueOnce(Response.json({ code: 'NOT_FOUND' }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { ...payload, autoUpdatePaused: false } }));
+  const site = new PublishSite('https://share.example.test', transport);
+  const device = { deviceId, deviceToken };
+  expect(await site.getPostState(device, '20261204120000-doc0001')).toEqual(payload);
+  expect(await site.getPostState(device, '20261204120000-doc0002')).toBeNull();
+  expect(await site.resumeAutoUpdate(device, '20261204120000-doc0001')).toMatchObject({ autoUpdatePaused: false });
+  expect(transport.mock.calls[2]?.[1]?.method).toBe('POST');
+  expect(new Headers(transport.mock.calls[2]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+});

@@ -254,3 +254,26 @@ it('整篇恢复按发布任务把这一批文章一起回退', async () => {
     headers: { cookie, origin, 'content-type': 'application/json' }, payload: {} });
   expect(unavailable.statusCode).toBe(409);
 });
+
+it('恢复后插件读到暂停状态，手动恢复后清除标记', async () => {
+  await publish([doc(docA, '文章甲', '第一版正文')]);
+  await publish([doc(docA, '文章甲', '第二版正文')]);
+  const publicationId = publicationOf(docA);
+  const oldRevision = (await history(publicationId)).json().data.revisions[1].id as string;
+  const state = (documentId: string) => app.inject({ url: `/api/device/posts/${documentId}`,
+    headers: { authorization: device.authorization } });
+
+  expect((await state(docA)).json().data).toMatchObject({ documentId: docA, status: 'active', autoUpdatePaused: false });
+  expect((await restore(oldRevision)).statusCode).toBe(200);
+  expect((await state(docA)).json().data).toMatchObject({ autoUpdatePaused: true });
+
+  const resumed = await app.inject({ method: 'POST', url: `/api/device/posts/${docA}/resume`,
+    headers: { authorization: device.authorization } });
+  expect(resumed.statusCode).toBe(200);
+  expect(resumed.json().data).toMatchObject({ documentId: docA, autoUpdatePaused: false });
+  expect(db.prepare('SELECT auto_update_paused FROM posts WHERE publication_id = ?').pluck().get(publicationId)).toBe(0);
+
+  // 未带设备令牌、文档还不是文章都要拒绝。
+  expect((await app.inject(`/api/device/posts/${docA}`)).statusCode).toBe(401);
+  expect((await state(docB)).statusCode).toBe(404);
+});

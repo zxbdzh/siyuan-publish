@@ -34,6 +34,10 @@ const markup = `<div class="syp-dialog">
       <input id="syp-alias" class="b3-text-field" type="text" placeholder="留空使用文档 ID" autocomplete="off" spellcheck="false">
     </form>
     <p class="syp-status" data-alias-hint hidden>只对博客发布生效，可填中文；改地址后旧地址自动跳转。</p>
+    <div class="syp-row" data-autoupdate hidden>
+      <span>自动更新</span><span data-autoupdate-text></span>
+      <button class="b3-button b3-button--outline" data-resume type="button">恢复自动更新</button>
+    </div>
     <div class="syp-actions">
       <button class="b3-button b3-button--text" data-reset type="button" hidden>清除任务记录</button>
       <button class="b3-button b3-button--outline" data-resend type="button" hidden>重试同一次上传</button>
@@ -211,6 +215,9 @@ export default class SiyuanPublish extends Plugin {
     const aliasInput = get<HTMLInputElement>('#syp-alias');
     const aliasRow = get('[data-alias-row]');
     const aliasHint = get('[data-alias-hint]');
+    const autoUpdateRow = get('[data-autoupdate]');
+    const autoUpdateText = get('[data-autoupdate-text]');
+    const resumeAutoUpdate = get<HTMLButtonElement>('[data-resume]');
     aliasRow.hidden = !target;
     aliasHint.hidden = !target;
     if (target) aliasInput.value = localStorage.getItem(aliasStorageKey(target.id)) ?? '';
@@ -224,6 +231,23 @@ export default class SiyuanPublish extends Plugin {
     get('[data-document]').textContent = target
       ? '发布后，取得链接的人可阅读这篇文档和随文上传的附件。'
       : '打开要分享的文档，再运行「发布当前文档」。';
+
+    /**
+     * 恢复历史版本后服务端会暂停该文章的自动更新（D34）。
+     * 状态读取失败不阻塞发布主流程，只在确认暂停时展示。
+     */
+    const refreshPostState = async (): Promise<void> => {
+      const { origin, device } = this.session.current;
+      if (!target || !device || !origin) { if (alive()) autoUpdateRow.hidden = true; return; }
+      try {
+        const state = await new PublishSite(origin, this.transport).getPostState(device, target.id);
+        if (!alive()) return;
+        autoUpdateRow.hidden = state?.autoUpdatePaused !== true;
+        if (state?.autoUpdatePaused) autoUpdateText.textContent = '因恢复历史版本已暂停';
+      } catch {
+        if (alive()) autoUpdateRow.hidden = true;
+      }
+    };
 
     const render = () => {
       if (!alive()) return;
@@ -240,6 +264,7 @@ export default class SiyuanPublish extends Plugin {
       action.disabled = this.busy || dirty || !device || ((!jobId || terminal) && !target);
       reset.hidden = !jobId || terminal || !missing;
       reset.disabled = this.busy;
+      resumeAutoUpdate.disabled = this.busy;
       resend.hidden = !jobId || !missing || this.pending?.jobId !== jobId;
       resend.disabled = this.busy;
     };
@@ -332,6 +357,7 @@ export default class SiyuanPublish extends Plugin {
           if (device) {
             this.session.bind(site.origin, device);
             say('设备绑定成功。');
+            void refreshPostState();
             return;
           }
           await wait(3_000);
@@ -388,6 +414,13 @@ export default class SiyuanPublish extends Plugin {
       } catch (error) { say(errorText(error)); }
       render();
     };
+    resumeAutoUpdate.onclick = () => void run(async () => {
+      const { origin, device } = this.session.current;
+      if (!target || !device || !origin) return;
+      say('正在恢复自动更新…');
+      await new PublishSite(origin, this.transport).resumeAutoUpdate(device, target.id);
+      if (alive()) { autoUpdateRow.hidden = true; say('已恢复自动更新，下次源笔记变化会照常同步。'); }
+    });
     get<HTMLButtonElement>('[data-copy]').onclick = async () => {
       link.select();
       try {
@@ -399,5 +432,6 @@ export default class SiyuanPublish extends Plugin {
     link.addEventListener('focus', () => link.select());
     render();
     if (this.session.current.jobId) say('已恢复上次发布记录，可查询分享结果。');
+    void refreshPostState();
   }
 }
