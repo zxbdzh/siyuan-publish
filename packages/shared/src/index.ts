@@ -63,6 +63,10 @@ export type AvSnapshot = z.infer<typeof avSnapshotSchema>;
 // 发布树的内部路径只含文档 ID，历史清单仍可不带这组字段。
 const treePathSchema = z.string().max(1024).regex(/^(?:\/\d{14}-[a-z0-9]{7})+$/);
 
+// 博客文章地址可由作者手动指定：允许各语言文字、数字、下划线和连字符，避免引入 URL 保留字符。
+export const postAliasSchema = z.string().min(1).max(128).regex(/^[\p{L}\p{N}_-]+$/u,
+  '文章地址只能包含文字、数字、下划线和连字符');
+
 export const manifestDocumentSchema = z
   .object({
     documentId: documentIdSchema,
@@ -70,6 +74,8 @@ export const manifestDocumentSchema = z
     hpath: z.string().startsWith('/'),
     treePath: treePathSchema.optional(),
     siblingOrder: z.number().int().nonnegative().max(1_000_000).optional(),
+    /** 手动指定的文章地址；缺省时用文档 ID 作稳定地址。 */
+    alias: postAliasSchema.optional(),
     html: z.string().optional(),
     htmlPath: safeRelativePathSchema.optional(),
     digest: sha256HexSchema,

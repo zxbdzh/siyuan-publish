@@ -45,7 +45,9 @@ export async function prepareShare(source: SourceDocument, device: Device, jobId
   return { jobId, form };
 }
 
-export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string };
+export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string;
+  /** 作者为该文档手动指定的文章地址；整棵树只有当前文档生效。 */
+  alias?: string };
 
 const maxFiles = 2000;
 const maxUpload = 256 * 1024 * 1024;
@@ -78,6 +80,8 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
     const html = htmls[index]!;
     documents.push({ documentId: source.documentId, title: source.title, hpath: source.hpath, htmlPath: html.path,
       treePath: source.treePath, siblingOrder: source.siblingOrder, tags: source.tags, summary: source.summary,
+      // 地址只挂在当前文档上，子树其他文档仍用各自的稳定地址。
+      ...(source.documentId === target.documentId && target.alias ? { alias: target.alias } : {}),
       digest: await digest(html.blob), assets: refs, sourceUpdatedAt: source.sourceUpdatedAt });
   }
   if (files.size > maxFiles || [...files.values()].some((blob) => blob.size > 20 * 1024 * 1024) ||

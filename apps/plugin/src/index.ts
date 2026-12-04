@@ -1,4 +1,5 @@
 import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
+import { postAliasSchema } from '@siyuan-publish/shared';
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
 import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
@@ -10,6 +11,8 @@ import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
 
 const label = '发布当前文档';
+// 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
+const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const markup = `<div class="syp-dialog">
   <form class="syp-row" data-field="settings">
     <label for="syp-site">发布站地址</label>
@@ -26,6 +29,11 @@ const markup = `<div class="syp-dialog">
   <div class="syp-section">
     <p class="syp-document" data-title hidden></p>
     <p data-document></p>
+    <form class="syp-row" data-alias-row hidden>
+      <label for="syp-alias">文章地址</label>
+      <input id="syp-alias" class="b3-text-field" type="text" placeholder="留空使用文档 ID" autocomplete="off" spellcheck="false">
+    </form>
+    <p class="syp-status" data-alias-hint hidden>只对博客发布生效，可填中文；改地址后旧地址自动跳转。</p>
     <div class="syp-actions">
       <button class="b3-button b3-button--text" data-reset type="button" hidden>清除任务记录</button>
       <button class="b3-button b3-button--outline" data-resend type="button" hidden>重试同一次上传</button>
@@ -148,7 +156,13 @@ export default class SiyuanPublish extends Plugin {
       }
       const site = new PublishSite(origin, this.transport);
       await site.checkDevice(device);
-      const batch = await preparePostBatch(sources, root, device);
+      // 文章地址只对单篇文档发布生效；整本笔记本没有固定地址。
+      const documentId = target.kind === 'doc' ? target.id : undefined;
+      const alias = documentId ? localStorage.getItem(aliasStorageKey(documentId))?.trim() || undefined : undefined;
+      if (alias && !postAliasSchema.safeParse(alias).success) {
+        throw new Error('文章地址只能包含文字、数字、下划线和连字符。');
+      }
+      const batch = await preparePostBatch(sources, alias ? { ...root, alias } : root, device);
       this.session.track(batch.jobId);
       showMessage('正在上传正文和附件…');
       await site.submitShare(device, batch);
@@ -193,6 +207,20 @@ export default class SiyuanPublish extends Plugin {
     const title = get('[data-title]');
     title.hidden = !target;
     title.textContent = target?.title ?? '';
+    // 地址输入只对单篇文档有意义，整本笔记本发布时隐藏。
+    const aliasInput = get<HTMLInputElement>('#syp-alias');
+    const aliasRow = get('[data-alias-row]');
+    const aliasHint = get('[data-alias-hint]');
+    aliasRow.hidden = !target;
+    aliasHint.hidden = !target;
+    if (target) aliasInput.value = localStorage.getItem(aliasStorageKey(target.id)) ?? '';
+    aliasInput.addEventListener('input', () => {
+      if (!target) return;
+      const value = aliasInput.value.trim();
+      // 清空表示回到文档 ID，不保留上次填写的地址。
+      if (value) localStorage.setItem(aliasStorageKey(target.id), value);
+      else localStorage.removeItem(aliasStorageKey(target.id));
+    });
     get('[data-document]').textContent = target
       ? '发布后，取得链接的人可阅读这篇文档和随文上传的附件。'
       : '打开要分享的文档，再运行「发布当前文档」。';

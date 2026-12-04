@@ -47,6 +47,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     WHERE p.kind = 'post' AND p.document_id = ?`);
   const createPostPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'post', ?, ?, ?)");
   const createPost = db.prepare("INSERT INTO posts (publication_id, alias, status, first_published_at, updated_at) VALUES (?, ?, 'active', ?, ?)");
+  // 改过地址的旧别名留档，访问时 301 到当前地址（D26）；同一别名只认第一次占用。
+  const savePostAlias = db.prepare(`INSERT INTO post_aliases (alias, publication_id, is_current, created_at)
+    VALUES (?, ?, 0, ?) ON CONFLICT(alias) DO NOTHING`);
+  const setPostAlias = db.prepare('UPDATE posts SET alias = ? WHERE publication_id = ?');
   const activatePost = db.prepare("UPDATE posts SET status = 'active', withdrawn_at = NULL WHERE publication_id = ?");
   const withdrawPost = db.prepare("UPDATE posts SET status = 'withdrawn', withdrawn_at = ? WHERE publication_id = ?");
   const savePostLocation = db.prepare(`UPDATE posts SET notebook_id = ?, hpath = ?, tree_path = ?, sibling_order = ?
@@ -119,7 +123,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests,
         ...(tags.length ? { tags } : {}) })).digest('hex');
     const publicationId = current?.publicationId ?? randomUUID();
-    const alias = current?.alias ?? doc.documentId;
+    // 未指定地址时沿用原地址；首次发布退回文档 ID，改标题或移动目录都不变（D26）。
+    const alias = doc.alias ?? current?.alias ?? doc.documentId;
 
     saveDocument.run(doc.documentId, manifest.target.notebookId, doc.title, doc.hpath, doc.sourceUpdatedAt, now, now);
     if (!current) {
@@ -128,6 +133,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     } else if (current.status !== 'active') {
       // 恢复父目录后重新发布：沿用原地址，保留首次发布时间。
       activatePost.run(publicationId);
+    }
+    if (current && current.alias !== alias) {
+      savePostAlias.run(current.alias, publicationId, now);
+      // 别名与他人冲突时 UNIQUE 抛错，整篇回滚，旧地址和正文都不受影响。
+      setPostAlias.run(alias, publicationId);
     }
     // 只调整目录位置或顺序时保留当前正文版本和更新时间。
     if (doc.treePath || !current) savePostLocation.run(manifest.target.notebookId, doc.hpath,

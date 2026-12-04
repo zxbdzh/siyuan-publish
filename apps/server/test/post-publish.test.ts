@@ -33,7 +33,7 @@ function addDevice() {
 }
 
 type Doc = { id: string; title: string; hpath: string; text: string; treePath?: string;
-  siblingOrder?: number; summary?: string; tags?: string[] };
+  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string };
 
 function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string }> = {}) {
   return {
@@ -44,7 +44,7 @@ function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; root
     documents: docs.map((doc) => {
       const body = html(doc.text);
       return { documentId: doc.id, title: doc.title, hpath: doc.hpath, htmlPath: `docs/${doc.id}.html`,
-        treePath: doc.treePath, siblingOrder: doc.siblingOrder, summary: doc.summary, tags: doc.tags,
+        treePath: doc.treePath, siblingOrder: doc.siblingOrder, summary: doc.summary, tags: doc.tags, alias: doc.alias,
         digest: digest(body), assets: [], sourceUpdatedAt: 1000 };
     }),
   };
@@ -376,4 +376,74 @@ it('已撤下的文章地址返回 410 页面，但页面上不展示状态码',
   // 状态码只体现在 HTTP 响应里，阅读页给访客看的是文案。
   expect(page.body).not.toContain('unavailable-code');
   expect(page.body).toContain('返回首页');
+});
+
+it('手动设置的别名成为文章地址，原地址 301 跳到新地址', async () => {
+  const first = manifest([docs[1]!]);
+  textById.set(childId, '第一章正文');
+  expect((await upload(first)).statusCode).toBe(202);
+  await finished(first.jobId);
+
+  const renamed = manifest([{ ...docs[1]!, alias: 'my-first-post' }]);
+  expect((await upload(renamed)).statusCode).toBe(202);
+  await finished(renamed.jobId);
+
+  const current = await app.inject('/blog/my-first-post');
+  expect(current.statusCode).toBe(200);
+  expect(current.body).toContain('第一章');
+
+  // 原文档地址保留为历史别名，永久 301 到当前地址（D26）。
+  const old = await app.inject(`/blog/${childId}`);
+  expect(old.statusCode).toBe(301);
+  expect(old.headers.location).toBe('/blog/my-first-post');
+});
+
+it('中文别名按 URL 编码访问，旧地址跳转到编码后的地址', async () => {
+  const first = manifest([docs[1]!]);
+  textById.set(childId, '第一章正文');
+  expect((await upload(first)).statusCode).toBe(202);
+  await finished(first.jobId);
+
+  const renamed = manifest([{ ...docs[1]!, alias: '我的第一篇文章' }]);
+  expect((await upload(renamed)).statusCode).toBe(202);
+  await finished(renamed.jobId);
+
+  expect((await app.inject(`/blog/${encodeURIComponent('我的第一篇文章')}`)).statusCode).toBe(200);
+  const old = await app.inject(`/blog/${childId}`);
+  expect(old.statusCode).toBe(301);
+  expect(old.headers.location).toBe(`/blog/${encodeURIComponent('我的第一篇文章')}`);
+});
+
+it('撤下后当前地址和旧别名都返回 410 页面', async () => {
+  const first = manifest([docs[1]!]);
+  textById.set(childId, '第一章正文');
+  expect((await upload(first)).statusCode).toBe(202);
+  await finished(first.jobId);
+  const renamed = manifest([{ ...docs[1]!, alias: 'my-first-post' }]);
+  expect((await upload(renamed)).statusCode).toBe(202);
+  await finished(renamed.jobId);
+  db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = 'my-first-post'").run();
+
+  for (const path of ['/blog/my-first-post', `/blog/${childId}`]) {
+    const page = await app.inject(path);
+    expect(page.statusCode).toBe(410);
+    expect(page.body).toContain('文章已撤下');
+  }
+});
+
+it('别名与其他文章冲突时该篇发布失败，原地址不受影响', async () => {
+  const batch = manifest([docs[1]!, docs[2]!]);
+  textById.set(childId, '第一章正文');
+  textById.set(grandId, '小节正文');
+  expect((await upload(batch)).statusCode).toBe(202);
+  await finished(batch.jobId);
+
+  // 小节想占用第一章的当前地址：整批只有这一篇，失败后旧版保留。
+  const conflict = manifest([{ ...docs[2]!, alias: childId }]);
+  expect((await upload(conflict)).statusCode).toBe(202);
+  const job = await finished(conflict.jobId);
+  expect(job.state).toBe('failed');
+
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(200);
+  expect((await app.inject(`/blog/${grandId}`)).statusCode).toBe(200);
 });

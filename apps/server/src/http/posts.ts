@@ -9,8 +9,8 @@ import { articleNavigation, recentPosts, renderBlogTree, rootLinks } from '../re
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { PageContext } from './shares.js';
 
-// 易读别名与旧地址跳转由 M2-5 处理。
-const aliasPattern = /^[A-Za-z0-9_-]{1,128}$/;
+// 手动别名允许中文等文字（URL 会按 UTF-8 编码），保留字符在清单校验时已排除。
+const aliasPattern = /^[\p{L}\p{N}_-]{1,128}$/u;
 const recentLimit = 20;
 const defaultTitle = '思源发布站';
 
@@ -28,6 +28,9 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   const findPost = db.prepare(`SELECT r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
   // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
   const findPostStatus = db.prepare("SELECT status FROM posts WHERE alias = ?");
+  // 改过地址的文章保留旧别名，访问旧地址时 301 到当前地址（D26）。
+  const findPostAlias = db.prepare(`SELECT po.alias, po.status FROM post_aliases pa
+    JOIN posts po ON po.publication_id = pa.publication_id WHERE pa.alias = ?`);
   const findBody = db.prepare('SELECT r.html ' + liveBlogPost + ' AND po.publication_id = ? AND r.has_body = 1').pluck();
 
   app.get('/', async (_request, reply) => {
@@ -62,8 +65,16 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const post = aliasPattern.test(alias) ? findPost.get(alias) as { title: string; html: string; indexable: number } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
-      const status = aliasPattern.test(alias)
-        ? (findPostStatus.get(alias) as { status: string } | undefined)?.status : undefined;
+      const historical = aliasPattern.test(alias)
+        ? findPostAlias.get(alias) as { alias: string; status: string } | undefined : undefined;
+      if (historical?.status === 'active') {
+        // 旧别名永久跳转；文章撤下或回到草稿后不再跳转，按不可用处理。
+        // 直接写 Location 而不走 reply.redirect，避免不同 Fastify 版本参数顺序差异。
+        return reply.code(301).header('location', `/blog/${encodeURIComponent(historical.alias)}`).send();
+      }
+      const status = historical?.status
+        ?? (aliasPattern.test(alias)
+          ? (findPostStatus.get(alias) as { status: string } | undefined)?.status : undefined);
       // 只有明确撤下才返回 410；草稿、未知地址仍是 404。
       if (status === 'withdrawn') {
         return reply.code(410).send(renderArticlePage({ ...page, nonce, title: '文章已撤下', html: null, showSiteName: true,
