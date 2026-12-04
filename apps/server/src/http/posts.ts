@@ -26,6 +26,8 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   config: Pick<Config, 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   const findPost = db.prepare(`SELECT r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+  // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
+  const findPostStatus = db.prepare("SELECT status FROM posts WHERE alias = ?");
   const findBody = db.prepare('SELECT r.html ' + liveBlogPost + ' AND po.publication_id = ? AND r.has_body = 1').pluck();
 
   app.get('/', async (_request, reply) => {
@@ -47,7 +49,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const nonce = publicPage(reply);
     const root = discovery.roots().find((entry) => entry.id === request.params.id);
     if (!root) return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '目录不可用', html: null,
-      unavailableText: '这个目录尚未启用或已停用。', showSiteName: true,
+      unavailableText: '这个目录尚未启用或已停用。', showSiteName: true, errorCode: '404',
     }));
     const tree = blogTree(discovery.entries().filter((entry) => discovery.coveredBy(entry, root)));
     return reply.send(renderArticlePage({ ...page, nonce, title: root.navName, html: null, showSiteName: true,
@@ -60,8 +62,16 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const post = aliasPattern.test(alias) ? findPost.get(alias) as { title: string; html: string; indexable: number } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
+      const status = aliasPattern.test(alias)
+        ? (findPostStatus.get(alias) as { status: string } | undefined)?.status : undefined;
+      // 只有明确撤下才返回 410；草稿、未知地址仍是 404。
+      if (status === 'withdrawn') {
+        return reply.code(410).send(renderArticlePage({ ...page, nonce, title: '文章已撤下', html: null, showSiteName: true,
+          unavailableText: '这篇文章已由作者撤下，不再对外提供。', errorCode: '410',
+        }));
+      }
       return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '文章不可用', html: null, showSiteName: true,
-        unavailableText: '这篇文章尚未发布或已撤下。',
+        unavailableText: '这篇文章尚未发布或地址有误。', errorCode: '404',
       }));
     }
     if (!post.indexable) reply.header('x-robots-tag', 'noindex');

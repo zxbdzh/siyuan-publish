@@ -56,7 +56,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     privateResponse(reply).type('text/html; charset=utf-8').header('content-security-policy', contentSecurityPolicy(nonce));
     if (!share) {
       return reply.code(404).send(renderArticlePage({
-        title: '分享不可用', html: null, nonce, ...page, unavailableText: '请向分享者获取有效链接。',
+        title: '分享不可用', html: null, nonce, ...page, unavailableText: '请向分享者获取有效链接。', errorCode: '404',
       }));
     }
     const body = prepareArticleHtml(share.html, { share: shortId });

@@ -190,7 +190,8 @@ it('整棵树变成草稿时，确认过的空批次撤下旧文章', async () =
   await publish([{ ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 }]);
   await publish([]);
   expect((await app.inject('/')).body).not.toContain(`/blog/${rootId}`);
-  expect((await app.inject(`/blog/${rootId}`)).statusCode).toBe(404);
+  // 文章被明确撤下，按 M2-5 返回 410；未知地址才返回 404。
+  expect((await app.inject(`/blog/${rootId}`)).statusCode).toBe(410);
 });
 
 it('整棵子树发布后逐篇生成文章，地址暂用文档 ID', async () => {
@@ -354,9 +355,24 @@ it('公式、代码与图表按需加载思源渲染资源', async () => {
   expect(page.headers['content-security-policy']).toContain("script-src 'self' 'nonce-");
 });
 
-it('未知或已撤下的文章地址返回可读的 404 页面', async () => {
+it('未知文章地址返回可读的 404 页面', async () => {
   const page = await app.inject('/blog/20261203120000-unknown');
   expect(page.statusCode).toBe(404);
   expect(page.body).toContain('文章不可用');
   expect(page.body).toContain('data-theme-mode');
+});
+
+it('已撤下的文章地址返回带状态说明的 410 页面', async () => {
+  const batch = manifest([docs[1]!]);
+  textById.set(childId, '第一章正文');
+  expect((await upload(batch)).statusCode).toBe(202);
+  const done = await finished(batch.jobId);
+  const alias = (done.posts as Array<{ alias: string }>)[0]!.alias;
+  db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = ?").run(alias);
+
+  const page = await app.inject(`/blog/${alias}`);
+  expect(page.statusCode).toBe(410);
+  expect(page.body).toContain('文章已撤下');
+  expect(page.body).toContain('410');
+  expect(page.body).toContain('返回首页');
 });

@@ -20,6 +20,8 @@ export type ArticlePageOptions = {
   siteName?: string | undefined;
   showSiteName?: boolean;
   unavailableText?: string;
+  /** 错误页显示的状态码，如 404、410；仅在 html 为 null 时展示。 */
+  errorCode?: string;
   beforeArticle?: string;
   afterArticle?: string;
   /** 首页或目录的站点内容，由服务端模板生成。 */
@@ -80,7 +82,18 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .protyle-wysiwyg .math-error, .protyle-wysiwyg .mermaid-error { display: block; white-space: pre-wrap;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--b3-theme-error, #d23f31); }
 .protyle-wysiwyg [data-subtype="mermaid"] { overflow-x: auto; }
-.unavailable { min-block-size: 60svh; display: grid; align-content: center; text-align: center; }
+/* 错误页：状态码与说明分层展示，返回首页作为唯一主操作，避免空荡的居中文字。 */
+.unavailable { box-sizing: border-box; min-block-size: calc(100svh - 3.7rem); padding: 1rem; display: grid; align-content: center; justify-items: center; text-align: center;
+  gap: 1rem; }
+.unavailable-code { font-size: .8rem; font-weight: 700; letter-spacing: .14em; line-height: 1;
+  padding: .45rem .7rem; border: 1px solid var(--b3-border-color, #d0d7de);
+  background: var(--b3-theme-surface, #f6f7f8); box-shadow: var(--neo-main-shadow, none); }
+.unavailable p { margin: 0; max-inline-size: 32rem; line-height: 1.7; color: var(--b3-theme-on-surface, inherit); }
+.unavailable-home { display: inline-flex; align-items: center; min-block-size: 2.5rem; padding: .55rem 1.1rem;
+  border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 6px;
+  background: var(--b3-theme-surface, #f6f7f8); color: var(--b3-theme-on-background, inherit);
+  text-decoration: none; font-weight: 550; box-shadow: var(--neo-main-shadow, none); }
+.unavailable-home:hover { border-color: var(--b3-theme-primary, #3574f0); }
 /* 博客区块的卡片式层级：用主题变量保持亮暗一致，不引入独立配色。 */
 .blog-section { margin-block: 2rem; }
 .blog-section > h2 { font-size: .78rem; font-weight: 650; text-transform: uppercase; letter-spacing: .12em;
@@ -191,10 +204,13 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
   const bar = `<header class="site-bar"><a class="site-name" href="/">${escapeHtml(options.showSiteName && options.siteName ? options.siteName : '返回首页')}</a>${toggle}</header>`;
 
+  const unavailableCode = options.errorCode ? `<span class="unavailable-code">${escapeHtml(options.errorCode)}</span>` : '';
   const main = options.html === null && options.listing === undefined
     ? `<main class="article-wrap unavailable">
+  ${unavailableCode}
   <h1 class="article-title">${title}</h1>
   <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
+  <a class="unavailable-home" href="/">返回首页</a>
 </main>`
     : `<main class="article-wrap">
   ${options.beforeArticle ?? ''}
