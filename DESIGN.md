@@ -496,7 +496,7 @@ sequenceDiagram
 - 手动发布在入队时由服务端盖上当前 `publish_epoch`，因此其他设备仍可手动操作；但仍受下面的基线冲突检查约束。
 - 同一发布对象再有 `base_revision_id` 检查：若当前版本已不是基线，且当前版本的 `source_updated_at` 更新，则判定冲突，要求手动重试。
 - 手动发布携带当前 epoch，不受自动发布接管影响；但仍受基线冲突检查。
-- 设备接管首次发布前，服务端返回差异清单（新增、修改、撤下），作者确认后才入队（D24）。
+- 设备接管首次发布前，服务端返回差异清单（新增、修改、撤下），作者确认后才入队（D24）。插件在导出后、上传前用同一份清单请求预览；确认状态保存在插件本机，未确认不上传。
 
 ### 6.5 触发
 
@@ -675,9 +675,11 @@ sequenceDiagram
 | GET | `/api/device/posts/:documentId` | 插件读取文章的自动更新与暂停状态 |
 | POST | `/api/device/posts/:documentId/resume` | 插件手动恢复自动更新 |
 | GET | `/api/devices` | 作者查看设备与撤销状态 |
+| POST | `/api/devices/:id/auto-publish` | 作者指定自动发布设备，换设备时递增发布版本 |
 | POST | `/api/devices/:id/revoke` | 作者撤销指定设备 |
 | GET | `/api/status` | 服务版本、容量、最近备份、未完成任务 |
 | POST | `/api/publish/jobs` | 创建发布任务，支持 `Idempotency-Key` |
+| POST | `/api/publish/preview` | 插件接管后首次发布前获取新增、修改、撤下差异 |
 | GET | `/api/publish/jobs/:id` | 查询任务状态、失败原因、发布结果 |
 | POST | `/api/publish/jobs/:id/retry` | 重试失败任务 |
 | GET | `/api/shares`、`PATCH /api/shares/:id` | 分享列表、权限、有效期、撤销 |
