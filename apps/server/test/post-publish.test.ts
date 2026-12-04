@@ -554,3 +554,51 @@ it('引用已发布文章后，双方出现反链、相关文章与块引用预�
   const afterWithdraw = await app.inject(`/blog/${grandId}`);
   expect(afterWithdraw.body).not.toContain('引用这篇文章');
 });
+
+const newDocId = '20261203120000-new0001';
+
+function preview(docs: readonly Doc[], treePath = `/${rootId}`) {
+  const { target, documents } = manifest(docs, { treePath });
+  return app.inject({ method: 'POST', url: '/api/publish/preview', headers: {
+    authorization: device.authorization, 'content-type': 'application/json',
+  }, payload: JSON.stringify({ target, documents }) });
+}
+
+it('接管预览按当前版本列出新增、修改与撤下，未授权不可读取', async () => {
+  const tree: Doc[] = [
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 1, alias: 'chapter' },
+    { ...docs[2]!, treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 },
+  ];
+  await publish(tree, '/');
+
+  // 与线上完全一致时三组都为空，插件据此可以直接继续。
+  expect((await preview(tree, '/')).json().data).toMatchObject({ added: [], modified: [], withdrawn: [] });
+  expect((await app.inject({ method: 'POST', url: '/api/publish/preview', payload: {} })).statusCode).toBe(401);
+
+  // 正文变化记为修改，新文档记为新增；地址变化同样需要作者确认。
+  bodyById.set(childId, html('改过的正文'));
+  const changed = await preview([
+    tree[0]!,
+    { ...tree[1]!, alias: 'renamed' },
+    tree[2]!,
+    { id: newDocId, title: '新文章', hpath: '/技术笔记/新文章', text: '新正文',
+      treePath: `/${rootId}/${newDocId}`, siblingOrder: 2 },
+  ], '/');
+  expect(changed.statusCode).toBe(200);
+  expect(changed.json().data).toMatchObject({
+    added: [{ documentId: newDocId, title: '新文章', alias: newDocId }],
+    modified: [{ documentId: childId, title: '第一章', alias: 'renamed', currentTitle: '第一章' }],
+    withdrawn: [],
+  });
+
+  // 清单里没有的旧文章按批次提交规则会撤下，预览必须提前列出。
+  const reduced = await preview([tree[0]!], '/');
+  expect(reduced.json().data.withdrawn.map((item: { documentId: string }) => item.documentId))
+    .toEqual([childId, grandId]);
+
+  // 不在目标树范围内的文档会让撤下清单失真，直接拒绝。
+  const outOfScope = await preview([tree[0]!], `/${rootId}/${childId}`);
+  expect(outOfScope.statusCode).toBe(400);
+  expect(outOfScope.json().code).toBe('INVALID_MANIFEST');
+});

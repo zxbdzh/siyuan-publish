@@ -1,0 +1,40 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { publishPreviewSchema } from '@siyuan-publish/shared';
+import type { AppDatabase } from '../db.js';
+import { computePostDiff } from '../publish/post-diff.js';
+import { authenticateDevice } from './device-auth.js';
+
+function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
+  return reply.code(status).send({ code, message, data: null, requestId: request.id });
+}
+
+function ok(request: FastifyRequest, data: unknown) {
+  return { code: 0, message: '', data, requestId: request.id };
+}
+
+/**
+ * 设备接管前的差异预览（D24）：只读、不入队，插件据此让作者确认一次。
+ * 清单里的正文不必上传，服务端只用元数据与摘要比对当前版本。
+ */
+export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDatabase): void {
+  const currentEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
+
+  app.post('/api/publish/preview', { bodyLimit: 1_048_576 }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const auth = authenticateDevice(db, request.headers.authorization);
+    if (auth.status === 'revoked') return fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。');
+    if (auth.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。');
+    const input = publishPreviewSchema.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档清单格式无效。');
+    const { target, documents } = input.data;
+    // 与发布提交使用相同的范围规则；越界清单会让“撤下”清单失真，直接拒绝。
+    const outOfScope = documents.some((doc) => {
+      if (target.treePath === undefined) return doc.treePath !== undefined;
+      if (!doc.treePath || !doc.treePath.endsWith(`/${doc.documentId}`)) return true;
+      return !(target.treePath === '/' || target.treePath === doc.treePath ||
+        doc.treePath.startsWith(`${target.treePath}/`));
+    });
+    if (outOfScope) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档不在本次发布范围内。');
+    return ok(request, { epoch: Number(currentEpoch.get() ?? 0), ...computePostDiff(db, target, documents) });
+  });
+}

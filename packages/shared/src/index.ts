@@ -67,24 +67,25 @@ const treePathSchema = z.string().max(1024).regex(/^(?:\/\d{14}-[a-z0-9]{7})+$/)
 export const postAliasSchema = z.string().min(1).max(128).regex(/^[\p{L}\p{N}_-]+$/u,
   '文章地址只能包含文字、数字、下划线和连字符');
 
-export const manifestDocumentSchema = z
-  .object({
-    documentId: documentIdSchema,
-    title: z.string().min(1).max(512),
-    hpath: z.string().startsWith('/'),
-    treePath: treePathSchema.optional(),
-    siblingOrder: z.number().int().nonnegative().max(1_000_000).optional(),
-    /** 手动指定的文章地址；缺省时用文档 ID 作稳定地址。 */
-    alias: postAliasSchema.optional(),
-    html: z.string().optional(),
-    htmlPath: safeRelativePathSchema.optional(),
-    digest: sha256HexSchema,
-    assets: z.array(assetRefSchema).max(10_000).default([]),
-    av: z.array(avSnapshotSchema).max(100).default([]),
-    tags: z.array(z.string().min(1).max(128)).max(100).default([]),
-    summary: z.string().max(2_000).optional(),
-    sourceUpdatedAt: z.number().int().nonnegative(),
-  })
+const manifestDocumentFields = z.object({
+  documentId: documentIdSchema,
+  title: z.string().min(1).max(512),
+  hpath: z.string().startsWith('/'),
+  treePath: treePathSchema.optional(),
+  siblingOrder: z.number().int().nonnegative().max(1_000_000).optional(),
+  /** 手动指定的文章地址；缺省时用文档 ID 作稳定地址。 */
+  alias: postAliasSchema.optional(),
+  html: z.string().optional(),
+  htmlPath: safeRelativePathSchema.optional(),
+  digest: sha256HexSchema,
+  assets: z.array(assetRefSchema).max(10_000).default([]),
+  av: z.array(avSnapshotSchema).max(100).default([]),
+  tags: z.array(z.string().min(1).max(128)).max(100).default([]),
+  summary: z.string().max(2_000).optional(),
+  sourceUpdatedAt: z.number().int().nonnegative(),
+});
+
+export const manifestDocumentSchema = manifestDocumentFields
   .refine((doc) => (doc.html === undefined) !== (doc.htmlPath === undefined), {
     message: 'html 和 htmlPath 必须且只能提供一个',
   });
@@ -132,6 +133,16 @@ export const publishManifestSchema = z
     }
   });
 export type PublishManifest = z.infer<typeof publishManifestSchema>;
+
+/**
+ * 接管前预览：插件先导出正文并算出摘要，再拿同一份文档清单询问网站将新增、修改或撤下什么。
+ * 复用清单字段（允许 html/htmlPath 同时缺省），服务端只读取用于比对的元数据。
+ */
+export const publishPreviewSchema = z.object({
+  target: publishTargetSchema,
+  documents: z.array(manifestDocumentFields).max(1_000),
+});
+export type PublishPreview = z.infer<typeof publishPreviewSchema>;
 
 export const apiResponseSchema = <T extends z.ZodTypeAny>(data: T) =>
   z.object({

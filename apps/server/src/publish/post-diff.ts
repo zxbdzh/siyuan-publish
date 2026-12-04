@@ -1,0 +1,68 @@
+import { createHash } from 'node:crypto';
+import type { PublishPreview, PublishTarget } from '@siyuan-publish/shared';
+import type { AppDatabase } from '../db.js';
+
+type DigestSource = {
+  title: string;
+  digest: string;
+  summary?: string | undefined;
+  tags: readonly string[];
+  assets: ReadonlyArray<{ path: string; hash: string }>;
+};
+
+/**
+ * 与发布提交共用同一摘要算法：预览若自行计算，“修改”清单会与真正提交的结果不一致。
+ * tags 需要先 trim、去重、排序，附件只看路径与内容哈希。
+ */
+export function postRevisionDigest(doc: DigestSource): string {
+  const assetDigests = doc.assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
+  const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
+  return createHash('sha256')
+    .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests,
+      ...(tags.length ? { tags } : {}) })).digest('hex');
+}
+
+export type PostDiffItem = { documentId: string; title: string; alias: string; currentTitle?: string };
+export type PostDiff = { added: PostDiffItem[]; modified: PostDiffItem[]; withdrawn: PostDiffItem[] };
+type CurrentPost = { documentId: string; alias: string; hpath: string; treePath: string | null;
+  title: string; revisionDigest: string };
+
+/**
+ * 对比“设备将要发布的清单”和“网站当前文章”（D24）。
+ * 范围判定与批次提交的撤下逻辑保持一致，否则预览会承诺撤下实际不会动的文章。
+ */
+export function computePostDiff(db: AppDatabase, target: PublishTarget,
+  documents: PublishPreview['documents']): PostDiff {
+  const rows = db.prepare(`SELECT d.id AS documentId, po.alias, COALESCE(po.hpath, d.hpath) AS hpath,
+      po.tree_path AS treePath, r.title, r.digest AS revisionDigest
+    FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
+    JOIN documents d ON d.id = p.document_id
+    JOIN revisions r ON r.id = p.current_revision_id
+    WHERE po.status = 'active' AND COALESCE(po.notebook_id, d.notebook_id) = ?
+    ORDER BY hpath`).all(target.notebookId) as CurrentPost[];
+
+  const { treePath, rootPath, documentId } = target;
+  const inScope = (row: CurrentPost) => {
+    // 新版按内部路径判断，兼容未补齐内部路径的旧文章。
+    const root = treePath && row.treePath ? treePath : rootPath;
+    const path = treePath && row.treePath ? row.treePath : row.hpath;
+    return row.documentId === documentId || root === '/' || path === root || path.startsWith(`${root}/`);
+  };
+  const current = new Map(rows.filter(inScope).map((row) => [row.documentId, row]));
+  const proposed = new Set(documents.map((doc) => doc.documentId));
+  const added: PostDiffItem[] = [];
+  const modified: PostDiffItem[] = [];
+  for (const doc of documents) {
+    const row = current.get(doc.documentId);
+    // 未指定地址时提交会沿用原地址；首次发布退回文档 ID。
+    const alias = doc.alias ?? row?.alias ?? doc.documentId;
+    if (!row) {
+      added.push({ documentId: doc.documentId, title: doc.title, alias });
+    } else if (row.revisionDigest !== postRevisionDigest(doc) || row.alias !== alias) {
+      modified.push({ documentId: doc.documentId, title: doc.title, alias, currentTitle: row.title });
+    }
+  }
+  const withdrawn = [...current.values()].filter((row) => !proposed.has(row.documentId))
+    .map((row) => ({ documentId: row.documentId, title: row.title, alias: row.alias }));
+  return { added, modified, withdrawn };
+}

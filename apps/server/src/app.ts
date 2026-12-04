@@ -11,6 +11,7 @@ import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-au
 import { registerBlogRootRoutes } from './http/blog-roots.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
+import { registerPublishPreviewRoutes } from './http/publish-preview.js';
 import { registerHistoryRoutes } from './publish/history.js';
 import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
@@ -66,6 +67,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerBlogRootRoutes(app, options.db, authorAuth);
   const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir);
   registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs);
+  registerPublishPreviewRoutes(app, options.db);
   // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。
   const page = {
     manifest: readStaticManifest(options.config.dataDir),

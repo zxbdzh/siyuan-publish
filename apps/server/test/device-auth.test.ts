@@ -186,3 +186,50 @@ it('同一来源的未领取请求达到上限后，过期释放名额', async (
     clock.mockRestore();
   }
 });
+
+it('作者指定自动发布设备时递增发布版本，换设备才递增，撤销后清除', async () => {
+  const cookie = await authorCookie();
+  const issue = async () => {
+    const pending = await pairing();
+    expect((await manage('approve', pending.userCode, cookie)).statusCode).toBe(200);
+    return (await claim(pending.deviceCode)).json().data as { deviceId: string; deviceToken: string };
+  };
+  const first = await issue();
+  const second = await issue();
+  const designate = (id: string) => app.inject({ method: 'POST', url: `/api/devices/${id}/auto-publish`,
+    headers: { cookie, origin: siteUrl, 'content-type': 'application/json' }, payload: {} });
+  const me = async (deviceToken: string) => (await app.inject({ url: '/api/device/me',
+    headers: { authorization: `Bearer ${deviceToken}` } })).json().data;
+
+  // 新授权不会自动成为自动发布设备；指定后发布版本从 1 开始。
+  expect((await me(first.deviceToken)).autoPublish).toBe(false);
+  expect((await designate(first.deviceId)).json().data).toEqual({ deviceId: first.deviceId, epoch: 1 });
+  expect(await me(first.deviceToken)).toMatchObject({ autoPublish: true, epoch: 1 });
+
+  // 重复指定同一台不算接管，不能让在途任务失效。
+  expect((await designate(first.deviceId)).json().data).toEqual({ deviceId: first.deviceId, epoch: 1 });
+
+  // 切换设备才递增，并清掉旧设备的标记。
+  expect((await designate(second.deviceId)).json().data).toEqual({ deviceId: second.deviceId, epoch: 2 });
+  expect((await me(first.deviceToken)).autoPublish).toBe(false);
+  const list = (await app.inject({ url: '/api/devices', headers: { cookie } })).json().data as Array<{
+    id: string; autoPublish: boolean }>;
+  expect(list.find((entry) => entry.id === first.deviceId)?.autoPublish).toBe(false);
+  expect(list.find((entry) => entry.id === second.deviceId)?.autoPublish).toBe(true);
+
+  // 撤销自动发布设备后不再保留站点指向。
+  expect((await app.inject({ method: 'POST', url: `/api/devices/${second.deviceId}/revoke`,
+    headers: { cookie, origin: siteUrl, 'content-type': 'application/json' }, payload: {} })).statusCode).toBe(200);
+  expect(db.prepare('SELECT auto_device_id FROM publish_state WHERE id = 1').pluck().get()).toBeNull();
+  expect((await app.inject({ url: '/api/devices', headers: { cookie } })).json().data
+    .find((entry: { id: string }) => entry.id === second.deviceId).autoPublish).toBe(false);
+
+  // 未登录、跨站提交、未知或已撤销的设备都不能被指定。
+  expect((await app.inject({ method: 'POST', url: `/api/devices/${first.deviceId}/auto-publish`,
+    headers: { 'content-type': 'application/json' }, payload: {} })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url: `/api/devices/${first.deviceId}/auto-publish`,
+    headers: { cookie, origin: 'https://other.example.test', 'content-type': 'application/json' }, payload: {} }))
+    .statusCode).toBe(403);
+  expect((await designate('missing-device')).statusCode).toBe(404);
+  expect((await designate(second.deviceId)).statusCode).toBe(404);
+});

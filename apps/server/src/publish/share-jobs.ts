@@ -7,6 +7,7 @@ import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
+import { postRevisionDigest } from './post-diff.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 
@@ -122,11 +123,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) return undefined;
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
-    const assetDigests = doc.assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
     const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
-    const revisionDigest = createHash('sha256')
-      .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests,
-        ...(tags.length ? { tags } : {}) })).digest('hex');
+    const revisionDigest = postRevisionDigest(doc);
     const publicationId = current?.publicationId ?? randomUUID();
     // 未指定地址时沿用原地址；首次发布退回文档 ID，改标题或移动目录都不变（D26）。
     const alias = doc.alias ?? current?.alias ?? doc.documentId;

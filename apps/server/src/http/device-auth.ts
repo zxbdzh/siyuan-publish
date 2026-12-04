@@ -151,7 +151,9 @@ export function registerDeviceAuthRoutes(
     if (result.status === 'revoked') return fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。');
     if (result.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。');
     db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(Date.now(), result.device.id);
-    return ok(request, result.device);
+    // epoch 跟随设备接管递增，插件据此判断是否需要先展示差异并确认（D24）。
+    const epoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck().get() as number | undefined;
+    return ok(request, { ...result.device, epoch: epoch ?? 0 });
   });
 
   const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused
@@ -208,17 +210,50 @@ export function registerDeviceAuthRoutes(
   app.get('/api/devices', async (request, reply) => {
     noStore(reply);
     if (!authorAuth.getAuthor(request)) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
-    const devices = db.prepare(`SELECT id, name, platform, authorized_at AS authorizedAt, revoked_at AS revokedAt
-      FROM devices ORDER BY authorized_at DESC, id`).all();
-    return ok(request, devices);
+    const devices = db.prepare(`SELECT id, name, platform, auto_publish AS autoPublish,
+        authorized_at AS authorizedAt, revoked_at AS revokedAt
+      FROM devices ORDER BY authorized_at DESC, id`).all() as Array<{ autoPublish: number }>;
+    return ok(request, devices.map((device) => ({ ...device, autoPublish: device.autoPublish === 1 })));
+  });
+
+  /**
+   * 指定自动发布设备（D48）：新授权不会自动成为自动发布设备，必须由作者单独指定。
+   * 真正换设备才递增 epoch，重复指定同一台设备不应让在途任务失效。
+   */
+  const designateAutoDevice = db.transaction((id: string) => {
+    const device = db.prepare('SELECT revoked_at AS revokedAt FROM devices WHERE id = ?')
+      .get(id) as { revokedAt: number | null } | undefined;
+    if (!device || device.revokedAt !== null) return { status: 'missing' } as const;
+    const state = db.prepare('SELECT auto_device_id AS autoDeviceId, epoch FROM publish_state WHERE id = 1')
+      .get() as { autoDeviceId: string | null; epoch: number } | undefined;
+    if (state?.autoDeviceId === id) return { status: 'ok', epoch: state.epoch } as const;
+    // 唯一索引保证同时只有一台；先清旧设备再写新设备，两步在同一事务内。
+    db.prepare('UPDATE devices SET auto_publish = 0 WHERE auto_publish = 1').run();
+    db.prepare('UPDATE devices SET auto_publish = 1 WHERE id = ?').run(id);
+    if (!state) {
+      db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 1, ?)').run(id);
+      return { status: 'ok', epoch: 1 } as const;
+    }
+    db.prepare('UPDATE publish_state SET epoch = epoch + 1, auto_device_id = ? WHERE id = 1').run(id);
+    return { status: 'ok', epoch: state.epoch + 1 } as const;
+  });
+
+  app.post<{ Params: { id: string } }>('/api/devices/:id/auto-publish', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    if (requireAuthorWrite(request, reply)) return reply;
+    const result = designateAutoDevice.immediate(request.params.id);
+    if (result.status === 'missing') return fail(request, reply, 404, 'NOT_FOUND', '找不到该设备或授权已撤销。');
+    return ok(request, { deviceId: request.params.id, epoch: result.epoch });
   });
 
   app.post<{ Params: { id: string } }>('/api/devices/:id/revoke', { bodyLimit: 4096 }, async (request, reply) => {
     noStore(reply);
     if (requireAuthorWrite(request, reply)) return reply;
-    const result = db.prepare('UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?')
+    const result = db.prepare('UPDATE devices SET revoked_at = COALESCE(revoked_at, ?), auto_publish = 0 WHERE id = ?')
       .run(Date.now(), request.params.id);
     if (!result.changes) return fail(request, reply, 404, 'NOT_FOUND', '找不到该设备。');
+    // 撤销自动发布设备后清除站点指向，避免把已撤销设备继续当作接管方。
+    db.prepare('UPDATE publish_state SET auto_device_id = NULL WHERE auto_device_id = ?').run(request.params.id);
     return ok(request, null);
   });
 }
