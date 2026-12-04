@@ -29,6 +29,7 @@ const messages: Record<string, string> = {
   UPLOAD_TOO_LARGE: '文档和附件超过发布限制，请减少附件后重试。',
   EXPORT_FAILED: '发布站未能处理正文或附件，请检查文档后重试。',
   EPOCH_STALE: '自动发布设备已切换，请重新发布。',
+  BASE_CONFLICT: '内容已被更新，请重新发布。',
   NOT_FOUND: '发布站尚未找到这条任务。',
   POLL_TIMEOUT: '发布站仍在处理，可再次查询结果。',
 };

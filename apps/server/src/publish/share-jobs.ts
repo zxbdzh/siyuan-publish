@@ -12,9 +12,10 @@ import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 
 type QueuedJob = { id: string; deviceId: string; deviceEpoch: number; digest: string; payloadPath: string };
-type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
+type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number;
+  currentUpdatedAt: number | null; baseUpdatedAt: number | null };
 type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
-  revisionId: string | null; digest: string | null; seq: number | null };
+  revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null };
 
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string) {
   const store = createAssetStore(db, dataDir);
@@ -25,7 +26,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const enabledDevice = db.prepare('SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL');
   const siteEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
   const epochOf = () => (siteEpoch.get() as number | undefined) ?? 0;
-  const currentShare = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.digest, r.seq
+  const currentShare = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.digest, r.seq,
+      r.source_updated_at AS currentUpdatedAt, base.source_updated_at AS baseUpdatedAt
     FROM revisions base JOIN publications p ON p.id = base.publication_id
     JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
@@ -47,10 +49,14 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
 
   // 博客文章：同一文档只保留一篇（D23），地址在 M2-2 先用文档 ID 兜底。
   const currentPost = db.prepare(`SELECT p.id AS publicationId, po.alias, po.status,
-      r.id AS revisionId, r.digest, r.seq
+      r.id AS revisionId, r.digest, r.seq, r.source_updated_at AS sourceUpdatedAt
     FROM publications p JOIN posts po ON po.publication_id = p.id
     LEFT JOIN revisions r ON r.id = p.current_revision_id
     WHERE p.kind = 'post' AND p.document_id = ?`);
+  // 基线版本必须属于同一篇文章；跨文档或已删除的版本不能作为基线。
+  const basePostRevision = db.prepare(`SELECT r.id AS revisionId, r.source_updated_at AS sourceUpdatedAt
+    FROM revisions r JOIN publications p ON p.id = r.publication_id
+    WHERE r.id = ? AND p.kind = 'post' AND p.document_id = ?`);
   const createPostPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'post', ?, ?, ?)");
   const createPost = db.prepare("INSERT INTO posts (publication_id, alias, status, first_published_at, updated_at) VALUES (?, ?, 'active', ?, ?)");
   // 改过地址的旧别名留档，访问时 301 到当前地址（D26）；同一别名只认第一次占用。
@@ -103,6 +109,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       done.run(current.publicationId, current.revisionId, null, now, job.id);
       return;
     }
+    // 基线之后线上已有更新内容时，旧内容不能覆盖新版本（DESIGN 6.4）；正文未变时上面已按 no-op 放行。
+    if (current && current.revisionId !== base &&
+        current.currentUpdatedAt !== null && current.baseUpdatedAt !== null &&
+        current.currentUpdatedAt > current.baseUpdatedAt) {
+      failed.run('BASE_CONFLICT', '内容已被更新，请重新发布。', now, job.id);
+      return;
+    }
 
     saveDocument.run(doc.documentId, manifest.target.notebookId, title, doc.hpath, doc.sourceUpdatedAt, now, now);
     const publicationId = current?.publicationId ?? randomUUID();
@@ -134,6 +147,18 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
     const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
     const revisionDigest = postRevisionDigest(doc);
+    // 基线是 job 级单值，只对清单目标文档生效；正文未变时下面按 no-op 处理，不产生覆盖。
+    if (manifest.baseRevisionId !== null && doc.documentId === manifest.target.documentId &&
+        current?.digest !== revisionDigest) {
+      const base = basePostRevision.get(manifest.baseRevisionId, doc.documentId) as
+        { revisionId: string; sourceUpdatedAt: number | null } | undefined;
+      // 基线已不存在（文章被删或换了发布对象）无法安全覆盖。
+      if (!base) return 'conflict' as const;
+      // 当前版本已不是基线且比基线更新时，说明别处先发布了新内容（DESIGN 6.4）。
+      if (current && current.revisionId !== base.revisionId &&
+          current.sourceUpdatedAt !== null && base.sourceUpdatedAt !== null &&
+          current.sourceUpdatedAt > base.sourceUpdatedAt) return 'conflict' as const;
+    }
     const publicationId = current?.publicationId ?? randomUUID();
     // 未指定地址时沿用原地址；首次发布退回文档 ID，改标题或移动目录都不变（D26）。
     const alias = doc.alias ?? current?.alias ?? doc.documentId;
@@ -225,11 +250,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
     const posts: Array<{ documentId: string; alias: string; revisionId?: string | null }> = [];
     let stale = false;
+    let conflict = false;
     for (const doc of manifest.documents) {
       try {
         const html = await preparePost(job, manifest, folder, doc);
         const result = commitPost.immediate(job, manifest, doc, html, blogBodyMetadata(html));
         if (result === 'stale') { stale = true; break; }
+        if (result === 'conflict') { conflict = true; break; }
         // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。
         if (!result) break;
         posts.push(result);
@@ -241,6 +268,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     // 已提交的篇保留（D104），其余不再覆盖，也不再按旧清单撤下。
     if (stale) {
       failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', Date.now(), job.id);
+      return;
+    }
+    if (conflict) {
+      failed.run('BASE_CONFLICT', '内容已被更新，请重新发布。', Date.now(), job.id);
       return;
     }
     if (manifest.documents.length && !posts.length) {

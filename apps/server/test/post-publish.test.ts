@@ -34,19 +34,20 @@ function addDevice() {
 }
 
 type Doc = { id: string; title: string; hpath: string; text: string; treePath?: string;
-  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string; body?: string };
+  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string; body?: string; sourceUpdatedAt?: number };
 
-function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string }> = {}) {
+function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string;
+  documentId: string; baseRevisionId: string | null }> = {}) {
   return {
     protocol: 1, jobId: overrides.jobId ?? randomUUID(), deviceId: device.id, deviceEpoch: 0, kind: 'post',
-    target: { documentId: rootId, notebookId, scope: overrides.treePath === '/' ? 'notebook' : 'tree',
+    target: { documentId: overrides.documentId ?? rootId, notebookId, scope: overrides.treePath === '/' ? 'notebook' : 'tree',
       rootPath: overrides.rootPath ?? '/技术笔记', treePath: overrides.treePath },
-    baseRevisionId: null, sourceUpdatedAt: 1000,
+    baseRevisionId: overrides.baseRevisionId ?? null, sourceUpdatedAt: 1000,
     documents: docs.map((doc) => {
       const body = bodyById.get(doc.id) ?? html(doc.text);
       return { documentId: doc.id, title: doc.title, hpath: doc.hpath, htmlPath: `docs/${doc.id}.html`,
         treePath: doc.treePath, siblingOrder: doc.siblingOrder, summary: doc.summary, tags: doc.tags, alias: doc.alias,
-        digest: digest(body), assets: [], sourceUpdatedAt: 1000 };
+        digest: digest(body), assets: [], sourceUpdatedAt: doc.sourceUpdatedAt ?? 1000 };
     }),
   };
 }
@@ -143,14 +144,20 @@ function posts() {
       title: string | null; revisionState: string | null }>;
 }
 
-async function publish(docs: readonly Doc[], treePath = `/${rootId}`) {
+async function publish(docs: readonly Doc[], treePath = `/${rootId}`, documentId = rootId) {
   for (const doc of docs) {
     textById.set(doc.id, doc.text);
     if (doc.body) bodyById.set(doc.id, Buffer.from(doc.body));
   }
-  const batch = manifest(docs, { treePath });
+  const batch = manifest(docs, { treePath, documentId });
   expect((await upload(batch)).statusCode).toBe(202);
   expect((await finished(batch.jobId)).state).toBe('done');
+}
+
+/** 按提交顺序取某篇文章的全部版本 ID。 */
+function revisionIds(documentId: string) {
+  return db.prepare(`SELECT r.id FROM revisions r JOIN publications p ON p.id = r.publication_id
+    WHERE p.kind = 'post' AND p.document_id = ? ORDER BY r.seq`).pluck().all(documentId) as string[];
 }
 
 function root(id: string, path: string, name: string, sort: number, enabled = 1) {
@@ -651,4 +658,41 @@ it('接管后旧 epoch 的在途任务返回 EPOCH_STALE，不覆盖线上版本
   // 旧任务没有留下文章或分享，也没有撤下任何现有内容。
   expect(db.prepare("SELECT COUNT(*) FROM publications WHERE kind = 'post' AND document_id = ?").pluck().get(grandId)).toBe(0);
   expect(db.prepare("SELECT COUNT(*) FROM publications WHERE kind = 'share' AND document_id = ?").pluck().get(rootId)).toBe(0);
+});
+
+it('基线之后线上已更新时返回 BASE_CONFLICT，未更新的基线可继续发布', async () => {
+  // 两篇文章各发两版：根文档 v1→v2 变新，子文档 v1→v2 反而变旧。
+  await publish([
+    { ...docs[0]!, text: '根文档第一版', treePath: `/${rootId}`, siblingOrder: 0, sourceUpdatedAt: 1000 },
+    { ...docs[1]!, text: '子文档第一版', treePath: `/${rootId}/${childId}`, siblingOrder: 0, sourceUpdatedAt: 2000 },
+  ]);
+  await publish([
+    { ...docs[0]!, text: '根文档第二版', treePath: `/${rootId}`, siblingOrder: 0, sourceUpdatedAt: 2000 },
+    { ...docs[1]!, text: '子文档第二版', treePath: `/${rootId}/${childId}`, siblingOrder: 0, sourceUpdatedAt: 1000 },
+  ]);
+  const rootBase = revisionIds(rootId)[0]!;
+  const childBase = revisionIds(childId)[0]!;
+
+  // 两个在途任务都基于第一版，线上已各自换过版本。
+  const conflictPost = publishManifestSchema.parse(manifest([
+    { ...docs[0]!, text: '旧内容', treePath: `/${rootId}`, siblingOrder: 0, sourceUpdatedAt: 1500 },
+  ], { treePath: `/${rootId}`, baseRevisionId: rootBase }));
+  const allowedPost = publishManifestSchema.parse(manifest([
+    { ...docs[1]!, text: '子文档新内容', treePath: `/${rootId}/${childId}`, siblingOrder: 0, sourceUpdatedAt: 1500 },
+  ], { documentId: childId, treePath: `/${rootId}/${childId}`, baseRevisionId: childBase }));
+  const bodies = new Map([[rootId, html('旧内容')], [childId, html('子文档新内容')]]);
+  await queueStale(conflictPost, bodies);
+  await queueStale(allowedPost, bodies);
+
+  // 用另一个根的范围发布触发队列，不会撤下这两篇文章。
+  await publish([{ id: outsideId, title: '站外', hpath: '/站外', text: '触发器', treePath: `/${outsideId}`, siblingOrder: 0 }],
+    `/${outsideId}`, outsideId);
+
+  // 根文档保留较新的第二版；子文档的基线比当前新，允许继续发布。
+  expect((await app.inject(`/blog/${rootId}`)).body).toContain('根文档第二版');
+  expect((await app.inject(`/blog/${childId}`)).body).toContain('子文档新内容');
+  const states = db.prepare('SELECT id, state, error_code AS errorCode FROM publish_jobs WHERE id IN (?, ?)')
+    .all(conflictPost.jobId, allowedPost.jobId) as Array<{ id: string; state: string; errorCode: string | null }>;
+  expect(states.find((row) => row.id === conflictPost.jobId)).toMatchObject({ state: 'failed', errorCode: 'BASE_CONFLICT' });
+  expect(states.find((row) => row.id === allowedPost.jobId)).toMatchObject({ state: 'done' });
 });

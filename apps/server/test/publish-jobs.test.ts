@@ -145,6 +145,33 @@ it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', a
   expect(await finished(unchanged.jobId)).toEqual({ ...updated, jobId: unchanged.jobId });
 });
 
+it('基线之后线上已有更新版本时，旧任务返回 BASE_CONFLICT 且不覆盖', async () => {
+  const first = fixture();
+  expect((await upload(first)).statusCode).toBe(202);
+  const v1 = await finished(first.jobId);
+
+  const v2Body = Buffer.from('<p>第二版正文</p>');
+  const v2 = fixture(v1.revisionId);
+  v2.sourceUpdatedAt = 2000;
+  v2.documents[0]!.sourceUpdatedAt = 2000;
+  v2.documents[0]!.digest = digest(v2Body);
+  expect((await upload(v2, [{ ...files[0]!, bytes: v2Body }, files[1]!])).statusCode).toBe(202);
+  const v2Result = await finished(v2.jobId);
+  expect(v2Result.state).toBe('done');
+
+  // 基于第一版的在途任务晚到：线上已是第二版，旧正文不得覆盖。
+  const staleBody = Buffer.from('<p>旧任务正文</p>');
+  const stale = fixture(v1.revisionId);
+  stale.sourceUpdatedAt = 1500;
+  stale.documents[0]!.digest = digest(staleBody);
+  expect((await upload(stale, [{ ...files[0]!, bytes: staleBody }, files[1]!])).statusCode).toBe(202);
+  expect(await finished(stale.jobId)).toMatchObject({ state: 'failed', errorCode: 'BASE_CONFLICT' });
+
+  const page = await app.inject(new URL(v2Result.shareUrl).pathname);
+  expect(page.body).toContain('第二版正文');
+  expect(page.body).not.toContain('旧任务正文');
+});
+
 it('版本提交最后一步失败时，旧正文和附件仍可读取', async () => {
   const first = fixture();
   const body = Buffer.from('<p>线上旧正文</p><img src="assets/pixel.png" alt="旧图片">');
