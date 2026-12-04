@@ -234,6 +234,27 @@ siyuan-publish/
 
 **完成标准：** 模拟两台设备接管，旧任务无法覆盖；历史可恢复。
 
+### M4-1 执行记录（2026-12-04）
+
+**实现决定（先于代码）：**
+
+- 恢复不把旧版本直接设回当前版本，而是复制目标版本的标题、正文、摘要、纯文本和附件引用，生成一条新版本（`seq` 继续递增）再切换当前指针。这样版本顺序保持单调，后续发布不会撞上 `(publication_id, seq)` 唯一键。
+- 恢复沿用当前标签、别名、公开/收录、密码、有效期与撤销状态（D39）；评论、访问统计不参与恢复（D70）。
+- 博客单篇恢复后写 `posts.auto_update_paused = 1`（D34）；插件端的暂停展示在 M4-2 完成。普通分享保持当前 `auto_update` 值。
+- 恢复后在同一事务内重建全文索引与块引用索引，复用发布路径的 `saveSearchIndex` / `saveInteractions`，不另写一套。
+- 附件按 `revision_assets` 整行复制到新版本，内容寻址文件不复制、不删除。
+- 预览只对作者开放（`no-store`、`noindex`），历史版本的附件通过作者会话与 `preview=<revisionId>` 参数单独放行。
+- 整篇恢复按发布任务的逐篇版本回退该批文章；目录与导航由当前 `blog_roots` 和思源目录配置决定，不随版本快照回退。这是对 D35「目录和导航」的范围削减，记录在此。
+- 历史列表默认显示最近 20 次成功发布；保留数量的调整和物理清理留给 M4-7。
+- ✅ `GET /api/history/:publicationId` 返回最近 20 个版本（`seq`、标题、时间、状态、是否当前、是否可恢复），未登录 401。
+- ✅ `POST /api/history/:revisionId/restore` 在单个事务内复制目标版本为新版本：新 `seq`、复制 `revision_assets`、旧当前版本标 `superseded`、切换 `current_revision_id`，并重建 FTS 与块引用索引。
+- ✅ 博客恢复后写 `auto_update_paused = 1`；撤下文章恢复时只换内容，不重新公开、不写回索引。评论、别名、公开/收录、撤销状态保持不变。
+- ✅ `POST /api/history/batches/:jobId/restore` 按发布任务逐篇恢复该批次文章；逐篇 `revisionId` 随任务结果保存，修复前创建的批次返回 `HISTORY_UNAVAILABLE`。
+- ✅ 预览页 `/admin/history/:revisionId/preview` 仅作者可读，`no-store`、`noindex`；历史版本附件用 `?preview=<revisionId>` 加作者会话放行，匿名仍 404。
+- ✅ 测试覆盖：版本倒序、恢复正文与附件、搜索索引跟随、评论不变、暂停标记、预览鉴权、整篇恢复与不可用批次；`pnpm test` 187 项、`typecheck`、`lint`、`build` 通过。
+- 待后续：插件端历史入口随 M4-2 的暂停状态一起接入；管理端文章列表页暂未提供。
+
+
 ### M5 评论、统计、备份与验收（约 6—8 天）
 
 | 任务 | 内容 | 验收 |

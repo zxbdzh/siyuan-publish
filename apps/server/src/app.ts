@@ -11,6 +11,7 @@ import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-au
 import { registerBlogRootRoutes } from './http/blog-roots.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
+import { registerHistoryRoutes } from './publish/history.js';
 import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
@@ -76,6 +77,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   };
   registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page);
   registerPostRoutes(app, options.db, page, options.config);
+  registerHistoryRoutes(app, options.db, authorAuth, page);
   registerStaticRoutes(app, options.config.dataDir);
 
   app.addHook('onSend', async (request, reply, payload) => {

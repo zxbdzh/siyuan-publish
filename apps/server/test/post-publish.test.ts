@@ -207,7 +207,7 @@ it('整棵子树发布后逐篇生成文章，地址暂用文档 ID', async () =
   const result = await finished(batch.jobId);
   expect(result.state).toBe('done');
   expect(result.posts).toEqual(docs.map((doc) => ({
-    documentId: doc.id, alias: doc.id, url: expect.stringMatching(new RegExp(`/blog/${doc.id}$`)),
+    documentId: doc.id, alias: doc.id, revisionId: expect.any(String), url: expect.stringMatching(new RegExp(`/blog/${doc.id}$`)),
   })));
   expect(posts()).toEqual([
     { documentId: rootId, alias: rootId, status: 'active', withdrawnAt: null, title: '技术笔记', revisionState: 'active' },
@@ -227,7 +227,7 @@ it('父目录草稿后再次发布，子树文章撤下，根文档自己的文�
   expect((await upload(second)).statusCode).toBe(202);
   const result = await finished(second.jobId);
   expect(result.state).toBe('done');
-  expect(result.posts).toEqual([{ documentId: rootId, alias: rootId, url: expect.any(String) }]);
+  expect(result.posts).toEqual([{ documentId: rootId, alias: rootId, revisionId: expect.any(String), url: expect.any(String) }]);
   const rows = posts();
   expect(rows.find((row) => row.documentId === childId)).toMatchObject({ status: 'withdrawn', revisionState: 'withdrawn' });
   expect(rows.find((row) => row.documentId === grandId)).toMatchObject({ status: 'withdrawn' });

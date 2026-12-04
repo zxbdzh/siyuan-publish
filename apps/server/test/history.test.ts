@@ -1,0 +1,256 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildApp } from '../src/app.js';
+import type { Config } from '../src/config.js';
+import { openDatabase, type AppDatabase } from '../src/db.js';
+import { hashToken, randomToken } from '../src/http/auth-tokens.js';
+
+const origin = 'https://publish.example.test';
+const notebookId = '20261204120000-book001';
+const docA = '20261204120000-doca001';
+const docB = '20261204120000-docb001';
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const pngOld = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6ioAAAAASUVORK5CYII=', 'base64');
+const pngNew = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+let dataDir: string;
+let app: ReturnType<typeof buildApp>;
+let db: AppDatabase;
+let cookie: string;
+let device: ReturnType<typeof addDevice>;
+
+function addDevice() {
+  const id = randomUUID();
+  const token = randomToken();
+  db.prepare('INSERT INTO devices (id, name, platform, token_hash, authorized_at) VALUES (?, ?, ?, ?, ?)')
+    .run(id, '合成设备', 'test', hashToken(token), Date.now());
+  return { id, authorization: `Bearer ${token}` };
+}
+
+type Doc = { id: string; title: string; hpath: string; body: Buffer; assets: Array<{ path: string; bytes: Buffer; mime: string }> };
+
+function doc(id: string, title: string, text: string, assets: Doc['assets'] = []): Doc {
+  const image = assets[0] ? `<img src="${assets[0].path}" alt="配图">` : '';
+  return { id, title, hpath: `/技术笔记/${title}`, body: Buffer.from(`<p>${text}</p>${image}`), assets };
+}
+
+function manifest(docs: readonly Doc[], jobId = randomUUID()) {
+  return {
+    protocol: 1, jobId, deviceId: device.id, deviceEpoch: 0, kind: 'post',
+    target: { documentId: docA, notebookId, scope: 'tree', rootPath: '/技术笔记' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: docs.map((entry) => ({
+      documentId: entry.id, title: entry.title, hpath: entry.hpath, htmlPath: `docs/${entry.id}.html`,
+      digest: digest(entry.body), sourceUpdatedAt: 1000,
+      assets: entry.assets.map((asset) => ({ path: asset.path, size: asset.bytes.length,
+        hash: digest(asset.bytes), mime: asset.mime })),
+    })),
+  };
+}
+
+function upload(manifestValue: ReturnType<typeof manifest>, docs: readonly Doc[]) {
+  const boundary = `history-test-${randomUUID()}`;
+  const parts = docs.flatMap((entry) => [
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="docs/${entry.id}.html"\r\nContent-Type: text/html\r\n\r\n`),
+    entry.body, Buffer.from('\r\n'),
+    ...entry.assets.map((asset) => Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${asset.path}"\r\nContent-Type: ${asset.mime}\r\n\r\n`),
+      asset.bytes, Buffer.from('\r\n'),
+    ])),
+  ]);
+  const payload = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifestValue)}\r\n`),
+    ...parts, Buffer.from(`--${boundary}--\r\n`),
+  ]);
+  return app.inject({ method: 'POST', url: '/api/publish/jobs', headers: {
+    'content-type': `multipart/form-data; boundary=${boundary}`, authorization: device.authorization,
+  }, payload });
+}
+
+async function finished(id: string) {
+  let data;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const response = await app.inject({ url: `/api/publish/jobs/${id}`, headers: { authorization: device.authorization } });
+    expect(response.statusCode).toBe(200);
+    data = response.json().data;
+    if (!['queued', 'running'].includes(data.state)) return data;
+    await delay(20);
+  }
+  throw new Error(`任务未结束：${JSON.stringify(data)}`);
+}
+
+async function publish(docs: readonly Doc[], jobId = randomUUID()) {
+  const batch = manifest(docs, jobId);
+  expect((await upload(batch, docs)).statusCode).toBe(202);
+  expect((await finished(batch.jobId)).state).toBe('done');
+  return batch.jobId;
+}
+
+async function seedStatic() {
+  await mkdir(join(dataDir, 'static/base/abc12345'), { recursive: true });
+  await writeFile(join(dataDir, 'static/base/abc12345/base.css'), 'body{}');
+  for (const name of ['daylight', 'midnight']) {
+    await mkdir(join(dataDir, `static/themes/${name}/abc12345`), { recursive: true });
+    await writeFile(join(dataDir, `static/themes/${name}/abc12345/theme.css`), ':root{}');
+  }
+  await writeFile(join(dataDir, 'static/manifest.json'), JSON.stringify({
+    base: 'base/abc12345/base.css',
+    themes: {
+      daylight: { url: 'themes/daylight/abc12345/theme.css', modes: ['light'] },
+      midnight: { url: 'themes/midnight/abc12345/theme.css', modes: ['dark'] },
+    },
+  }));
+}
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'siyuan-history-'));
+  await seedStatic();
+  db = await openDatabase(dataDir);
+  const config: Config = {
+    nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
+    siteUrl: origin, githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+  };
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false,
+    githubFetch: vi.fn<typeof fetch>(async (input) => String(input).includes('access_token')
+      ? Response.json({ access_token: 'fixture-access' }) : Response.json({ id: 42, login: 'author' })),
+  });
+  expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
+    setupToken: 'fixture-setup', githubLogin: 'author',
+  } })).statusCode).toBe(303);
+  const start = await app.inject('/auth/github');
+  const state = new URL(start.headers.location!).searchParams.get('state');
+  const result = await app.inject({ url: `/auth/github/callback?state=${state}&code=fixture-code`,
+    headers: { cookie: String(start.headers['set-cookie']).split(';')[0]! } });
+  cookie = [result.headers['set-cookie']].flat()
+    .find((value) => value?.startsWith('__Host-siyuan-session='))!.split(';')[0]!;
+  device = addDevice();
+  // 搜索与列表只统计落在已启用根目录内的文章；测试用根文档自身作为入口。
+  db.prepare(`INSERT INTO blog_roots (id, notebook_id, path, nav_name, sort_order, enabled, created_at, updated_at)
+    VALUES ('root-one', ?, ?, '技术笔记', 0, 1, 0, 0)`).run(notebookId, `/${docA}`);
+});
+
+afterEach(async () => {
+  await app.close();
+  db.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+function publicationOf(documentId: string): string {
+  return (db.prepare(`SELECT p.id FROM publications p JOIN documents d ON d.id = p.document_id
+    WHERE d.id = ?`).pluck().get(documentId)) as string;
+}
+
+function history(publicationId: string) {
+  return app.inject({ url: `/api/history/${publicationId}`, headers: { cookie } });
+}
+
+function restore(revisionId: string) {
+  return app.inject({ method: 'POST', url: `/api/history/${revisionId}/restore`,
+    headers: { cookie, origin, 'content-type': 'application/json' }, payload: {} });
+}
+
+it('发布历史按版本倒序列出，未登录不可读取', async () => {
+  await publish([doc(docA, '文章甲', '第一版正文')]);
+  await publish([doc(docA, '文章甲', '第二版正文')]);
+  const publicationId = publicationOf(docA);
+
+  expect((await app.inject(`/api/history/${publicationId}`)).statusCode).toBe(401);
+  const response = await history(publicationId);
+  expect(response.statusCode).toBe(200);
+  const { revisions, retention } = response.json().data;
+  expect(retention).toBe(20);
+  expect(revisions.map((row: { seq: number; isCurrent: boolean }) => [row.seq, row.isCurrent]))
+    .toEqual([[2, true], [1, false]]);
+  expect((await app.inject('/api/history/00000000-0000-4000-8000-000000000000')).statusCode).toBe(401);
+  expect((await app.inject({ url: `/api/history/${randomUUID()}`, headers: { cookie } })).statusCode).toBe(404);
+});
+
+it('恢复生成新版本并把阅读页切回旧正文，评论保持不动', async () => {
+  await publish([doc(docA, '文章甲', '第一版正文')]);
+  await publish([doc(docA, '文章甲', '第二版正文')]);
+  const publicationId = publicationOf(docA);
+  const oldRevision = (await history(publicationId)).json().data.revisions[1].id as string;
+
+  // 评论不属于发布版本，恢复前后都应保留。
+  db.prepare(`INSERT INTO comments (id, publication_id, nickname, body, status, created_at)
+    VALUES (?, ?, '访客', '旧评论', 'approved', ?)`).run(randomUUID(), publicationId, Date.now());
+
+  const response = await restore(oldRevision);
+  expect(response.statusCode).toBe(200);
+  expect(response.json().data).toMatchObject({ publicationId, revisionId: expect.any(String) });
+  const restoredRevision = response.json().data.revisionId as string;
+  expect(restoredRevision).not.toBe(oldRevision);
+
+  const page = await app.inject(`/blog/${docA}`);
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('第一版正文');
+  expect(page.body).not.toContain('第二版正文');
+
+  // 恢复是成功发布事件，历史里新增一条当前版本。
+  const revisions = (await history(publicationId)).json().data.revisions as Array<{ seq: number; isCurrent: boolean }>;
+  expect(revisions.map((row) => [row.seq, row.isCurrent])).toEqual([[3, true], [2, false], [1, false]]);
+  expect((db.prepare('SELECT auto_update_paused FROM posts WHERE publication_id = ?').pluck().get(publicationId))).toBe(1);
+  expect((db.prepare('SELECT COUNT(*) FROM comments WHERE publication_id = ?').pluck().get(publicationId))).toBe(1);
+
+  // 当前版本不能再次恢复，未知版本返回 404。
+  expect((await restore(restoredRevision)).statusCode).toBe(409);
+  expect((await restore(randomUUID())).statusCode).toBe(404);
+});
+
+it('恢复版本后附件按该版本的资源地址可读，搜索索引跟随恢复正文', async () => {
+  const old = doc(docA, '文章甲', '旧图正文', [{ path: 'assets/old.png', bytes: pngOld, mime: 'image/png' }]);
+  await publish([old]);
+  const fresh = doc(docA, '文章甲', '新图正文', [{ path: 'assets/new.png', bytes: pngNew, mime: 'image/png' }]);
+  await publish([fresh]);
+  const publicationId = publicationOf(docA);
+  const oldRevision = (await history(publicationId)).json().data.revisions[1].id as string;
+
+  expect((await restore(oldRevision)).statusCode).toBe(200);
+  const page = await app.inject(`/blog/${docA}`);
+  expect(page.body).toContain('旧图正文');
+  const assetPath = /\/assets\/[0-9a-f]{64}\/[^"']+/.exec(page.body)?.[0];
+  expect(assetPath).toBeTruthy();
+  expect((await app.inject(assetPath!)).statusCode).toBe(200);
+  const results = await app.inject('/search?q=' + encodeURIComponent('旧图正文'));
+  expect(results.body).toContain('文章甲');
+});
+
+it('历史版本预览只对作者开放，预览页的附件按作者会话放行', async () => {
+  await publish([doc(docA, '文章甲', '旧图正文', [{ path: 'assets/old.png', bytes: pngOld, mime: 'image/png' }])]);
+  await publish([doc(docA, '文章甲', '新图正文', [{ path: 'assets/new.png', bytes: pngNew, mime: 'image/png' }])]);
+  const publicationId = publicationOf(docA);
+  const oldRevision = (await history(publicationId)).json().data.revisions[1].id as string;
+
+  expect((await app.inject(`/admin/history/${oldRevision}/preview`)).statusCode).toBe(401);
+  const preview = await app.inject({ url: `/admin/history/${oldRevision}/preview`, headers: { cookie } });
+  expect(preview.statusCode).toBe(200);
+  expect(preview.headers['x-robots-tag']).toBe('noindex');
+  expect(preview.body).toContain('旧图正文');
+  expect(preview.body).not.toContain('新图正文');
+  const previewAsset = /\/assets\/[0-9a-f]{64}\/[^"']+\?preview=[0-9a-f-]{36}/.exec(preview.body)?.[0];
+  expect(previewAsset).toBeTruthy();
+  // 没有作者会话时，带版本参数的附件仍不可读。
+  expect((await app.inject(previewAsset!)).statusCode).toBe(404);
+  expect((await app.inject({ url: previewAsset!, headers: { cookie } })).statusCode).toBe(200);
+});
+
+it('整篇恢复按发布任务把这一批文章一起回退', async () => {
+  const job = randomUUID();
+  await publish([doc(docA, '文章甲', '甲第一版'), doc(docB, '文章乙', '乙第一版')], job);
+  await publish([doc(docA, '文章甲', '甲第二版'), doc(docB, '文章乙', '乙第二版')], randomUUID());
+
+  const response = await app.inject({ method: 'POST', url: `/api/history/batches/${job}/restore`,
+    headers: { cookie, origin, 'content-type': 'application/json' }, payload: {} });
+  expect(response.statusCode).toBe(200);
+  expect(response.json().data.restored).toHaveLength(2);
+  expect((await app.inject(`/blog/${docA}`)).body).toContain('甲第一版');
+  expect((await app.inject(`/blog/${docB}`)).body).toContain('乙第一版');
+
+  const unavailable = await app.inject({ method: 'POST', url: `/api/history/batches/${randomUUID()}/restore`,
+    headers: { cookie, origin, 'content-type': 'application/json' }, payload: {} });
+  expect(unavailable.statusCode).toBe(409);
+});

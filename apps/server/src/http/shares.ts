@@ -47,6 +47,10 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     JOIN publications p ON p.id = r.publication_id AND p.kind = 'post' AND p.current_revision_id = r.id
     JOIN posts po ON po.publication_id = p.id AND po.status = 'active'
     WHERE a.hash = ? LIMIT 1`);
+  // 作者预览历史版本时，只按该版本引用的资源放行，不改变匿名读取的当前版本边界。
+  const findRevisionAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
+    FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
+    WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
   const revoke = db.prepare('UPDATE shares SET revoked_at = COALESCE(revoked_at, ?) WHERE publication_id = ?');
 
   app.get<{ Params: { shortId: string } }>('/p/:shortId', async (request, reply) => {
@@ -65,17 +69,19 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     }));
   });
 
-  app.get<{ Params: { hash: string; filename: string }; Querystring: { share?: unknown } }>(
+  app.get<{ Params: { hash: string; filename: string }; Querystring: { share?: unknown; preview?: unknown } }>(
     '/assets/:hash/:filename', async (request, reply) => {
       const { hash, filename } = request.params;
-      const { share } = request.query;
+      const { share, preview } = request.query;
       privateResponse(reply).header('content-security-policy', "default-src 'none'; sandbox");
       const missing = () => reply.code(404).type('text/plain; charset=utf-8').send('资源不可用');
       if (!sha256HexSchema.safeParse(hash).success) return missing();
-      // 带凭据时只按分享授权，未撤销即拒绝；不带凭据时按在线文章授权。
+      // 带凭据时只按分享授权，未撤销即拒绝；历史预览需要作者会话；不带凭据时按在线文章授权。
       const asset = typeof share === 'string'
         ? (shortIdPattern.test(share) ? findAsset.get(share, Date.now(), hash) : undefined)
-        : findPostAsset.get(hash);
+        : typeof preview === 'string' && /^[0-9a-f-]{36}$/.test(preview) && authorAuth.getAuthor(request)
+          ? findRevisionAsset.get(preview, hash)
+          : findPostAsset.get(hash);
       const resolved = asset as { mime: string; storageKey: string; size: number } | undefined;
       if (!resolved) return missing();
       let file;

@@ -175,12 +175,12 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     } else if (!hasBody) {
       removeInteractions(db, publicationId);
     }
-    return { documentId: doc.documentId, alias };
+    return { documentId: doc.documentId, alias, revisionId: revisionId ?? null };
   });
 
   /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
   const finishPosts = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
-    posts: Array<{ documentId: string; alias: string }>) => {
+    posts: Array<{ documentId: string; alias: string; revisionId?: string | null }>) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) {
       failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', now, job.id);
@@ -213,7 +213,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   }
 
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
-    const posts: Array<{ documentId: string; alias: string }> = [];
+    const posts: Array<{ documentId: string; alias: string; revisionId?: string | null }> = [];
     for (const doc of manifest.documents) {
       try {
         const html = await preparePost(job, manifest, folder, doc);
