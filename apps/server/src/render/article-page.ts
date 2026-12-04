@@ -20,8 +20,6 @@ export type ArticlePageOptions = {
   siteName?: string | undefined;
   showSiteName?: boolean;
   unavailableText?: string;
-  /** 错误页显示的状态码，如 404、410；仅在 html 为 null 时展示。 */
-  errorCode?: string;
   beforeArticle?: string;
   afterArticle?: string;
   /** 首页或目录的站点内容，由服务端模板生成。 */
@@ -94,21 +92,14 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .unavailable-page .theme-toggle { flex: none; border-radius: 0; border-color: var(--unavailable-ink); }
 .unavailable { box-sizing: border-box; flex: 1; display: grid; place-items: center;
   padding: clamp(1.75rem, 5vw, 3rem) clamp(1.25rem, 4vw, 2rem); }
-/* 分栏像一张带状态印记的纸页；所有颜色取当前主题，默认主题也保留清晰的硬边与阴影。 */
-.unavailable-panel { display: flex; inline-size: 100%; max-inline-size: 46rem;
+/* 状态码不写在页面上，改由标题承担视觉重心，顶部强调条保留粗野主义的版面感。 */
+.unavailable-panel { box-sizing: border-box; inline-size: 100%; max-inline-size: 34rem;
+  padding: clamp(1.75rem, 4vw, 2.75rem);
   border: 1.5px solid var(--unavailable-ink); box-shadow: 6px 6px 0 var(--unavailable-ink);
+  border-block-start: .5rem solid var(--unavailable-accent);
   background: var(--b3-theme-background, #fff); }
-.unavailable-code { box-sizing: border-box; flex: 0 0 38%; display: flex; flex-direction: column; justify-content: center;
-  padding: 2.5rem 1.75rem; border-inline-end: 1.5px solid var(--unavailable-ink);
-  background: var(--b3-theme-surface, #f0f1f2); color: var(--unavailable-accent);
-  font: 800 clamp(5rem, 13vw, 7.5rem)/1 ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  letter-spacing: -.08em; text-align: center; }
-.unavailable-code::after { content: ""; block-size: .6rem; margin-block-start: 1.5rem;
-  background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 7px); }
-.unavailable-content { flex: 1; min-inline-size: 0; padding: clamp(1.75rem, 4vw, 3rem);
-  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
-.unavailable .article-title { margin: 0 0 1rem; font-size: clamp(1.65rem, 3vw, 2rem); line-height: 1.35;
-  color: var(--b3-theme-on-background, #1f2328); overflow-wrap: anywhere; }
+.unavailable .article-title { margin: 0 0 1rem; font-size: clamp(1.9rem, 4vw, 2.4rem); font-weight: 800;
+  line-height: 1.3; color: var(--b3-theme-on-background, #1f2328); overflow-wrap: anywhere; }
 .unavailable p { margin: 0; max-inline-size: 24em; font-size: .95rem; line-height: 1.85;
   color: var(--b3-theme-on-background, #1f2328); overflow-wrap: anywhere; }
 /* 用主题正文色与底色反相，兼顾 Neo 暗色强调色和默认主题的按钮对比度。 */
@@ -121,14 +112,6 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .unavailable-home:hover { text-decoration: underline; text-underline-offset: .25em; }
 .unavailable-home:active { transform: translate(2px, 2px); box-shadow: none; }
 .unavailable-home:focus-visible { outline: 3px solid var(--unavailable-accent); outline-offset: 5px; }
-@media (max-width: 36rem) {
-  .unavailable-panel { flex-direction: column; max-inline-size: 26rem; }
-  .unavailable-code { flex-basis: auto; padding: 1.75rem; font-size: 6rem;
-    border-inline-end: 0; border-block-end: 1.5px solid var(--unavailable-ink); }
-  .unavailable-code::after { margin-block-start: 1rem; block-size: .4rem; }
-  .unavailable-content { padding: 1.75rem; }
-  .unavailable-home { margin-block-start: 1.5rem; }
-}
 /* 博客区块的卡片式层级：用主题变量保持亮暗一致，不引入独立配色。 */
 .blog-section { margin-block: 2rem; }
 .blog-section > h2 { font-size: .78rem; font-weight: 650; text-transform: uppercase; letter-spacing: .12em;
@@ -240,16 +223,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const bar = `<header class="site-bar"><a class="site-name" href="/">${escapeHtml(options.showSiteName && options.siteName ? options.siteName : '返回首页')}</a>${toggle}</header>`;
 
   const unavailable = options.html === null && options.listing === undefined;
-  const unavailableCode = options.errorCode ? `<div class="unavailable-code" aria-label="HTTP ${escapeHtml(options.errorCode)}">${escapeHtml(options.errorCode)}</div>` : '';
   const main = unavailable
     ? `<main class="unavailable" aria-labelledby="unavailable-title">
   <section class="unavailable-panel">
-    ${unavailableCode}
-    <div class="unavailable-content">
-      <h1 class="article-title" id="unavailable-title">${title}</h1>
-      <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
-      <a class="unavailable-home" href="/">返回首页</a>
-    </div>
+    <h1 class="article-title" id="unavailable-title">${title}</h1>
+    <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
+    <a class="unavailable-home" href="/">返回首页</a>
   </section>
 </main>`
     : `<main class="article-wrap">

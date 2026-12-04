@@ -362,7 +362,7 @@ it('未知文章地址返回可读的 404 页面', async () => {
   expect(page.body).toContain('data-theme-mode');
 });
 
-it('已撤下的文章地址返回带状态说明的 410 页面', async () => {
+it('已撤下的文章地址返回 410 页面，但页面上不展示状态码', async () => {
   const batch = manifest([docs[1]!]);
   textById.set(childId, '第一章正文');
   expect((await upload(batch)).statusCode).toBe(202);
@@ -373,6 +373,7 @@ it('已撤下的文章地址返回带状态说明的 410 页面', async () => {
   const page = await app.inject(`/blog/${alias}`);
   expect(page.statusCode).toBe(410);
   expect(page.body).toContain('文章已撤下');
-  expect(page.body).toContain('410');
+  // 状态码只体现在 HTTP 响应里，阅读页给访客看的是文案。
+  expect(page.body).not.toContain('unavailable-code');
   expect(page.body).toContain('返回首页');
 });

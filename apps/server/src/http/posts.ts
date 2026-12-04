@@ -49,7 +49,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const nonce = publicPage(reply);
     const root = discovery.roots().find((entry) => entry.id === request.params.id);
     if (!root) return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '目录不可用', html: null,
-      unavailableText: '这个目录尚未启用或已停用。', showSiteName: true, errorCode: '404',
+      unavailableText: '这个目录尚未启用或已停用。', showSiteName: true,
     }));
     const tree = blogTree(discovery.entries().filter((entry) => discovery.coveredBy(entry, root)));
     return reply.send(renderArticlePage({ ...page, nonce, title: root.navName, html: null, showSiteName: true,
@@ -67,11 +67,11 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       // 只有明确撤下才返回 410；草稿、未知地址仍是 404。
       if (status === 'withdrawn') {
         return reply.code(410).send(renderArticlePage({ ...page, nonce, title: '文章已撤下', html: null, showSiteName: true,
-          unavailableText: '这篇文章已由作者撤下，不再对外提供。', errorCode: '410',
+          unavailableText: '这篇文章已由作者撤下，不再对外提供。',
         }));
       }
       return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '文章不可用', html: null, showSiteName: true,
-        unavailableText: '这篇文章尚未发布或地址有误。', errorCode: '404',
+        unavailableText: '这篇文章尚未发布或地址有误。',
       }));
     }
     if (!post.indexable) reply.header('x-robots-tag', 'noindex');
