@@ -492,7 +492,7 @@ sequenceDiagram
 ### 6.4 防覆盖与设备接管
 
 - 站点级 `publish_state.epoch` 单调递增；每次自动发布设备接管时递增，并把新设备 ID 和当前 epoch 写入 `publish_state`。
-- 自动任务在创建时记录 `device_epoch`；提交事务检查 `device_epoch = publish_state.epoch`，旧 epoch 任务拒绝提交（D96、D100、D104、D108）。
+- 自动任务在创建时记录 `device_epoch`；提交事务检查 `device_epoch = publish_state.epoch`，旧 epoch 任务拒绝提交并返回 `EPOCH_STALE`（D96、D100、D104、D108）。
 - 手动发布在入队时由服务端盖上当前 `publish_epoch`，因此其他设备仍可手动操作；但仍受下面的基线冲突检查约束。
 - 同一发布对象再有 `base_revision_id` 检查：若当前版本已不是基线，且当前版本的 `source_updated_at` 更新，则判定冲突，要求手动重试。
 - 手动发布携带当前 epoch，不受自动发布接管影响；但仍受基线冲突检查。
