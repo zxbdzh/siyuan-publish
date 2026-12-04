@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
 import { authenticateDevice } from './device-auth.js';
+import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
 
 const jobIdSchema = z.string().uuid();
@@ -21,7 +22,7 @@ function fail(request: FastifyRequest, reply: FastifyReply, status: number, code
 }
 
 export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string,
-  siteUrl: string | undefined, startJobs: () => void): void {
+  siteUrl: string | undefined, startJobs: () => void, retention: RetentionOptions): void {
   const root = join(dataDir, 'uploads');
   const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
   const byOwner = db.prepare(`SELECT j.id AS jobId, j.state, j.digest, j.publication_id AS publicationId,
@@ -64,6 +65,14 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       }
       const key = keySchema.optional().safeParse(request.headers['idempotency-key']);
       if (!key.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '幂等键格式无效。');
+
+      // 先清理超出保留数的历史；仍不足时拒绝受理，线上版本不受影响（D66、D91）。
+      if (await freeSpace(dataDir) < retention.minFreeSpace) {
+        pruneHistory(db, retention.historyRetention);
+        if (await freeSpace(dataDir) < retention.minFreeSpace) {
+          return fail(request, reply, 507, 'SPACE_INSUFFICIENT', '磁盘空间不足，请清理后重试。');
+        }
+      }
 
       await mkdir(root, { recursive: true });
       const staging = await mkdtemp(join(root, '.receiving-'));

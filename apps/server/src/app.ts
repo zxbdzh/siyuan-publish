@@ -17,6 +17,7 @@ import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
 import { registerShareJobs } from './publish/share-jobs.js';
+import { DEFAULT_HISTORY_RETENTION, DEFAULT_MIN_FREE_SPACE } from './publish/retention.js';
 import { readStaticManifest } from './static-assets.js';
 import { isSetupComplete, registerSetupRoutes } from './http/setup.js';
 
@@ -65,8 +66,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
   registerBlogRootRoutes(app, options.db, authorAuth);
-  const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir);
-  registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs);
+  const retention = {
+    historyRetention: options.config.historyRetention ?? DEFAULT_HISTORY_RETENTION,
+    minFreeSpace: options.config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE,
+  };
+  const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir, retention);
+  registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs, retention);
   registerPublishPreviewRoutes(app, options.db);
   // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。
   const page = {

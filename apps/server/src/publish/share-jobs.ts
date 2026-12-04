@@ -8,6 +8,7 @@ import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
 import { isPostInScope, postRevisionDigest } from './post-diff.js';
+import { freeSpace, pruneFailedUploads, pruneHistory, type RetentionOptions } from './retention.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 
@@ -17,7 +18,8 @@ type CurrentShare = { publicationId: string; revisionId: string; digest: string;
 type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
   revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null };
 
-export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string) {
+export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string,
+  retention: RetentionOptions) {
   const store = createAssetStore(db, dataDir);
   const next = db.prepare(`SELECT id, device_id AS deviceId, device_epoch AS deviceEpoch, digest, payload_path AS payloadPath
     FROM publish_jobs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1`);
@@ -288,6 +290,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   async function execute(job: QueuedJob) {
     const folder = join(dataDir, 'uploads', job.id);
     try {
+      // 磁盘写满时先保留线上版本，任务失败等待作者清理后重试。
+      if (await freeSpace(dataDir) < retention.minFreeSpace) {
+        failed.run('SPACE_INSUFFICIENT', '磁盘空间不足，请清理后重试。', Date.now(), job.id);
+        return;
+      }
       if (job.payloadPath !== `uploads/${job.id}`) throw new Error('发布任务缺少已接收的上传。');
       const manifest = publishManifestSchema.parse(JSON.parse(await readFile(join(folder, 'manifest.json'), 'utf8')));
       const { jobId, ...contents } = manifest;
@@ -319,6 +326,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         app.log.warn({ err: error, jobId: job.id }, '清理发布上传失败');
       }
     }
+    // 每次任务结束后按保留数清理旧版本，当前版本始终保留。
+    pruneHistory(db, retention.historyRetention);
   }
 
   let running: Promise<void> | undefined;
@@ -339,6 +348,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
 
   app.addHook('onReady', async () => {
     const now = Date.now();
+    // 失败任务的上传内容只保留有限时间，避免长期占用磁盘。
+    await pruneFailedUploads(db, dataDir);
     // 重启时正在执行的任务重放是幂等的：正文摘要相同不会新建版本，已提交的篇按 no-op 处理。
     // 只自动重排有限次数，反复崩溃的任务留给作者手动重试（D100）。
     db.prepare(`UPDATE publish_jobs SET state = 'queued', updated_at = ?

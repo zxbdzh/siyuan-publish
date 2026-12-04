@@ -446,6 +446,60 @@ it('反复中断的任务不自动重放，等待手动重试', async () => {
     .toMatchObject({ state: 'interrupted', errorCode: 'INTERNAL_ERROR' });
 });
 
+it('发布历史只保留配置的版本数，当前版本始终保留', async () => {
+  config = { ...config, historyRetention: 2 };
+  await app.close();
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+
+  let base: string | null = null;
+  for (const text of ['第一版', '第二版', '第三版']) {
+    const manifest = fixture(base);
+    const body = Buffer.from(`<p>${text}</p>`);
+    manifest.documents[0]!.digest = digest(body);
+    expect((await upload(manifest, [{ ...files[0]!, bytes: body }, files[1]!])).statusCode).toBe(202);
+    const result = await finished(manifest.jobId);
+    expect(result.state).toBe('done');
+    base = result.revisionId;
+  }
+
+  // 清理发生在任务收尾，轮询等待它落地。
+  const count = () => db.prepare(`SELECT COUNT(*) FROM revisions r JOIN publications p ON p.id = r.publication_id
+    WHERE p.kind = 'share' AND p.document_id = ?`).pluck().get(documentId);
+  await expect.poll(count).toBe(2);
+  const latest = db.prepare(`SELECT r.seq, r.html FROM revisions r JOIN publications p ON p.id = r.publication_id
+    WHERE p.kind = 'share' AND p.document_id = ? ORDER BY r.seq DESC LIMIT 1`).get(documentId);
+  expect(latest).toMatchObject({ seq: 3, html: '<p>第三版</p>' });
+});
+
+it('数据目录空间不足时拒绝发布，线上版本不变', async () => {
+  const first = fixture();
+  expect((await upload(first)).statusCode).toBe(202);
+  const published = await finished(first.jobId);
+  expect(published.state).toBe('done');
+
+  config = { ...config, minFreeSpace: Number.MAX_SAFE_INTEGER };
+  await app.close();
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  const rejected = await upload(fixture());
+  expect(rejected.statusCode).toBe(507);
+  expect(rejected.json().code).toBe('SPACE_INSUFFICIENT');
+  expect((await app.inject(new URL(published.shareUrl).pathname)).body).toContain('合成文档');
+});
+
+it('启动时清理超过保留期的失败上传', async () => {
+  const jobId = randomUUID();
+  await queueJob(jobId, html, 'failed');
+  db.prepare('UPDATE publish_jobs SET updated_at = ? WHERE id = ?')
+    .run(Date.now() - 8 * 24 * 60 * 60 * 1000, jobId);
+
+  await app.close();
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  await app.ready();
+  expect(db.prepare('SELECT payload_path AS payloadPath FROM publish_jobs WHERE id = ?').get(jobId))
+    .toEqual({ payloadPath: null });
+  expect(await readdir(join(dataDir, 'uploads'))).not.toContain(jobId);
+});
+
 it('博客文章的附件可以匿名读取，文章撤下后立即失效', async () => {
   const articleHtml = Buffer.from('<p>文章正文</p><img src="assets/pixel.png" alt="图">');
   const postManifest = {

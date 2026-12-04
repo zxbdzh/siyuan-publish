@@ -19,6 +19,9 @@ const envSchema = z.object({
   CODE_DARK_THEME: z.string().min(1).default('base16/dracula'),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
   GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  // 发布历史保留版本数；空间不足时先清理更早的版本（D33、D66）。
+  HISTORY_RETENTION: z.coerce.number().int().min(1).max(1_000).default(20),
+  MIN_FREE_SPACE_MB: z.coerce.number().int().min(0).default(256),
 });
 
 export type Config = {
@@ -40,6 +43,10 @@ export type Config = {
   publicTags?: string[] | undefined;
   githubClientId: string | undefined;
   githubClientSecret: string | undefined;
+  /** 每个发布对象保留的版本数；当前版本始终保留。 */
+  historyRetention?: number | undefined;
+  /** 数据目录最低可用空间（字节）。 */
+  minFreeSpace?: number | undefined;
 };
 
 /** 启动时一次性解析环境变量，错误信息直接指出缺哪项，避免运行到一半才失败。 */
@@ -67,5 +74,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicTags: parsed.data.BLOG_PUBLIC_TAGS.split(',').map((tag) => tag.trim()).filter(Boolean),
     githubClientId: parsed.data.GITHUB_CLIENT_ID,
     githubClientSecret: parsed.data.GITHUB_CLIENT_SECRET,
+    historyRetention: parsed.data.HISTORY_RETENTION,
+    minFreeSpace: parsed.data.MIN_FREE_SPACE_MB * 1024 * 1024,
   };
 }
