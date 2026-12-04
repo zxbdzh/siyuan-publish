@@ -148,6 +148,8 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .protyle-wysiwyg img { max-inline-size: 100%; height: auto; }
 .protyle-wysiwyg .table-scroll { overflow-x: auto; }
 .protyle-wysiwyg .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* 思源只给 KaTeX 行加了左侧弹性占位；没有右侧占位时整条公式会被推到行尾，补对称占位让它居中。 */
+.protyle-wysiwyg .katex-display > .katex > .katex-html::after { content: ""; flex: 1; }
 /* 思源编辑器里代码块的换行和任务框靠内联样式与 SVG，导出后需要补等价样式。 */
 .protyle-wysiwyg .code-block .hljs > div:last-child { display: block; white-space: pre-wrap;
   word-break: break-word; }
