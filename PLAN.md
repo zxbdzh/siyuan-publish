@@ -463,6 +463,22 @@ siyuan-publish/
 - ✅ `pnpm test` 193 项、`typecheck`、`lint`、`build` 通过。
 - 残留风险（不阻塞验收）：限流与登录挂起表均为单实例内存，重启清空，多实例部署需在反向代理层补充全局限流；`request.ip` 的可信度依赖部署时的受信任代理配置（M5-8 说明）；未做自动化渗透测试与依赖漏洞扫描。
 
+### M5-8 执行记录（2026-12-05）
+
+**交付：**
+
+- `docs/deployment.md`：首次部署、思源静态资源导入、初始化、反向代理、环境变量、日常运维、备份与隔离恢复切换、升级与回滚、故障排查、安全清单。
+- `deploy/docker-compose.yml` 改为回环端口 + `env_file` + 健康检查 + bind mount；新增 `deploy/nginx.conf.example`、`deploy/Caddyfile.example`，两者均避免把查询串写进访问日志。
+- README 更新项目现状、部署入口与插件能力；`.env.example` 补齐 `TRUST_PROXY_CIDRS`、`HISTORY_RETENTION`、`MIN_FREE_SPACE_MB`。
+- 实现 `TRUST_PROXY_CIDRS`：只有来自受信任网段的 `X-Forwarded-For` 才用于 `request.ip`。否则反向代理后所有请求会被当成同一来源，登录与搜索限流会误伤整站（DESIGN 15.2）。
+
+**验收：**
+
+- 本机 `docker build -f docker/Dockerfile -t siyuan-publish:m5-8 .` 成功；镜像内含 `dist/cli/import-static.js`、`dist/cli/restore.js` 与 `assets/neo-brutalism`。
+- 容器启动后 `/healthz` 返回 `status=ok`、`database=ok`；未初始化时 `/` 302 到 `/setup`；用日志中的 Setup 令牌完成初始化后 `/` 返回 200。
+- ✅ `pnpm test`（含受信任代理测试）、`typecheck`、`lint`、`build` 通过。
+- 未验证：ARM64 镜像构建、真实域名 HTTPS 与反向代理、S3 真实服务、Docker Desktop 下的隔离恢复实例（`RESTORE_MODE` 强制回环，需 host 网络）；这些在手册第 10 节列为待演练项。
+
 ## 5. 测试策略
 
 ### 5.1 单元测试

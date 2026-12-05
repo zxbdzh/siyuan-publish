@@ -219,3 +219,14 @@ it('同一来源挂起的登录请求超限后拒绝新的登录', async () => {
   expect(blocked.statusCode).toBe(503);
   expect(blocked.body).toContain('登录请求过多');
 });
+
+it('配置受信任代理后按 X-Forwarded-For 区分来源，限额不再合并整站', async () => {
+  await app.close();
+  app = buildApp({ config: { ...config, trustProxy: ['127.0.0.1'] }, db, setupToken: 'test-setup-token',
+    logger: false, githubFetch });
+  const login = (ip: string) => app.inject({ url: '/auth/github', headers: { 'x-forwarded-for': ip } });
+  for (let i = 0; i < 8; i++) expect((await login('203.0.113.7')).statusCode).toBe(302);
+  expect((await login('203.0.113.7')).statusCode).toBe(503);
+  // 换一个来源照常可以发起登录，说明限流键取的是转发后的真实来源。
+  expect((await login('203.0.113.8')).statusCode).toBe(302);
+});

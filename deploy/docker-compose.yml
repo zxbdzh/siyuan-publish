@@ -3,20 +3,26 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: siyuan-publish:local
+    image: siyuan-publish:${IMAGE_TAG:-local}
+    # 只绑定回环地址，由同机反向代理对外提供 HTTPS。
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - .env
     environment:
       NODE_ENV: production
-      SITE_URL: ${SITE_URL:-https://publish.example.com}
-      # 未提供时仍可启动健康检查，初始化页面会提示缺少登录配置。
-      GITHUB_CLIENT_ID:
-      GITHUB_CLIENT_SECRET:
       DATA_DIR: /data
-      LOG_LEVEL: info
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # 反向代理在同机时打开；代理在容器内时改为对应网段。不要在直连公网时配置。
+      # TRUST_PROXY_CIDRS: 127.0.0.1/32,::1/128
     volumes:
-      - siyuan-publish-data:/data
+      # bind mount 便于直接查看和备份数据；宿主目录需 chown 1000:1000。
+      - ./data:/data
+    healthcheck:
+      # 镜像自带 Node 24，用内置 fetch 检查数据库状态。
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped
-
-volumes:
-  siyuan-publish-data:

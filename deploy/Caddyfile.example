@@ -1,0 +1,16 @@
+# Caddy 反向代理示例
+#
+# 应用侧配合设置：
+#   TRUST_PROXY_CIDRS=127.0.0.1/32,::1/128
+#   SITE_URL=https://publish.example.com
+#
+# Caddy 默认不写访问日志；如需开启，请确认日志不包含查询串
+# （/unsubscribe?token=、/auth/github/callback?code= 等是凭据）。
+
+publish.example.com {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-For {remote_host}
+    }
+}

@@ -46,6 +46,9 @@ const envSchema = z.object({
   S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
   // 隔离恢复实例：只监听本机、关闭插件发布和邮件通知，供切换前核对旧数据（M5-5）。
   RESTORE_MODE: z.enum(['true', 'false']).default('false'),
+  // 反向代理网段（逗号分隔的 CIDR）；只有来自这些地址的 X-Forwarded-For 才可信。
+  // 不配置时 request.ip 始终取直连地址，避免直连客户端伪造来源绕过限流。
+  TRUST_PROXY_CIDRS: z.string().default(''),
 });
 
 export type Config = {
@@ -96,6 +99,8 @@ export type Config = {
   s3ForcePathStyle?: boolean | undefined;
   /** 临时恢复实例：强制本机监听，关闭设备授权、插件发布和通知。 */
   restoreMode?: boolean | undefined;
+  /** 受信任的反向代理网段；用于从 X-Forwarded-For 还原真实来源。 */
+  trustProxy?: string[] | undefined;
 };
 
 /** 启动时一次性解析环境变量，错误信息直接指出缺哪项，避免运行到一半才失败。 */
@@ -146,5 +151,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     s3Prefix: parsed.data.S3_PREFIX,
     s3ForcePathStyle: parsed.data.S3_FORCE_PATH_STYLE === 'true',
     restoreMode: parsed.data.RESTORE_MODE === 'true',
+    trustProxy: parsed.data.TRUST_PROXY_CIDRS.split(',').map((entry) => entry.trim()).filter(Boolean),
   };
 }

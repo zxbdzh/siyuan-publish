@@ -64,6 +64,8 @@ function skipRequestLogging(url: string): boolean {
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const fastifyOptions: FastifyServerOptions = {
     logController: new LogController({ disableRequestLogging: (request) => skipRequestLogging(request.url) }),
+    // 位于反向代理后才信任 X-Forwarded-For；空列表时保持直连地址，防止伪造来源绕过限流。
+    ...(options.config.trustProxy?.length ? { trustProxy: options.config.trustProxy } : {}),
     genReqId: (request) => {
       const header = request.headers['x-request-id'];
       return typeof header === 'string' && header.length > 0 ? header : randomUUID();
