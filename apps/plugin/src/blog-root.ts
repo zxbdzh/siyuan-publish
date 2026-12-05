@@ -1,4 +1,5 @@
 // 思源文档树右键「设为博客根目录」的入口逻辑：只负责选出唯一来源并解析成站点可校验的参数。
+import { pluginError } from './message-error.js';
 
 const siyuanId = /^\d{14}-[a-z0-9]{7}$/;
 const sameOrigin = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } as const;
@@ -30,9 +31,9 @@ async function kernelJson(transport: typeof fetch, path: string, body: object): 
     ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) throw new Error('思源未能读取文档树信息。');
+  if (!response.ok) throw pluginError('errorSiyuanTreeInfoReadFailed', '思源未能读取文档树信息。');
   const result = await response.json() as { code?: unknown; data?: unknown } | null;
-  if (result?.code !== 0) throw new Error('思源未能读取文档树信息。');
+  if (result?.code !== 0) throw pluginError('errorSiyuanTreeInfoReadFailed', '思源未能读取文档树信息。');
   return result.data;
 }
 
@@ -47,27 +48,30 @@ function internalPath(value: unknown, documentId: string): string | undefined {
  * 来源以思源内核为准，不采用菜单事件的 path 快照（离屏元素不可靠）。
  * 笔记本取名称作导航名；文档取内部路径与标题末段。
  */
-export async function resolveBlogRootSource(target: DocTreeTarget, transport: typeof fetch = fetch): Promise<BlogRootSource> {
+export async function resolveBlogRootSource(target: DocTreeTarget, transport: typeof fetch = fetch,
+  unnamedTitle = '未命名文档'): Promise<BlogRootSource> {
   if (target.kind === 'notebook') {
     const data = await kernelJson(transport, '/api/notebook/lsNotebooks', {}) as
       { notebooks?: Array<{ id?: unknown; name?: unknown } | null> | null } | null;
     const notebook = data?.notebooks?.find((entry) => entry?.id === target.notebookId);
-    if (typeof notebook?.name !== 'string' || !notebook.name.trim()) throw new Error('思源未能确认该笔记本。');
+    if (typeof notebook?.name !== 'string' || !notebook.name.trim()) {
+      throw pluginError('errorSiyuanNotebookUnconfirmed', '思源未能确认该笔记本。');
+    }
     return { notebookId: target.notebookId, path: '/', navName: notebook.name.trim().slice(0, 100) };
   }
   const location = await kernelJson(transport, '/api/filetree/getPathByID', { id: target.id }) as
     { notebook?: unknown; path?: unknown } | null;
   const path = location?.notebook === target.notebookId ? internalPath(location.path, target.id) : undefined;
-  if (!path) throw new Error('思源未能确认该文档的内部路径');
+  if (!path) throw pluginError('errorSiyuanDocumentInternalPathUnconfirmed', '思源未能确认该文档的内部路径');
   const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', { id: target.id });
   const title = typeof hpath === 'string' ? hpath.split('/').filter(Boolean).at(-1)?.trim() : undefined;
-  return { notebookId: target.notebookId, path, navName: (title || '未命名文档').slice(0, 100) };
+  return { notebookId: target.notebookId, path, navName: (title || unnamedTitle).slice(0, 100) };
 }
 
 /** 确认页只接受站内路径，来源参数交由站点重新校验。 */
 export function blogRootConfirmUrl(origin: string, source: BlogRootSource): string {
   const site = URL.parse(origin);
-  if (!site) throw new Error('发布站地址无效。');
+  if (!site) throw pluginError('errorSiteAddressInvalid', '发布站地址无效。');
   const query = new URLSearchParams({ notebook: source.notebookId, path: source.path, name: source.navName });
   return `${site.origin}/admin/blog-roots?${query}`;
 }
@@ -84,6 +88,8 @@ export async function resolvePublishRoot(target: DocTreeTarget, transport: typeo
   }
   const source = await resolveBlogRootSource(target, transport);
   const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', { id: target.id });
-  if (typeof hpath !== 'string' || !hpath.startsWith('/')) throw new Error('思源未返回有效的文档路径。');
+  if (typeof hpath !== 'string' || !hpath.startsWith('/')) {
+    throw pluginError('errorSiyuanDocumentPathInvalid', '思源未返回有效的文档路径。');
+  }
   return { documentId: target.id, notebookId: target.notebookId, path: source.path, hpath };
 }

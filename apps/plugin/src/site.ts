@@ -1,4 +1,6 @@
 import type { PublishManifest } from '@siyuan-publish/shared';
+import type { MessageKey } from './i18n.js';
+import { PluginMessageError } from './message-error.js';
 import type { PreparedShare } from './publish.js';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -18,26 +20,29 @@ export type JobStatus = { state: 'queued' | 'running' }
   | { state: 'done'; posts: PostResult[] }
   | { state: 'failed'; errorCode: string };
 
-const messages: Record<string, string> = {
-  AUTH_REQUIRED: '设备授权无效，请重新绑定。',
-  DEVICE_REVOKED: '设备授权已撤销，请重新绑定。',
-  DEVICE_AUTHORIZATION_NOT_FOUND: '设备短码已失效，请重新获取。',
-  RATE_LIMITED: '设备授权请求过多，请稍后重试。',
-  INVALID_RESPONSE: '发布站返回了无法识别的响应，请检查站点地址。',
-  UNREACHABLE: '无法连接发布站，请检查站点地址和网络。',
-  INVALID_MANIFEST: '文档或附件不符合发布要求。',
-  UPLOAD_TOO_LARGE: '文档和附件超过发布限制，请减少附件后重试。',
-  EXPORT_FAILED: '发布站未能处理正文或附件，请检查文档后重试。',
-  EPOCH_STALE: '自动发布设备已切换，请重新发布。',
-  BASE_CONFLICT: '内容已被更新，请重新发布。',
-  PUBLISH_JOB_CONFLICT: '原上传内容已不可用，请重新发布。',
-  NOT_FOUND: '发布站尚未找到这条任务。',
-  POLL_TIMEOUT: '发布站仍在处理，可再次查询结果。',
+const siteMessages: Record<string, { key: MessageKey; fallback: string }> = {
+  AUTH_REQUIRED: { key: 'errorSiteAuthRequired', fallback: '设备授权无效，请重新绑定。' },
+  DEVICE_REVOKED: { key: 'errorSiteDeviceRevoked', fallback: '设备授权已撤销，请重新绑定。' },
+  DEVICE_AUTHORIZATION_NOT_FOUND: { key: 'errorSiteDeviceCodeExpired', fallback: '设备短码已失效，请重新获取。' },
+  RATE_LIMITED: { key: 'errorSiteRateLimited', fallback: '设备授权请求过多，请稍后重试。' },
+  INVALID_RESPONSE: { key: 'errorSiteInvalidResponse', fallback: '发布站返回了无法识别的响应，请检查站点地址。' },
+  UNREACHABLE: { key: 'errorSiteUnreachable', fallback: '无法连接发布站，请检查站点地址和网络。' },
+  INVALID_MANIFEST: { key: 'errorSiteInvalidManifest', fallback: '文档或附件不符合发布要求。' },
+  UPLOAD_TOO_LARGE: { key: 'errorSiteUploadTooLarge', fallback: '文档和附件超过发布限制，请减少附件后重试。' },
+  EXPORT_FAILED: { key: 'errorSiteExportFailed', fallback: '发布站未能处理正文或附件，请检查文档后重试。' },
+  EPOCH_STALE: { key: 'errorSiteEpochStale', fallback: '自动发布设备已切换，请重新发布。' },
+  BASE_CONFLICT: { key: 'errorSiteBaseConflict', fallback: '内容已被更新，请重新发布。' },
+  PUBLISH_JOB_CONFLICT: { key: 'errorSitePublishJobConflict', fallback: '原上传内容已不可用，请重新发布。' },
+  NOT_FOUND: { key: 'errorSiteNotFound', fallback: '发布站尚未找到这条任务。' },
+  POLL_TIMEOUT: { key: 'errorSitePollTimeout', fallback: '发布站仍在处理，可再次查询结果。' },
 };
 
-export class SiteError extends Error {
+export class SiteError extends PluginMessageError {
   constructor(readonly code: string) {
-    super(Object.hasOwn(messages, code) ? messages[code] : '发布站未能完成请求，请稍后重试。');
+    const message = siteMessages[code];
+    super(message?.key ?? 'errorSiteRequestFailed', undefined,
+      message?.fallback ?? '发布站未能完成请求，请稍后重试。');
+    this.name = 'SiteError';
   }
 }
 
@@ -48,7 +53,8 @@ export class PublishSite {
     const site = URL.parse(address.trim());
     if (!site || site.username || site.password || site.pathname !== '/' || site.search || site.hash ||
       (site.protocol !== 'https:' && !(site.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname)))) {
-      throw new Error('请输入发布站的 HTTPS 根地址（本机测试可用 HTTP）。');
+      throw new PluginMessageError('errorSiteAddressInvalid', undefined,
+        '请输入发布站的 HTTPS 根地址（本机测试可用 HTTP）。');
     }
     this.origin = site.origin;
   }

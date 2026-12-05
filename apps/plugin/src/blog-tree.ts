@@ -1,4 +1,5 @@
 // 文档树扫描：一次取出整本笔记本的文档，按内部路径前缀还原子树并继承草稿标记。
+import { pluginError } from './message-error.js';
 
 const siyuanId = /^\d{14}-[a-z0-9]{7}$/;
 const sameOrigin = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } as const;
@@ -66,15 +67,15 @@ export async function fetchBlogSiblingOrder(notebookId: string, rows: readonly B
       body: JSON.stringify({ notebook: notebookId, path: path === '/' ? path : `${path}.sy`, maxListCount: 0, showHidden: true }),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) throw new Error('思源未能读取同级文档顺序。');
+    if (!response.ok) throw pluginError('errorSiyuanSiblingOrderReadFailed', '思源未能读取同级文档顺序。');
     const result = await response.json() as { code?: unknown; data?: { files?: unknown } } | null;
-    if (result?.code !== 0 || !Array.isArray(result.data?.files)) throw new Error('思源未能读取同级文档顺序。');
+    if (result?.code !== 0 || !Array.isArray(result.data?.files)) throw pluginError('errorSiyuanSiblingOrderReadFailed', '思源未能读取同级文档顺序。');
     for (const [index, file] of (result.data.files as KernelRow[]).entries()) {
       if (typeof file?.id !== 'string' || typeof file.path !== 'string' ||
           !file.path.endsWith(`/${file.id}.sy`) || !wanted.delete(file.path)) continue;
       order.set(file.id, index);
     }
-    if (wanted.size) throw new Error('读取顺序时文档树已变化，请重新发布。');
+    if (wanted.size) throw pluginError('errorSiyuanDocumentTreeChanged', '读取顺序时文档树已变化，请重新发布。');
   }
   return order;
 }
@@ -89,9 +90,9 @@ async function fetchDrafts(ids: readonly string[], transport: typeof fetch): Pro
       ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ids: ids.slice(offset, offset + attrBatch) }), signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) throw new Error('思源未能读取草稿状态。');
+    if (!response.ok) throw pluginError('errorSiyuanDraftReadFailed', '思源未能读取草稿状态。');
     const result = await response.json() as { code?: unknown; data?: unknown } | null;
-    if (result?.code !== 0 || !result.data || typeof result.data !== 'object') throw new Error('思源未能读取草稿状态。');
+    if (result?.code !== 0 || !result.data || typeof result.data !== 'object') throw pluginError('errorSiyuanDraftReadFailed', '思源未能读取草稿状态。');
     for (const [id, attrs] of Object.entries(result.data as Record<string, unknown>)) {
       if (isDraft(attrs as Record<string, unknown> | undefined)) drafts.add(id);
     }
@@ -101,7 +102,7 @@ async function fetchDrafts(ids: readonly string[], transport: typeof fetch): Pro
 
 /** 分页读取整本笔记本的文档行；遇到截断按已收到的行数继续，避免漏掉大子树。 */
 export async function fetchBlogTree(notebookId: string, transport: typeof fetch = fetch): Promise<BlogTreeRow[]> {
-  if (!siyuanId.test(notebookId)) throw new Error('思源笔记本 ID 无效。');
+  if (!siyuanId.test(notebookId)) throw pluginError('errorSiyuanNotebookIdInvalid', '思源笔记本 ID 无效。');
   const rows: Omit<BlogTreeRow, 'ownDraft'>[] = [];
   for (;;) {
     const stmt = `SELECT id, path, hpath, content FROM blocks WHERE type = 'd' AND box = '${notebookId}'`
@@ -110,9 +111,9 @@ export async function fetchBlogTree(notebookId: string, transport: typeof fetch 
       ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ stmt }), signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) throw new Error('思源未能读取文档树。');
+    if (!response.ok) throw pluginError('errorSiyuanDocumentTreeReadFailed', '思源未能读取文档树。');
     const result = await response.json() as { code?: unknown; data?: unknown; truncated?: unknown } | null;
-    if (result?.code !== 0 || !Array.isArray(result.data)) throw new Error('思源未能读取文档树。');
+    if (result?.code !== 0 || !Array.isArray(result.data)) throw pluginError('errorSiyuanDocumentTreeReadFailed', '思源未能读取文档树。');
     for (const entry of result.data as KernelRow[]) {
       const path = typeof entry?.path === 'string' ? entry.path : '';
       if (typeof entry?.id !== 'string' || !siyuanId.test(entry.id) || !internalPath(path)) continue;
@@ -123,7 +124,9 @@ export async function fetchBlogTree(notebookId: string, transport: typeof fetch 
       });
     }
     if (result.truncated !== true || !(result.data as unknown[]).length) break;
-    if (rows.length > maxDocuments) throw new Error('思源文档数量超过单次发布上限（5000 篇）。');
+    if (rows.length > maxDocuments) {
+      throw pluginError('errorSiyuanDocumentTreeTooLarge', '思源文档数量超过单次发布上限（5000 篇）。', { limit: maxDocuments });
+    }
   }
   const drafts = await fetchDrafts(rows.map((row) => row.id), transport);
   return rows.map((row) => ({ ...row, ownDraft: drafts.has(row.id) }));

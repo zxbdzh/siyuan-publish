@@ -1,4 +1,5 @@
 import { PublishSite, type Device } from './site.js';
+import { pluginError } from './message-error.js';
 
 type Session = { origin: string; device?: Device; jobId?: string };
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -33,7 +34,7 @@ export class DeviceSession {
   }
 
   bind(origin: string, device: Device) {
-    if (origin !== this.current.origin) throw new Error('站点已切换，请重新获取短码。');
+    if (origin !== this.current.origin) throw pluginError('errorSessionSiteChanged', '站点已切换，请重新获取短码。');
     this.save({ origin, device });
   }
 
@@ -43,7 +44,7 @@ export class DeviceSession {
 
   track(jobId: string | null) {
     const { origin, device } = this.current;
-    if (!device) throw new Error('请先绑定当前设备。');
+    if (!device) throw pluginError('errorSessionDeviceRequired', '请先绑定当前设备。');
     this.save(jobId === null ? { origin, device } : { origin, device, jobId });
   }
 
@@ -51,7 +52,7 @@ export class DeviceSession {
     try {
       this.storage.setItem(this.key, JSON.stringify(next));
     } catch {
-      throw new Error('无法保存本机发布设置，请检查思源客户端的本地存储。');
+      throw pluginError('errorSessionStorageUnavailable', '无法保存本机发布设置，请检查思源客户端的本地存储。');
     }
     this.current = next;
   }

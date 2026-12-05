@@ -1,4 +1,5 @@
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
+import { pluginError } from './message-error.js';
 
 export type SourceDocument = {
   documentId: string;
@@ -46,7 +47,7 @@ function collectAssets(html: string, notebookId: string) {
       ...defaultTreeAdapter,
       createElement(...args) {
         // 限制解析器创建的节点数，避免大量短标签让小正文也消耗过多内存。
-        if (++elements > 50_000) throw new Error('思源正文结构超过大小上限。');
+        if (++elements > 50_000) throw pluginError('errorSiyuanDocumentStructureTooLarge', '思源正文结构超过大小上限。');
         return defaultTreeAdapter.createElement(...args);
       },
     },
@@ -82,13 +83,13 @@ function collectAssets(html: string, notebookId: string) {
     }
     if (boxes.length && path.includes('?')) {
       // box 解析器会再把解码后的问号视为查询分隔符，不能让它误读同名前缀附件。
-      throw new Error('思源附件路径有歧义，无法安全导出。');
+      throw pluginError('errorSiyuanAssetPathAmbiguous', '思源附件路径有歧义，无法安全导出。');
     }
     const encoded = path.split('/').map(encodeURIComponent).join('/');
     const boxScoped = boxes.length > 0;
     const previous = paths.get(path);
     // 清单只有一个路径键，不能把两个作用域下可能不同的字节合并为同一个附件。
-    if (previous && previous.boxScoped !== boxScoped) throw new Error('思源附件路径有歧义，无法安全导出。');
+    if (previous && previous.boxScoped !== boxScoped) throw pluginError('errorSiyuanAssetPathAmbiguous', '思源附件路径有歧义，无法安全导出。');
     paths.set(path, { encoded, boxScoped });
     edits.push({ start: source.startOffset, end: source.endOffset, value: `${attribute}="${encoded}"` });
   }
@@ -108,11 +109,11 @@ function cancelBody(body: ReadableStream | null) {
   void body?.cancel().catch(() => undefined);
 }
 
-async function readChunks(response: Response, limit: number, message: string): Promise<ArrayBuffer[]> {
+async function readChunks(response: Response, limit: number, key: Parameters<typeof pluginError>[0], message: string): Promise<ArrayBuffer[]> {
   const chunks: ArrayBuffer[] = [];
   if (Number(response.headers.get('content-length')) > limit) {
     cancelBody(response.body);
-    throw new Error(message);
+    throw pluginError(key, message);
   }
   const reader = response.body?.getReader();
   if (!reader) return chunks;
@@ -125,7 +126,7 @@ async function readChunks(response: Response, limit: number, message: string): P
       if (size > limit) {
         // 缺少长度、压缩传输或长度不准时，实际读到的字节仍不能超过上限。
         void reader.cancel().catch(() => undefined);
-        throw new Error(message);
+        throw pluginError(key, message);
       }
       // 传输可返回带偏移的视图，不能把整个底层缓冲区写进附件。
       chunks.push(new Uint8Array(chunk.value).buffer);
@@ -151,15 +152,17 @@ async function readAsset(transport: typeof fetch, path: string, link: AssetLink,
     if (response.status !== 200) {
       cancelBody(response.body);
       if (response.status === 404) continue;
-      throw new Error(`思源附件读取失败（${response.status}）。`);
+      throw pluginError('errorSiyuanAssetReadFailed', `思源附件读取失败（${response.status}）。`, { status: response.status });
     }
     const limit = Math.min(maxAsset, remaining);
-    const chunks = await readChunks(response, limit, limit === maxAsset ? '思源附件大小超过 20 MiB。' : '思源正文与附件总大小超过 48 MiB。');
+    const chunks = await readChunks(response, limit,
+      limit === maxAsset ? 'errorSiyuanAssetTooLarge' : 'errorSiyuanDocumentTotalTooLarge',
+      limit === maxAsset ? '思源附件大小超过 20 MiB。' : '思源正文与附件总大小超过 48 MiB。');
     // 清单与 multipart 都只接收媒体类型的主体，不包含 charset 等参数。
     const type = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
     return new Blob(chunks, { type: type.length <= 255 && mimePattern.test(type) ? type : 'application/octet-stream' });
   }
-  throw new Error('思源附件不存在，未能导出文档。');
+  throw pluginError('errorSiyuanAssetMissing', '思源附件不存在，未能导出文档。');
 }
 
 async function kernelJson(transport: typeof fetch, path: string, body: object): Promise<unknown> {
@@ -169,13 +172,14 @@ async function kernelJson(transport: typeof fetch, path: string, body: object): 
   });
   if (!response.ok) {
     cancelBody(response.body);
-    throw new Error(`思源请求失败（${response.status}）。`);
+    throw pluginError('errorSiyuanRequestFailed', `思源请求失败（${response.status}）。`, { status: response.status });
   }
   const preview = path === '/api/export/exportPreviewHTML';
   const chunks = await readChunks(response, preview ? maxPreview : 64 * 1024,
+    preview ? 'errorSiyuanPreviewTooLarge' : 'errorSiyuanMetadataTooLarge',
     preview ? '思源预览响应超过大小上限。' : '思源文档元数据超过大小上限。');
   const result = JSON.parse(await new Blob(chunks).text()) as { code?: unknown; data?: unknown } | null;
-  if (result?.code !== 0) throw new Error('思源未能导出文档。');
+  if (result?.code !== 0) throw pluginError('errorSiyuanExportFailed', '思源未能导出文档。');
   return result.data;
 }
 
@@ -191,34 +195,42 @@ function sourceTimestamp(value: unknown): number {
 }
 
 export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch,
-  blog = false): Promise<SourceDocument> {
-  if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) throw new Error('思源文档或笔记本 ID 无效。');
+  blog = false, untitledTitle = '无标题'): Promise<SourceDocument> {
+  if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) {
+    throw pluginError('errorSiyuanDocumentIdInvalid', '思源文档或笔记本 ID 无效。');
+  }
   const id = { id: documentId };
   const location = await kernelJson(transport, '/api/filetree/getPathByID', id) as { notebook?: unknown; path?: unknown } | null;
   const path = location?.path;
   if (location?.notebook !== notebookId || typeof path !== 'string' ||
       !path.endsWith(`/${documentId}.sy`) || !path.slice(1, -3).split('/').every((part) => siyuanId.test(part)) || !path.startsWith('/')) {
-    throw new Error('文档与当前思源笔记本不匹配。');
+    throw pluginError('errorSiyuanDocumentNotebookMismatch', '文档与当前思源笔记本不匹配。');
   }
   const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', id);
-  if (typeof hpath !== 'string' || !hpath.startsWith('/')) throw new Error('思源未返回有效的文档路径。');
+  if (typeof hpath !== 'string' || !hpath.startsWith('/')) {
+    throw pluginError('errorSiyuanDocumentPathInvalid', '思源未返回有效的文档路径。');
+  }
   const preview = await kernelJson(transport, '/api/export/exportPreviewHTML', {
     ...id, addTitle: false, merge: false, keepJSEmbed: false,
   }) as { id?: unknown; type?: unknown; content?: unknown; name?: unknown;
     attrs?: { title?: unknown; updated?: unknown; tags?: unknown; 'custom-blog-summary'?: unknown } } | null;
   if (preview?.id !== documentId || preview.type !== 'NodeDocument' || typeof preview.content !== 'string') {
-    throw new Error('思源未返回有效的根文档预览。');
+    throw pluginError('errorSiyuanDocumentPreviewInvalid', '思源未返回有效的根文档预览。');
   }
   // attrs.title 已经由内核解码。阅读页按纯文本转义，文件名 name 只作兜底。
   const title = [preview.attrs?.title, hpath.split('/').at(-1), preview.name]
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? '无标题';
-  if (title.length > 512) throw new Error('文档标题超过发布上限（512 字符）。');
+    .find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? untitledTitle;
+  if (title.length > 512) {
+    throw pluginError('errorSiyuanDocumentTitleTooLong', '文档标题超过发布上限（512 字符）。', { limit: 512 });
+  }
   const encoder = new TextEncoder();
-  if (encoder.encode(preview.content).byteLength > maxHtml) throw new Error('思源正文超过 4 MiB。');
+  if (encoder.encode(preview.content).byteLength > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
   const { html, paths } = collectAssets(preview.content, notebookId);
   const htmlBytes = encoder.encode(html).byteLength;
-  if (htmlBytes > maxHtml) throw new Error('思源正文超过 4 MiB。');
-  if (paths.size > maxAssets) throw new Error('思源附件数量超过 99 个。');
+  if (htmlBytes > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
+  if (paths.size > maxAssets) {
+    throw pluginError('errorSiyuanTooManyAssets', '思源附件数量超过 99 个。', { limit: 99 });
+  }
   const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
   const assets: SourceDocument['assets'] = [];
   let remaining = maxSource - htmlBytes;

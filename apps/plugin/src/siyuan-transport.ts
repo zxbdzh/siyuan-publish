@@ -1,4 +1,5 @@
 // 使用思源内核的公开转发接口，让手机和桌面共用一条链路，无需发布站开放跨域授权。
+import { pluginError } from './message-error.js';
 export function createSiyuanTransport(localFetch: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);
@@ -25,11 +26,11 @@ export function createSiyuanTransport(localFetch: typeof fetch = fetch): typeof 
         timeout: multipart ? 115_000 : 25_000, headers: [forwarded], contentType,
         payload, payloadEncoding: 'base64' }),
     });
-    if (!response.ok) throw new Error('思源转发失败');
+    if (!response.ok) throw pluginError('errorSiyuanProxyFailed', '思源转发失败');
     const { code, data } = await response.json() as { code?: number; data?: { status?: number; body?: string } };
     if (code !== 0 || typeof data?.status !== 'number' || data.status < 200 || data.status > 599 ||
         (data.status >= 300 && data.status < 400) || typeof data.body !== 'string') {
-      throw new Error('思源未返回发布站响应');
+      throw pluginError('errorSiyuanProxyResponseMissing', '思源未返回发布站响应');
     }
     return new Response(data.status === 204 || data.status === 205 ? null : data.body, { status: data.status });
   };

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import SiyuanPublish from '../src/index.js';
+import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
 import type { DocTreeTarget } from '../src/blog-root.js';
 
 // 用最小宿主替身验证发布入口与 Dialog 生命周期，无需启动思源或引入 DOM 依赖。
@@ -70,6 +71,8 @@ beforeEach(() => {
   });
   const TestPlugin = SiyuanPublish as unknown as new () => typeof plugin;
   plugin = new TestPlugin();
+  // 真实宿主在加载插件时注入当前语言，测试替身也补齐相同前置条件。
+  Object.assign(plugin, { i18n: zh_CN });
 });
 
 afterEach(() => { plugin.onunload(); vi.unstubAllGlobals(); });
