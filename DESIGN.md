@@ -695,6 +695,7 @@ sequenceDiagram
 | POST | `/api/comments` | 访客提交评论 |
 | POST | `/api/backups`、`GET /api/backups` | 手动备份、备份列表 |
 | GET | `/api/search?q=&page=` | 博客搜索 |
+| GET | `/api/stats?days=` | 访问统计汇总，仅作者 |
 | POST | `/api/visits` | 聚合访问上报 |
 | POST | `/api/setup` | 一次性初始化 |
 | GET | `/healthz` | 健康检查 |
@@ -767,6 +768,9 @@ sequenceDiagram
 - 已登录作者和已授权发布设备的请求不计入（D128）。
 - 不保存完整 IP、精确 User-Agent 或跨站标识；IP 只做加盐哈希用于去重，不落原始值。
 - 不加载第三方统计脚本。
+- 按 UTC 日期聚合；同一访客同一天同一路径只记一次（单实例内存去重）。
+- 机器人 User-Agent、预取请求、作者会话和已授权设备都不计入（D128）。
+- 清理在启动和跨天时执行，默认保留 90 天，`VISIT_RETENTION_DAYS` 可调（D112）。
 
 ## 12. 插件与管理端
 

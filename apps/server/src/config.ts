@@ -31,6 +31,8 @@ const envSchema = z.object({
   SMTP_PASS: z.string().optional(),
   SMTP_FROM: z.string().email().optional(),
   AUTHOR_EMAIL: z.string().email().optional(),
+  // 访问统计保留天数（D112）；过期数据按天清理，不保存完整轨迹。
+  VISIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(90),
 });
 
 export type Config = {
@@ -66,6 +68,8 @@ export type Config = {
   smtpFrom?: string | undefined;
   /** 待审核评论的作者收件地址；缺失时只发留言人通知。 */
   authorEmail?: string | undefined;
+  /** 访问统计保留天数。 */
+  visitRetentionDays?: number | undefined;
 };
 
 /** 启动时一次性解析环境变量，错误信息直接指出缺哪项，避免运行到一半才失败。 */
@@ -103,5 +107,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpPass: parsed.data.SMTP_PASS,
     smtpFrom: parsed.data.SMTP_FROM,
     authorEmail: parsed.data.AUTHOR_EMAIL,
+    visitRetentionDays: parsed.data.VISIT_RETENTION_DAYS,
   };
 }

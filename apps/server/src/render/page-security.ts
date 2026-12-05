@@ -5,5 +5,5 @@
  */
 export function contentSecurityPolicy(nonce: string): string {
   return `default-src 'none'; img-src 'self' https: http:; style-src 'self' 'unsafe-inline';`
-    + ` script-src 'self' 'nonce-${nonce}'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+    + ` script-src 'self' 'nonce-${nonce}'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }

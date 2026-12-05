@@ -30,6 +30,8 @@ export type ArticlePageOptions = {
   /** 仅公开博客使用索引版式；分享页和不可用页保持原来的外壳。 */
   blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article' | 'search'; note?: string;
     parent?: { url: string; label: string } };
+  /** 是否上报访问统计；不可用页、历史预览等非公开阅读默认关闭。 */
+  trackVisits?: boolean;
 };
 
 const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -41,6 +43,9 @@ export function escapeHtml(value: string): string {
 const themeScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme',m=null;try{m=localStorage.getItem(k)}catch(e){}m=m||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');r.dataset.themeMode=m;if(r.classList.contains('neo-palette-retroconsole')){r.classList.toggle('neo-mode-light',m==='light');r.classList.toggle('neo-mode-dark',m==='dark')}var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===m?'all':'not all';}})();`;
 
 const toggleScript = `(function(){var r=document.documentElement,k='siyuan-publish-theme';function a(v){r.dataset.themeMode=v;if(r.classList.contains('neo-palette-retroconsole')){r.classList.toggle('neo-mode-light',v==='light');r.classList.toggle('neo-mode-dark',v==='dark')}var l=document.querySelectorAll('link[data-theme-link]');for(var i=0;i<l.length;i++){var t=l[i].getAttribute('data-theme-link');l[i].media=t==='both'||t===v?'all':'not all';}var b=document.querySelector('[data-theme-toggle]');if(b){b.setAttribute('aria-pressed',v==='dark'?'true':'false');b.textContent=v==='dark'?'亮色':'暗色';}}a(r.dataset.themeMode==='dark'?'dark':'light');var b=document.querySelector('[data-theme-toggle]');if(b){b.addEventListener('click',function(){var n=r.dataset.themeMode==='dark'?'light':'dark';try{localStorage.setItem(k,n)}catch(e){}a(n);});}})();`;
+
+// 访问统计只上报站点路径和来源域名，服务端再按天聚合；不加载第三方脚本（D42）。
+const visitsScript = `(function(){function send(){try{var body=JSON.stringify({path:location.pathname,referrer:document.referrer||''});if(navigator.sendBeacon){navigator.sendBeacon('/api/visits',new Blob([body],{type:'application/json'}));}else{fetch('/api/visits',{method:'POST',headers:{'content-type':'application/json'},body:body,keepalive:true});}}catch(e){}}if(document.readyState==='complete'){setTimeout(send,0);}else{addEventListener('load',send);}})();`;
 
 // 数据库快照导出后只是一张静态表；这里补上筛选、排序和分页，只操作已发布的 DOM 行。
 const avTableScript = `(function(){
@@ -692,6 +697,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     '<link rel="alternate" type="application/rss+xml" title="RSS" href="/feed.xml">',
   ].filter(Boolean).join('\n');
 
+  const unavailable = options.html === null && options.listing === undefined;
+  const trackVisits = (options.trackVisits ?? true) && !unavailable;
+
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
   const scripts = [
     // 只有正文里真的带数据库导出表格时才输出这段脚本，普通文章不多付体积。
@@ -699,6 +707,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     toc ? `<script nonce="${options.nonce}">${tocScript}</script>` : '',
     tools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
     mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
+    trackVisits ? `<script nonce="${options.nonce}">${visitsScript}</script>` : '',
   ].filter(Boolean).join('\n');
 
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
@@ -708,7 +717,6 @@ export function renderArticlePage(options: ArticlePageOptions): string {
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="/">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
-  const unavailable = options.html === null && options.listing === undefined;
   const body = `${options.html === null ? '' : articleBody(options.html)}
   ${options.listing ?? ''}
   ${options.afterArticle ?? ''}`;

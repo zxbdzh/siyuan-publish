@@ -145,7 +145,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     return reply.header('content-security-policy', contentSecurityPolicy(nonce)).type('text/html; charset=utf-8')
       .send(renderArticlePage({
         ...page, nonce, title: target.title, html: body.html, headings: body.headings,
-        features: body.features, showSiteName: true,
+        features: body.features, showSiteName: true, trackVisits: false,
         blog: { section: 'article', note: `历史版本预览 · 第 ${target.seq} 次发布` },
       }));
   });

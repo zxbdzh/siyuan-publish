@@ -17,6 +17,7 @@ import { registerHistoryRoutes } from './publish/history.js';
 import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
+import { registerVisitRoutes } from './http/visits.js';
 import { registerShareJobs } from './publish/share-jobs.js';
 import { createCommentNotifier } from './notifications/comment-notifier.js';
 import { createEmailCrypto } from './notifications/email.js';
@@ -86,6 +87,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     : undefined;
   registerCommentRoutes(app, options.db, authorAuth, {
     ...(emailCrypto ? { emailCrypto } : {}), ...(notifier ? { notifier } : {}),
+  });
+  registerVisitRoutes(app, options.db, authorAuth, {
+    retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl,
   });
   const retention = {
     historyRetention: options.config.historyRetention ?? DEFAULT_HISTORY_RETENTION,

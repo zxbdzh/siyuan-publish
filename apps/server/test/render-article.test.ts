@@ -23,6 +23,24 @@ it('清单没有附加主题样式时不输出额外 link', () => {
   expect(html).not.toContain('neo-brutalism');
 });
 
+it('公开阅读页上报访问，不可用页和历史预览不上报', () => {
+  const article = renderArticlePage({
+    title: '测试', html: '<p>正文</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo',
+  });
+  expect(article).toContain("navigator.sendBeacon('/api/visits'");
+  const unavailable = renderArticlePage({
+    title: '分享不可用', html: null, nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', unavailableText: '链接无效',
+  });
+  expect(unavailable).not.toContain('/api/visits');
+  const preview = renderArticlePage({
+    title: '预览', html: '<p>正文</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', trackVisits: false,
+  });
+  expect(preview).not.toContain('/api/visits');
+});
+
 // 结构与思源 3.8.11 exportHTML 的实际输出保持一致。
 const inlineMath = '<p>前<span data-type="inline-math" data-subtype="math" data-content="x^2" class="render-node"></span>后</p>';
 const mathBlock = '<div data-type="NodeMathBlock" data-subtype="math" data-content="a+b" class="render-node"><div spin="1"></div></div>';
