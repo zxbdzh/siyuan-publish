@@ -1,19 +1,50 @@
-# 思源发布站插件
+# SiYuan Publish
 
-适用于思源 3.8.11 或更新版本。运行 `pnpm build`，将 `apps/plugin/dist/` 里的文件复制到目标工作空间的 `data/plugins/siyuan-publish/`，再在思源中启用插件。
+Publish a SiYuan document as a shareable web page, or publish a document tree to your personal blog. The plugin requires SiYuan 3.8.11 or later.
 
-1. 打开插件设置，保存发布站的 HTTPS 地址。
-2. 获取设备短码，打开确认页，用站点作者的 GitHub 账号登录并确认。每个思源客户端或浏览器需要分别绑定。
-3. 打开文档，选择「发布当前文档」，确认后点击「发布并创建新链接」。发布完成后复制分享链接。取得链接的人可阅读正文和随文上传的附件。
+## Install
 
-如果关闭面板或连接中断，重新打开面板可以查询上一次任务。每次新建分享生成独立链接。在发布站设备管理页可以撤销设备授权。
+Build the plugin from source using the commands below, then copy the contents of `dist/` to `data/plugins/siyuan-publish/` in your workspace and enable the plugin in SiYuan. The build also creates `package.zip` with the same installable files.
 
-## 设为博客根目录
+## First use
 
-在文档树右键一本笔记本或一篇文档，选择「设为博客根目录」。插件会打开发布站的确认页，用作者 GitHub 账号登录并确认后，该来源就出现在博客根目录列表中。
+1. Open the plugin from the top bar or the command panel. On mobile, run **Publish current document** from the command panel.
+2. Enter and save the address of your publishing site.
+3. Request a device code. Sign in to the site as its author and confirm the device on the verification page. Each SiYuan client needs its own authorization.
+4. Open a document and choose **Publish current document**, then choose **Publish and create a link**. Copy the link when publishing finishes. Anyone with the link can read the document and its attached files.
 
-- 笔记本对应整本笔记本，文档对应它所在的子目录；导航名称默认取笔记本或文档标题，可在确认页修改。
-- 多选时不显示这个菜单项。重复添加同一来源会提示已存在，可在发布站列表里改名、排序或停用。
-- 这个入口只负责提供来源，写权限仍由作者在网页上确认，设备绑定不会自动获得该权限。
+Reopen the panel to check the previous publishing task after closing it or losing the connection. Each new share gets a separate link. Revoke a device from the site's device management page.
 
-移动端当前没有顶栏入口，请从命令面板运行「发布当前文档」打开面板；博客根目录入口在文档树右键菜单里。
+## Publish a blog
+
+Right-click a notebook or document in the document tree and choose **Set as blog root**. Sign in to the site as its author and confirm the source on the page that opens.
+
+- A notebook adds the notebook as a source. A document adds its containing subdirectory. The navigation label defaults to the notebook or document title and can be changed on the confirmation page.
+- The menu is hidden when multiple items are selected. Duplicate sources are reported and can be renamed, reordered, or disabled on the site.
+- Adding a source does not grant write access. The author must confirm access on the site.
+- **Publish to blog (including subdocuments)** publishes the selected document tree. Documents marked as drafts are skipped.
+
+The document-tree menu also lets you mark or unmark a document as a blog draft. A draft pauses publishing for its whole subtree.
+
+## Build from source
+
+From the repository root, run:
+
+```bash
+pnpm install
+pnpm --filter @siyuan-publish/plugin typecheck
+pnpm --filter @siyuan-publish/plugin test
+pnpm --filter @siyuan-publish/plugin build
+```
+
+To build, install and enable the plugin for a local workspace in one step:
+
+```bash
+pnpm plugin:install -- --workspace "F:/SiYuan-note" --kernel http://127.0.0.1:64939 --site https://publish.example.com
+```
+
+The install script reads the API token from the workspace configuration, copies the build, and enables the plugin. SiYuan must trust third-party plugins. The site address is prefilled on first use; each device still needs to be authorized separately.
+
+## License
+
+This repository does not currently declare a license. Check the repository owner’s licensing decision before redistributing this plugin.

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+apps/plugin/package.zip
 coverage/
 data/
 .env

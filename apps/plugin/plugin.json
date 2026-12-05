@@ -8,18 +8,25 @@
   "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile"],
   "disabledInPublish": true,
   "displayName": {
-    "default": "思源发布站",
+    "default": "SiYuan Publish",
     "zh_CN": "思源发布站"
   },
   "description": {
-    "default": "把思源文档发布为独立网页和博客。",
-    "zh_CN": "把思源文档发布为独立网页和博客。"
+    "default": "Publish SiYuan documents as shareable pages and personal blog posts.",
+    "zh_CN": "将思源文档发布为可分享的网页和个人博客文章。"
   },
   "readme": {
     "default": "README.md",
-    "zh_CN": "README.md"
+    "zh_CN": "README_zh_CN.md"
   },
-  "funding": {
-    "custom": []
-  }
+  "icon": "icon.png",
+  "preview": "preview.png",
+  "keywords": [
+    "publish",
+    "blog",
+    "sharing",
+    "思源",
+    "发布",
+    "博客"
+  ]
 }
