@@ -90,7 +90,8 @@ export default class SiyuanPublish extends Plugin {
 
   onload() {
     this.addTopBar({ id: 'siyuan-publish', title: this.t(labelKey), icon: 'iconPublish', callback: () => this.openForCurrentDocument(), position: 'right' });
-    this.addCommand({ langKey: labelKey, callback: (context) => {
+    // 显式使用当前语言的命令名称，让宿主菜单与命令面板共用同一份文案。
+    this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
       this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
     } });
     // 文档树右键是博客日常入口；事件可能由思源多次触发，回调必须可重入。
