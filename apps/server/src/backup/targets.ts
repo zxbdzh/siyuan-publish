@@ -82,9 +82,10 @@ export function createS3Target(options: S3Options): BackupTarget {
   const pathStyle = options.forcePathStyle ?? true;
   const fullKey = (key: string) => (prefix ? `${prefix}/${assertKey(key, key === '')}` : assertKey(key, key === ''));
 
-  function urlFor(key: string): URL {
+  /** key 为 null 时只定位到桶根，供 ListObjectsV2 使用：前缀只能出现在查询参数里。 */
+  function urlFor(key: string | null): URL {
     const url = new URL(endpoint.href);
-    const full = fullKey(key);
+    const full = key === null ? '' : fullKey(key);
     if (pathStyle) {
       url.pathname = `${url.pathname.replace(/\/$/, '')}/${options.bucket}${full ? `/${full}` : ''}`;
     } else {
@@ -153,7 +154,7 @@ export function createS3Target(options: S3Options): BackupTarget {
       const keys: string[] = [];
       let token: string | undefined;
       for (;;) {
-        const url = urlFor('');
+        const url = urlFor(null);
         url.searchParams.set('list-type', '2');
         url.searchParams.set('prefix', fullKey(listPrefix));
         url.searchParams.set('max-keys', '1000');

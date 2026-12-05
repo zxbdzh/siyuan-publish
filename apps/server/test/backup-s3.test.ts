@@ -180,6 +180,14 @@ it('S3 备份可恢复且内容一致', async () => {
   }
 });
 
+it('S3 列表请求打在桶根，前缀只作为查询参数', async () => {
+  const target = createS3Target(s3);
+  await target.list('');
+  const listRequest = fake.requests.filter((request) => request.search.includes('list-type=2')).at(-1);
+  // 配了 prefix 时若把前缀拼进路径，真实 S3 会当成对象请求并返回 404。
+  expect(listRequest?.path).toBe(`/${bucket}`);
+});
+
 it('S3 目标按保留份数删除过期清单和孤儿块', async () => {
   const ids: string[] = [];
   for (let index = 0; index < 3; index += 1) {
