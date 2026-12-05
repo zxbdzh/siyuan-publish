@@ -9,6 +9,7 @@ import type { Config } from './config.js';
 import type { AppDatabase } from './db.js';
 import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-auth.js';
 import { registerBlogRootRoutes } from './http/blog-roots.js';
+import { registerCommentRoutes } from './http/comments.js';
 import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
 import { registerPublishPreviewRoutes } from './http/publish-preview.js';
@@ -66,6 +67,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
   registerBlogRootRoutes(app, options.db, authorAuth);
+  registerCommentRoutes(app, options.db, authorAuth);
   const retention = {
     historyRetention: options.config.historyRetention ?? DEFAULT_HISTORY_RETENTION,
     minFreeSpace: options.config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE,

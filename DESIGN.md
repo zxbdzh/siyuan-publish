@@ -688,10 +688,13 @@ sequenceDiagram
 | GET | `/api/posts`、`PATCH /api/posts/:id` | 博客文章列表、发现/收录、撤下 |
 | GET | `/api/history/:publicationId` | 发布历史 |
 | POST | `/api/history/:revisionId/restore` | 恢复历史版本 |
-| GET | `/api/comments`、`PATCH /api/comments/:id` | 评论审核、隐藏、删除 |
+| GET | `/api/comments?publicationId=` | 评论列表；访客只看到已通过，作者看到待审核、已通过和已隐藏 |
+| PATCH | `/api/comments/:id` | 评论审核、隐藏、删除 |
+| POST | `/api/comments/:id/reply` | 作者回复，直接通过审核 |
+| PATCH | `/api/comments/settings` | 按页面开启或关闭评论 |
+| POST | `/api/comments` | 访客提交评论 |
 | POST | `/api/backups`、`GET /api/backups` | 手动备份、备份列表 |
 | GET | `/api/search?q=&page=` | 博客搜索 |
-| POST | `/api/comments` | 访客提交评论 |
 | POST | `/api/visits` | 聚合访问上报 |
 | POST | `/api/setup` | 一次性初始化 |
 | GET | `/healthz` | 健康检查 |

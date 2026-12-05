@@ -353,6 +353,20 @@ siyuan-publish/
 
 **完成标准：** 设计文档第 18 节验收清单全部通过，或对未通过项有明确记录和处理决定。
 
+### M5-1 执行记录（2026-12-05）
+
+**实现决定（先于代码）：**
+
+- 评论开关落在 `publications.comments_enabled`，默认 0；作者通过 `PATCH /api/comments/settings` 按页面开启（D41）。
+- 新评论一律 `pending`，公开列表只返回 `approved`；管理列表返回 `pending`、`approved`、`hidden`，`deleted` 不再展示。
+- 作者回复用 `comments.is_author` 标记，昵称取 GitHub 登录名，直接通过审核；回复挂在顶层评论下，保持一层结构。
+- 页面可达性：文章必须在线；分享必须未撤销、未过期，公开和链接分享都可评论。密码分享的评论只在分享会话内展示，当前没有分享密码会话，公开接口不返回（D65）。
+- 限流为单实例内存滑动窗口（默认同一 IP + 页面 10 分钟 5 条），超出返回 429 `RATE_LIMITED`；蜜罐字段被填写时静默丢弃，不落库。
+- IP 与 User-Agent 只做每次启动随机加盐的 HMAC-SHA256，不保存原值；邮箱通知留到 M5-2，配置加密密钥后再接收邮箱。
+- ✅ 新增迁移 `0009_comments.sql`、`apps/server/src/http/comments.ts`、`apps/server/src/http/rate-limit.ts`。
+- ✅ 测试覆盖：默认关闭、待审核不可见、通过后公开、隐藏/删除、作者回复、蜜罐、限流、登录与来源校验；`pnpm test` 270 项、`typecheck`、`lint`、`build` 通过。
+- 待后续：M5-2 评论邮箱加密与通知；评论展示页与插件待审核提醒；密码分享的评论会话。
+
 ## 5. 测试策略
 
 ### 5.1 单元测试
