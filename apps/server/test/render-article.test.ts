@@ -157,6 +157,11 @@ it('高对比度覆盖只用于暗色序号和引用，窄屏缩进只校正顶�
   expect(home('style').text()).not.toContain('--reading-inset');
 });
 
+it('手机端把顶栏可点区域补到 44px', () => {
+  const css = load(renderArticlePage({ ...readingPage, html: '<p>x</p>' }))('style').text();
+  expect(css).toMatch(/@media \(max-width: 42rem\)[\s\S]*?\.site-bar :is\(\.site-name, \.theme-toggle\), \.blog-bar :is\(\.blog-brand, \.theme-toggle\) \{ min-block-size: 2\.75rem; \}/);
+});
+
 it('只有一个标题或没有标题时不输出目录', () => {
   const one = renderArticlePage({ title: '测试', html: '<p>x</p>', nonce: 'nonce', manifest: emptyManifest,
     theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },

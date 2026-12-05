@@ -418,6 +418,8 @@ body.blog-lightbox-open { overflow: hidden; }
   .cover-books { inline-size: 5.5rem; } .blog-cover { gap: .5rem; }
   .blog-tags { grid-template-columns: repeat(2, minmax(0, 1fr)); } .blog-tags a { padding: 1rem .75rem; gap: .25rem .4rem; }
   .blog-bar { gap: .6rem; } .blog-bar nav { gap: .45rem; } .blog-bar .theme-toggle { padding: .45rem; }
+  /* 手机端把顶栏可点区域补到 44px，避免手指点不中。 */
+  .site-bar :is(.site-name, .theme-toggle), .blog-bar :is(.blog-brand, .theme-toggle) { min-block-size: 2.75rem; }
 }
 /* 数据库快照专属阅读区：工具、滚动表格和列宽共享同一个版心。 */
 .blog-page .av-view { inline-size: 100%; min-inline-size: 0; margin-block: 1rem 1.4rem; }
