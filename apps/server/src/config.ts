@@ -44,6 +44,8 @@ const envSchema = z.object({
   S3_REGION: z.string().min(1).default('us-east-1'),
   S3_PREFIX: z.string().default('siyuan-publish'),
   S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
+  // 隔离恢复实例：只监听本机、关闭插件发布和邮件通知，供切换前核对旧数据（M5-5）。
+  RESTORE_MODE: z.enum(['true', 'false']).default('false'),
 });
 
 export type Config = {
@@ -92,6 +94,8 @@ export type Config = {
   s3Region?: string | undefined;
   s3Prefix?: string | undefined;
   s3ForcePathStyle?: boolean | undefined;
+  /** 临时恢复实例：强制本机监听，关闭设备授权、插件发布和通知。 */
+  restoreMode?: boolean | undefined;
 };
 
 /** 启动时一次性解析环境变量，错误信息直接指出缺哪项，避免运行到一半才失败。 */
@@ -104,7 +108,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   return {
     nodeEnv: parsed.data.NODE_ENV,
-    host: parsed.data.HOST,
+    // 临时恢复实例默认可能带 HOST=0.0.0.0，这里强制回环，避免旧数据暴露到公网。
+    host: parsed.data.RESTORE_MODE === 'true' ? '127.0.0.1' : parsed.data.HOST,
     port: parsed.data.PORT,
     dataDir: path.resolve(parsed.data.DATA_DIR),
     logLevel: parsed.data.LOG_LEVEL,
@@ -140,5 +145,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     s3Region: parsed.data.S3_REGION,
     s3Prefix: parsed.data.S3_PREFIX,
     s3ForcePathStyle: parsed.data.S3_FORCE_PATH_STYLE === 'true',
+    restoreMode: parsed.data.RESTORE_MODE === 'true',
   };
 }

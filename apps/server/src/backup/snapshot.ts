@@ -160,32 +160,7 @@ export function createBackupService(options: BackupServiceOptions) {
 
   /** 恢复只写目标目录，不碰正在运行的数据；切换由 M5-5 的隔离实例完成。 */
   async function restore(snapshotId: string, restoreDir: string) {
-    const manifest = JSON.parse(decryptBlock(key, await target.get(manifestKey(snapshotId))).toString('utf8')) as BackupManifest;
-    if (manifest.version !== 1 || manifest.id !== snapshotId) throw new Error('备份清单无效。');
-    const parts: Buffer[] = [];
-    for (const hash of manifest.database) {
-      const data = decryptBlock(key, await target.get(blockKey(hash)));
-      if (blockHash(data) !== hash) throw new Error(`备份块校验失败：${hash}`);
-      parts.push(data);
-    }
-    await mkdir(restoreDir, { recursive: true });
-    await writeFile(join(restoreDir, 'db.sqlite'), Buffer.concat(parts));
-    await rm(join(restoreDir, 'db.sqlite-wal'), { force: true });
-    await rm(join(restoreDir, 'db.sqlite-shm'), { force: true });
-    for (const asset of manifest.assets) {
-      const data = decryptBlock(key, await target.get(blockKey(asset.hash)));
-      if (blockHash(data) !== asset.hash) throw new Error(`备份块校验失败：${asset.hash}`);
-      const destination = join(restoreDir, asset.storageKey);
-      await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, data);
-    }
-    if (manifest.staticManifest) {
-      const data = decryptBlock(key, await target.get(blockKey(manifest.staticManifest)));
-      const destination = join(restoreDir, 'static', 'manifest.json');
-      await mkdir(join(restoreDir, 'static'), { recursive: true });
-      await writeFile(destination, data);
-    }
-    return { id: snapshotId, createdAt: manifest.createdAt, databaseSize: databaseSize(parts), assets: manifest.assets.length };
+    return restoreSnapshot({ target, key, snapshotId, restoreDir });
   }
 
   /** 启动后每小时检查一次；距上次成功备份满 24 小时才执行。 */
@@ -205,4 +180,41 @@ export function createBackupService(options: BackupServiceOptions) {
 
 function databaseSize(parts: readonly Buffer[]): number {
   return parts.reduce((total, part) => total + part.length, 0);
+}
+
+/**
+ * 独立恢复函数：只依赖备份目标和密钥，不打开在线数据库。
+ * 供恢复 CLI 在全新目录里重建数据，再由隔离实例启动核对（M5-5）。
+ */
+export async function restoreSnapshot(options: { target: BackupTarget; key: Buffer; snapshotId: string; restoreDir: string }) {
+  const { target, key, snapshotId, restoreDir } = options;
+  const manifestKey = `snapshots/${snapshotId}.json`;
+  const blockKey = (hash: string) => `blocks/${hash}`;
+  const manifest = JSON.parse(decryptBlock(key, await target.get(manifestKey)).toString('utf8')) as BackupManifest;
+  if (manifest.version !== 1 || manifest.id !== snapshotId) throw new Error('备份清单无效。');
+  const parts: Buffer[] = [];
+  for (const hash of manifest.database) {
+    const data = decryptBlock(key, await target.get(blockKey(hash)));
+    if (blockHash(data) !== hash) throw new Error(`备份块校验失败：${hash}`);
+    parts.push(data);
+  }
+  await mkdir(restoreDir, { recursive: true });
+  await writeFile(join(restoreDir, 'db.sqlite'), Buffer.concat(parts));
+  // 恢复目录不应继承在线库的 WAL 边车文件，否则 SQLite 会读到不完整的旧状态。
+  await rm(join(restoreDir, 'db.sqlite-wal'), { force: true });
+  await rm(join(restoreDir, 'db.sqlite-shm'), { force: true });
+  for (const asset of manifest.assets) {
+    const data = decryptBlock(key, await target.get(blockKey(asset.hash)));
+    if (blockHash(data) !== asset.hash) throw new Error(`备份块校验失败：${asset.hash}`);
+    const destination = join(restoreDir, asset.storageKey);
+    await mkdir(dirname(destination), { recursive: true });
+    await writeFile(destination, data);
+  }
+  if (manifest.staticManifest) {
+    const data = decryptBlock(key, await target.get(blockKey(manifest.staticManifest)));
+    const destination = join(restoreDir, 'static', 'manifest.json');
+    await mkdir(join(restoreDir, 'static'), { recursive: true });
+    await writeFile(destination, data);
+  }
+  return { id: snapshotId, createdAt: manifest.createdAt, databaseSize: databaseSize(parts), assets: manifest.assets.length };
 }

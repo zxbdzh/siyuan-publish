@@ -78,16 +78,17 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
-  registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
+  // 临时恢复实例只供内网核对，不接受设备授权和插件发布（D103、D107）。
+  if (!options.config.restoreMode) registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
   registerBlogRootRoutes(app, options.db, authorAuth);
-  // 邮箱加密与 SMTP 都配置好才启用通知；任一缺失时评论照常工作。
+  // 邮箱加密与 SMTP 都配置好才启用通知；任一缺失时评论照常工作。恢复实例一律不发信。
   const emailCrypto = options.config.masterKey ? createEmailCrypto(options.config.masterKey) : undefined;
   const mailer = options.mailer ?? (options.config.smtpHost && options.config.smtpFrom
     ? createSmtpMailer({ host: options.config.smtpHost, port: options.config.smtpPort ?? 587,
       secure: options.config.smtpSecure ?? false, user: options.config.smtpUser,
       pass: options.config.smtpPass, from: options.config.smtpFrom })
     : undefined);
-  const notifier = emailCrypto && mailer && options.config.siteUrl
+  const notifier = !options.config.restoreMode && emailCrypto && mailer && options.config.siteUrl
     ? createCommentNotifier(options.db, { mailer, crypto: emailCrypto, siteUrl: options.config.siteUrl,
       authorEmail: options.config.authorEmail,
       onError: (error) => app.log.warn({ err: error }, '评论通知发送失败') })
@@ -116,7 +117,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     }
   }
   registerBackupRoutes(app, options.db, authorAuth, { services: backupServices });
-  if (options.startBackupScheduler && backupServices.local) {
+  if (options.startBackupScheduler && backupServices.local && !options.config.restoreMode) {
     const service = backupServices.local;
     const run = () => { void service.runScheduled(undefined, (error) => app.log.error({ err: error }, '定时备份失败')); };
     const timer = setInterval(run, 60 * 60 * 1000);
@@ -128,8 +129,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     historyRetention: options.config.historyRetention ?? DEFAULT_HISTORY_RETENTION,
     minFreeSpace: options.config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE,
   };
-  const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir, retention);
-  registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs, retention);
+  if (!options.config.restoreMode) {
+    const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir, retention);
+    registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs, retention);
+  }
   registerPublishPreviewRoutes(app, options.db);
   // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。
   const page = {
@@ -147,6 +150,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('x-request-id', request.id);
+    // 让运维一眼确认当前进程是恢复实例，避免在错误实例上操作。
+    if (options.config.restoreMode) reply.header('x-restore-mode', '1');
     return payload;
   });
 
@@ -169,6 +174,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         version: SERVER_VERSION,
         database: 'ok',
         uptimeSeconds: Math.round(process.uptime()),
+        ...(options.config.restoreMode ? { restoreMode: true } : {}),
         requestId: request.id,
       };
     } catch (error) {
