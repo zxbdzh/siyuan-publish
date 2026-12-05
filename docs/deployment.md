@@ -294,4 +294,6 @@ docker compose logs --since 10m app | grep -i error
 - `docker build -f docker/Dockerfile -t siyuan-publish:m5-8 .` 构建成功；镜像内包含 `dist/cli/import-static.js`、`dist/cli/restore.js` 与 `assets/neo-brutalism`。
 - 容器启动后 `/healthz` 返回 `status=ok`、`database=ok`；未初始化时 `/` 302 到 `/setup`，初始化页正常渲染。
 - 用日志中的 Setup 令牌完成初始化，`/api/setup` 返回 303，随后 `/` 返回 200。
-- 未验证项：ARM64 镜像构建、真实域名 HTTPS 与反向代理、S3 真实服务、Docker Desktop 下的隔离恢复实例（`RESTORE_MODE` 强制回环，容器需 host 网络）。
+- ARM64（M6-2）：`docker buildx build --platform linux/arm64 -f docker/Dockerfile -t siyuan-publish:m6-arm64 --load .` 构建成功，镜像 `linux/arm64`、约 97 MiB；QEMU 下启动后 `/healthz` 返回 `database=ok`，初始化 303，完成页与首页均 200。
+- 隔离恢复（M6-4）：50 篇合成文章生成备份（213 块、约 852 KiB）；`restore.js` 恢复到空卷后 8 项自检全部通过；`RESTORE_MODE=true` 实例返回 `restoreMode:true`，首页 200、`/api/stats` 401、`/api/publish/jobs` 404。Docker Desktop 的 host 网络不向 Windows 暴露容器回环端口，验证在容器内用 Node fetch 完成。
+- 未验证项：真实域名 HTTPS 与反向代理、S3 真实服务、真实 SMTP 投递、真实手机端插件。
