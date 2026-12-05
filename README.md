@@ -31,6 +31,15 @@
 - 首次使用按提示填写站点地址并完成设备授权；每台设备单独授权、可单独撤销。
 - 设备接管时先展示内容差异，确认后才覆盖线上版本。
 
+### 安装到思源
+
+```bash
+pnpm plugin:install -- --workspace "F:/SiYuan-note" --kernel http://127.0.0.1:6806 \
+  --site https://publish.example.com
+```
+
+脚本会构建插件、复制到工作区 `data/plugins/siyuan-publish` 并通过内核 API 启用；`--site` 是首次打开时预填的发布站地址。需要思源已开启「集市 → 信任」，每台设备仍要在插件里获取短码并授权。加 `--no-build` 可跳过构建，直接复制现有 `dist`。
+
 ## 开发
 
 ```bash

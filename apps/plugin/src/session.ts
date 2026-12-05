@@ -6,10 +6,15 @@ const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export class DeviceSession {
   current: Readonly<Session> = { origin: '' };
 
-  constructor(private readonly storage: Pick<Storage, 'getItem' | 'setItem'>, private readonly key = 'siyuan-publish:device:v1') {
+  constructor(private readonly storage: Pick<Storage, 'getItem' | 'setItem'>, private readonly key = 'siyuan-publish:device:v1',
+    defaultOrigin = '') {
     try {
       const saved = JSON.parse(storage.getItem(key) ?? 'null') as Session | null;
-      if (!saved?.origin) return;
+      if (!saved?.origin) {
+        // 安装脚本注入的默认站点只做预填，不产生授权；每台设备仍需获取短码绑定。
+        if (defaultOrigin) this.current = { origin: new PublishSite(defaultOrigin).origin };
+        return;
+      }
       const origin = new PublishSite(saved.origin).origin;
       const device = saved.device;
       this.current = { origin };

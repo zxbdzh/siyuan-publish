@@ -5,6 +5,16 @@ const site = 'https://share.example.test';
 const device = { deviceId: '00000000-0000-4000-8000-000000000001', deviceToken: 'a'.repeat(43) };
 const jobId = '00000000-0000-4000-8000-000000000002';
 
+it('首次打开时用安装脚本注入的默认站点预填，已有设置不被覆盖', () => {
+  let saved: string | null = null;
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  const fresh = new DeviceSession(storage, undefined, `${site}/`);
+  expect(fresh.current).toEqual({ origin: site });
+  fresh.setOrigin('https://other.example.test');
+  const reopened = new DeviceSession(storage, undefined, site);
+  expect(reopened.current).toEqual({ origin: 'https://other.example.test' });
+});
+
 it('重新打开插件后可恢复原任务，切换站点时不复用设备和任务', () => {
   let saved: string | null = null;
   const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };

@@ -11,6 +11,9 @@ import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
 
 const label = '发布当前文档';
+// esbuild 构建时注入默认站点；测试环境没有该常量时回退为空字符串。
+declare const __DEFAULT_SITE__: string;
+const defaultSite = typeof __DEFAULT_SITE__ === 'string' ? __DEFAULT_SITE__ : '';
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
@@ -70,7 +73,7 @@ export default class SiyuanPublish extends Plugin {
   // 浏览器本机存储不走思源工作区同步，每台设备仍需独立授权。
   private readonly session = new DeviceSession({
     getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
-  });
+  }, 'siyuan-publish:device:v1', defaultSite);
   private readonly transport = createSiyuanTransport();
   private pending: PreparedShare | undefined;
   private busy = false;

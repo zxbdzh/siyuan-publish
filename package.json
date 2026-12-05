@@ -13,7 +13,8 @@
     "test": "pnpm --filter @siyuan-publish/shared build && pnpm -r test",
     "lint": "eslint .",
     "dev:server": "pnpm --filter @siyuan-publish/server dev",
-    "start:server": "pnpm --filter @siyuan-publish/server start"
+    "start:server": "pnpm --filter @siyuan-publish/server start",
+    "plugin:install": "node scripts/install-plugin.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
