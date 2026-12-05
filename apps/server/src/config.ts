@@ -22,6 +22,15 @@ const envSchema = z.object({
   // 发布历史保留版本数；空间不足时先清理更早的版本（D33、D66）。
   HISTORY_RETENTION: z.coerce.number().int().min(1).max(1_000).default(20),
   MIN_FREE_SPACE_MB: z.coerce.number().int().min(0).default(256),
+  // 评论邮箱加密与通知；未配置时评论照常提交，只是不接收邮箱通知（D43、D126）。
+  MASTER_KEY: z.string().min(16).optional(),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65_535).default(587),
+  SMTP_SECURE: z.enum(['true', 'false']).default('false'),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASS: z.string().optional(),
+  SMTP_FROM: z.string().email().optional(),
+  AUTHOR_EMAIL: z.string().email().optional(),
 });
 
 export type Config = {
@@ -47,6 +56,16 @@ export type Config = {
   historyRetention?: number | undefined;
   /** 数据目录最低可用空间（字节）。 */
   minFreeSpace?: number | undefined;
+  /** 评论邮箱加密主密钥；缺失时不接收邮箱，也不发通知。 */
+  masterKey?: string | undefined;
+  smtpHost?: string | undefined;
+  smtpPort?: number | undefined;
+  smtpSecure?: boolean | undefined;
+  smtpUser?: string | undefined;
+  smtpPass?: string | undefined;
+  smtpFrom?: string | undefined;
+  /** 待审核评论的作者收件地址；缺失时只发留言人通知。 */
+  authorEmail?: string | undefined;
 };
 
 /** 启动时一次性解析环境变量，错误信息直接指出缺哪项，避免运行到一半才失败。 */
@@ -76,5 +95,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     githubClientSecret: parsed.data.GITHUB_CLIENT_SECRET,
     historyRetention: parsed.data.HISTORY_RETENTION,
     minFreeSpace: parsed.data.MIN_FREE_SPACE_MB * 1024 * 1024,
+    masterKey: parsed.data.MASTER_KEY,
+    smtpHost: parsed.data.SMTP_HOST,
+    smtpPort: parsed.data.SMTP_PORT,
+    smtpSecure: parsed.data.SMTP_SECURE === 'true',
+    smtpUser: parsed.data.SMTP_USER,
+    smtpPass: parsed.data.SMTP_PASS,
+    smtpFrom: parsed.data.SMTP_FROM,
+    authorEmail: parsed.data.AUTHOR_EMAIL,
   };
 }

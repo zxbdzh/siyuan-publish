@@ -885,10 +885,11 @@ sequenceDiagram
 | `DATA_DIR` | 否 | 数据目录，默认 `/data` |
 | `GITHUB_CLIENT_ID` | 是 | 部署者自建 OAuth App |
 | `GITHUB_CLIENT_SECRET` | 是 | OAuth App 密钥 |
-| `MASTER_KEY` | 是 | 加密 S3 凭据等敏感配置 |
+| `MASTER_KEY` | 是 | 加密 S3 凭据、评论邮箱等敏感配置 |
 | `BACKUP_KEY` | 是 | 备份包独立加密密钥 |
 | `TRUST_PROXY_CIDRS` | 否 | 信任的代理网段 |
-| `SMTP_*` | 否 | 评论通知 |
+| `SMTP_*` | 否 | 评论通知（`SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURE`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`） |
+| `AUTHOR_EMAIL` | 否 | 待审核评论提醒的收件地址；缺失时只发留言人通知 |
 | `S3_*` | 否 | 备份目标 |
 
 - 主密钥通过环境变量或密钥文件注入；启动时检查存在且能解密现有配置，失败则阻止 S3 并明确报错（D105）。

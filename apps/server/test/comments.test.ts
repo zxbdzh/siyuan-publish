@@ -7,6 +7,7 @@ import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
 import { hashToken, randomToken } from '../src/http/auth-tokens.js';
+import type { MailMessage } from '../src/notifications/mailer.js';
 
 const origin = 'https://publish.example.test';
 const publicationId = '11111111-1111-4111-8111-111111111111';
@@ -17,6 +18,9 @@ let dataDir: string;
 let app: ReturnType<typeof buildApp>;
 let db: AppDatabase;
 let session: string;
+let sent: MailMessage[];
+let failSend: boolean;
+const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 /** 直接写入可评论文章，评论接口只关心页面状态，不必跑完整发布任务。 */
 async function seedPost() {
@@ -47,11 +51,19 @@ function asAuthor(method: 'GET' | 'PATCH' | 'POST', url: string, payload?: unkno
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-comments-'));
   db = await openDatabase(dataDir);
+  sent = [];
+  failSend = false;
   const config: Config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent', siteUrl: origin,
     githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+    masterKey: 'test-master-key-0123456789', authorEmail: 'author@example.test',
   };
-  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false, mailer: {
+    send: async (message) => {
+      if (failSend) throw new Error('SMTP 不可用');
+      sent.push(message);
+    },
+  } });
   expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
     setupToken: 'fixture-setup', githubLogin: 'author',
   } })).statusCode).toBe(303);
@@ -157,6 +169,59 @@ it('链接分享可以评论，撤销后不再接受新评论', async () => {
   expect((await submit({ publicationId: sharePublication })).statusCode).toBe(201);
   db.prepare('UPDATE shares SET revoked_at = ? WHERE publication_id = ?').run(now, sharePublication);
   expect((await submit({ publicationId: sharePublication })).statusCode).toBe(404);
+});
+
+it('评论邮箱加密保存，待审核和通过后分别通知作者与留言人', async () => {
+  await asAuthor('PATCH', '/api/comments/settings', { publicationId, enabled: true });
+  expect((await submit({ email: 'Reader@Example.test' })).statusCode).toBe(201);
+  await flush();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ to: 'author@example.test' });
+  expect(sent[0]?.subject).toContain('待审核');
+
+  const row = db.prepare('SELECT email_enc AS emailEnc, email_hash AS emailHash FROM comments').get() as
+    { emailEnc: string; emailHash: string };
+  expect(row.emailEnc).not.toContain('Reader');
+  expect(row.emailEnc.split('.')).toHaveLength(3);
+  expect(row.emailHash).toMatch(/^[a-f0-9]{64}$/);
+
+  const id = (await asAuthor('GET', `/api/comments?publicationId=${publicationId}`)).json().data.comments[0].id;
+  expect((await asAuthor('PATCH', `/api/comments/${id}`, { status: 'approved' })).statusCode).toBe(200);
+  await flush();
+  expect(sent.at(-1)).toMatchObject({ to: 'reader@example.test', subject: '你的评论已通过审核' });
+});
+
+it('退订后不再向该邮箱发送评论通知，也不影响评论本身', async () => {
+  await asAuthor('PATCH', '/api/comments/settings', { publicationId, enabled: true });
+  await submit({ email: 'reader@example.test' });
+  const id = (await asAuthor('GET', `/api/comments?publicationId=${publicationId}`)).json().data.comments[0].id;
+  await asAuthor('PATCH', `/api/comments/${id}`, { status: 'approved' });
+  await flush();
+  const link = sent.find((mail) => mail.to === 'reader@example.test')?.text.match(/\/unsubscribe\?token=(\S+)/)?.[1];
+  expect(link).toBeTruthy();
+
+  const page = await app.inject({ url: `/unsubscribe?token=${encodeURIComponent(link!)}` });
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('已退订评论通知');
+
+  await submit({ email: 'reader@example.test', body: '第二条留言' });
+  const latest = (await asAuthor('GET', `/api/comments?publicationId=${publicationId}`)).json().data.comments
+    .find((comment: { body: string }) => comment.body === '第二条留言');
+  await asAuthor('PATCH', `/api/comments/${latest.id}`, { status: 'approved' });
+  await flush();
+  expect(sent.filter((mail) => mail.to === 'reader@example.test')).toHaveLength(1);
+  expect((await app.inject({ url: '/unsubscribe?token=forged' })).body).toContain('退订链接无效');
+});
+
+it('SMTP 发送失败不影响评论提交和审核', async () => {
+  failSend = true;
+  await asAuthor('PATCH', '/api/comments/settings', { publicationId, enabled: true });
+  expect((await submit({ email: 'reader@example.test' })).statusCode).toBe(201);
+  const id = (await asAuthor('GET', `/api/comments?publicationId=${publicationId}`)).json().data.comments[0].id;
+  expect((await asAuthor('PATCH', `/api/comments/${id}`, { status: 'approved' })).statusCode).toBe(200);
+  await flush();
+  expect((await app.inject({ url: `/api/comments?publicationId=${publicationId}` })).json().data.comments)
+    .toHaveLength(1);
 });
 
 it('审核接口要求登录且校验来源', async () => {

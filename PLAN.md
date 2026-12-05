@@ -367,6 +367,18 @@ siyuan-publish/
 - ✅ 测试覆盖：默认关闭、待审核不可见、通过后公开、隐藏/删除、作者回复、蜜罐、限流、登录与来源校验；`pnpm test` 270 项、`typecheck`、`lint`、`build` 通过。
 - 待后续：M5-2 评论邮箱加密与通知；评论展示页与插件待审核提醒；密码分享的评论会话。
 
+### M5-2 执行记录（2026-12-05）
+
+**实现决定（先于代码）：**
+
+- 邮箱只在配置 `MASTER_KEY` 时接收：密文由主密钥派生的密钥加密，哈希用于退订和去重；未配置主密钥时忽略邮箱字段，评论照常提交（D43、D111）。
+- 通知时机：新评论待审核提醒 `AUTHOR_EMAIL`；审核通过通知留言人；作者回复通知被回复的留言人。发送失败只记日志，不影响评论请求（DESIGN 14）。
+- 退订链接 `GET /unsubscribe?token=<emailHash>.<HMAC>`，退订按邮箱登记，只停止通知，不删除评论；伪造或重复退订都有明确页面。
+- SMTP 用最小自研客户端：EHLO、STARTTLS、AUTH PLAIN/LOGIN、UTF-8 base64 正文；未配置 `SMTP_HOST`/`SMTP_FROM` 时不发信。
+- ✅ 新增迁移 `0010_comment_notifications.sql`、`notifications/email.ts`、`notifications/mailer.ts`、`notifications/comment-notifier.ts`；评论接口接收可选邮箱并触发通知。
+- ✅ 测试覆盖：邮箱密文与哈希、待审核/通过/回复通知、退订后停止通知、伪造退订、SMTP 失败不影响评论、SMTP 客户端发信；`pnpm test` 274 项、`typecheck`、`lint`、`build` 通过。
+- 待后续：插件内待审核提醒；真实 SMTP 服务器（含 STARTTLS 证书）联调；邮件模板与频率限制细化。
+
 ## 5. 测试策略
 
 ### 5.1 单元测试

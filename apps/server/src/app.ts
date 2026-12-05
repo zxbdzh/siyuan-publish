@@ -18,6 +18,9 @@ import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
 import { registerShareJobs } from './publish/share-jobs.js';
+import { createCommentNotifier } from './notifications/comment-notifier.js';
+import { createEmailCrypto } from './notifications/email.js';
+import { createSmtpMailer, type Mailer } from './notifications/mailer.js';
 import { DEFAULT_HISTORY_RETENTION, DEFAULT_MIN_FREE_SPACE } from './publish/retention.js';
 import { readStaticManifest } from './static-assets.js';
 import { isSetupComplete, registerSetupRoutes } from './http/setup.js';
@@ -29,6 +32,8 @@ export type BuildAppOptions = {
   db: AppDatabase;
   setupToken: string;
   githubFetch?: typeof fetch;
+  /** 测试注入的发信实现；生产环境按 SMTP 配置构造。 */
+  mailer?: Mailer;
   logger?: FastifyServerOptions['logger'];
   /** 生产环境传入 pino 实例；Fastify 5 要求实例走 loggerInstance，而不是 logger。 */
   loggerInstance?: FastifyServerOptions['loggerInstance'];
@@ -67,7 +72,21 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
   registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
   registerBlogRootRoutes(app, options.db, authorAuth);
-  registerCommentRoutes(app, options.db, authorAuth);
+  // 邮箱加密与 SMTP 都配置好才启用通知；任一缺失时评论照常工作。
+  const emailCrypto = options.config.masterKey ? createEmailCrypto(options.config.masterKey) : undefined;
+  const mailer = options.mailer ?? (options.config.smtpHost && options.config.smtpFrom
+    ? createSmtpMailer({ host: options.config.smtpHost, port: options.config.smtpPort ?? 587,
+      secure: options.config.smtpSecure ?? false, user: options.config.smtpUser,
+      pass: options.config.smtpPass, from: options.config.smtpFrom })
+    : undefined);
+  const notifier = emailCrypto && mailer && options.config.siteUrl
+    ? createCommentNotifier(options.db, { mailer, crypto: emailCrypto, siteUrl: options.config.siteUrl,
+      authorEmail: options.config.authorEmail,
+      onError: (error) => app.log.warn({ err: error }, '评论通知发送失败') })
+    : undefined;
+  registerCommentRoutes(app, options.db, authorAuth, {
+    ...(emailCrypto ? { emailCrypto } : {}), ...(notifier ? { notifier } : {}),
+  });
   const retention = {
     historyRetention: options.config.historyRetention ?? DEFAULT_HISTORY_RETENTION,
     minFreeSpace: options.config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE,
