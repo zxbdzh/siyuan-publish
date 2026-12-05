@@ -354,7 +354,8 @@ export default class SiyuanPublish extends Plugin {
       }
     };
 
-    const follow = async (site: PublishSite, device: NonNullable<typeof this.session.current.device>, jobId: string) => {
+    const follow = async (site: PublishSite, device: NonNullable<typeof this.session.current.device>,
+      jobId: string, once = false) => {
       const end = Date.now() + 60_000;
       do {
         try {
@@ -366,7 +367,9 @@ export default class SiyuanPublish extends Plugin {
             terminal = true;
             // 文档树批量发布不经过这个面板；这里只处理单篇分享链接。
             link.value = 'shareUrl' in result ? result.shareUrl : '';
-            say('posts' in result ? `已发布 ${result.posts.length} 篇文章。` : '发布成功，分享链接已可访问。');
+            // 自动查询的是历史任务，文案不能说得像刚刚发布了当前文档。
+            say(once ? '已恢复上次发布结果。'
+              : 'posts' in result ? `已发布 ${result.posts.length} 篇文章。` : '发布成功，分享链接已可访问。');
             return;
           }
           if (result.state === 'failed') {
@@ -374,6 +377,8 @@ export default class SiyuanPublish extends Plugin {
             throw new SiteError(result.errorCode);
           }
           say(result.state === 'queued' ? '排队中…' : '发布站正在处理文档…');
+          // 打开面板时的自动查询只查一次，仍在处理则保留「查询发布结果」让用户继续跟随。
+          if (once) return;
         } catch (error) {
           if (error instanceof SiteError && error.code === 'NOT_FOUND') {
             missing = true;
@@ -507,7 +512,16 @@ export default class SiyuanPublish extends Plugin {
     };
     link.addEventListener('focus', () => link.select());
     render();
-    if (this.session.current.jobId) say('已恢复上次发布记录，可查询分享结果。');
+    if (this.session.current.jobId) {
+      // 打开面板时先查一次上次任务：已完成就直接展示结果，让按钮回到「发布并创建新链接」，
+      // 避免用户把「查询发布结果」误当成发布当前文档；仍在处理时保留查询按钮。
+      void run(async () => {
+        const { origin, device, jobId } = this.session.current;
+        if (!origin || !device || !jobId) return;
+        say('正在查询上次发布结果…');
+        await follow(new PublishSite(origin, this.transport), device, jobId, true);
+      });
+    }
     void refreshPostState();
   }
 }
