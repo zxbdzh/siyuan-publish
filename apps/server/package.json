@@ -17,6 +17,8 @@
     "import-static:prod": "node dist/cli/import-static.js",
     "restore": "tsx src/cli/restore.ts",
     "restore:prod": "node dist/cli/restore.js",
+    "perf": "tsx src/cli/perf.ts",
+    "perf:prod": "node dist/cli/perf.js",
     "start": "node dist/index.js"
   },
   "dependencies": {

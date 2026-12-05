@@ -54,7 +54,7 @@ describe('数据库迁移', () => {
     const second = await openDatabase(dataDir);
     try {
       const applied = second.prepare('SELECT version FROM schema_migrations ORDER BY version').pluck().all();
-      expect(applied).toEqual(['0001_init.sql', '0002_device_authorizations.sql', '0003_publish_job_intake.sql', '0004_publish_job_result.sql', '0005_publish_job_posts.sql', '0006_blog_navigation.sql', '0007_search.sql', '0008_interactions.sql', '0009_comments.sql', '0010_comment_notifications.sql', '0011_backup_targets.sql']);
+      expect(applied).toEqual(['0001_init.sql', '0002_device_authorizations.sql', '0003_publish_job_intake.sql', '0004_publish_job_result.sql', '0005_publish_job_posts.sql', '0006_blog_navigation.sql', '0007_search.sql', '0008_interactions.sql', '0009_comments.sql', '0010_comment_notifications.sql', '0011_backup_targets.sql', '0012_recent_posts_index.sql']);
     } finally {
       second.close();
     }

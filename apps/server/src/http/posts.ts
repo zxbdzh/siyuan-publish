@@ -49,10 +49,12 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   app.get('/', async (_request, reply) => {
     const nonce = publicPage(reply);
     const roots = discovery.roots();
-    const entries = publicEntries();
-    const featured = entries.find((entry) => entry.documentId === config.homeDocumentId);
-    const html = featured ? findBody.get(featured.publicationId) as string | undefined : undefined;
-    const listing = homeListing(roots, withTags(entries.slice(0, recentLimit)));
+    // 只取最近 20 篇；1 万篇时全量加载元数据会让首页明显变慢。
+    const featured = config.homeDocumentId ? discovery.entryByDocument(config.homeDocumentId) : undefined;
+    const visibleFeatured = featured && featured.hasBody && roots.some((root) => discovery.coveredBy(featured, root))
+      ? featured : undefined;
+    const html = visibleFeatured ? findBody.get(visibleFeatured.publicationId) as string | undefined : undefined;
+    const listing = homeListing(roots, withTags(discovery.recent(recentLimit)));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
     return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
@@ -152,11 +154,15 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const nonce = publicPage(reply);
     const query = (request.query.q ?? '').trim().slice(0, 100);
     // 索引里可能留着已撤下或未公开的内容，统一用当前可见文章再过滤一次（D44）。
-    const visible = new Map(withTags(publicEntries()).map((entry) => [entry.publicationId, entry]));
-    const results = searchPosts(db, query).flatMap((hit) => {
-      const entry = visible.get(hit.publicationId);
-      return entry ? [{ ...entry, snippet: hit.snippet }] : [];
+    // 只回查命中的文章，不加载全部 1 万篇；结果最多 50 条。
+    const roots = discovery.roots();
+    const hits = searchPosts(db, query).flatMap((hit) => {
+      const entry = discovery.entryByPublication(hit.publicationId);
+      if (!entry || !entry.hasBody || !roots.some((root) => discovery.coveredBy(entry, root))) return [];
+      return [{ entry, snippet: hit.snippet }];
     });
+    const tags = discovery.tagsOf(hits.map(({ entry }) => entry.publicationId));
+    const results = hits.map(({ entry, snippet }) => ({ ...entry, tags: tags.get(entry.publicationId) ?? [], snippet }));
     return reply.send(renderArticlePage({ ...page, nonce, title: query ? `搜索：${query}` : '搜索', html: null,
       showSiteName: true,
       blog: { section: 'search', note: query ? `找到 ${results.length} 篇文章` : '搜索标题、正文和标签。' },
@@ -203,9 +209,11 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       }));
     }
     if (!post.indexable) reply.header('x-robots-tag', 'noindex');
+    // 1 万篇时 entries() 是单次请求里最重的查询；这里只取一次，导航和可见性过滤共用。
     const entries = discovery.entries();
+    const roots = discovery.roots();
     const current = entries.find((entry) => entry.alias === alias);
-    const root = current && discovery.roots().find((entry) => discovery.coveredBy(current, entry));
+    const root = current && roots.find((entry) => discovery.coveredBy(current, entry));
     let afterArticle = '';
     if (root) {
       // 重叠根按首页配置顺序选择，同一文章从任何入口访问都得到一致的前后篇。
@@ -217,7 +225,9 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const body = prepareArticleHtml(post.html);
     // 反链、相关文章和块引用预览都只用当前可见的公开文章（D81）。
-    const visible = new Map(withTags(publicEntries()).map((entry) => [entry.publicationId, entry]));
+    const publicEntriesList = entries.filter((entry) => entry.hasBody
+      && roots.some((scope) => discovery.coveredBy(entry, scope)));
+    const visible = new Map(withTags(publicEntriesList).map((entry) => [entry.publicationId, entry]));
     const backlinks = backlinkIds(db, post.publicationId, 10).flatMap((id) => visible.get(id) ?? []);
     const related = [...relatedIds(db, post.publicationId, 5)]
       .flatMap(([id, shared]) => {

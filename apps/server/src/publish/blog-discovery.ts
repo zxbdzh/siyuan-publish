@@ -50,12 +50,19 @@ export function* walkBlogTree(nodes: readonly BlogNode[]): Generator<BlogNode> {
 export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string[]) {
   const listRoots = db.prepare(`SELECT id, notebook_id AS notebookId, path, nav_name AS navName
     FROM blog_roots WHERE enabled = 1 ORDER BY sort_order, created_at, id`);
-  const listEntries = db.prepare(`SELECT po.publication_id AS publicationId, d.id AS documentId, po.alias, r.title,
+  const entryColumns = `po.publication_id AS publicationId, d.id AS documentId, po.alias, r.title,
       COALESCE(po.notebook_id, d.notebook_id) AS notebookId, po.tree_path AS treePath,
       COALESCE(po.hpath, d.hpath) AS hpath, po.sibling_order AS siblingOrder, r.has_body AS hasBody,
       po.indexable, po.first_published_at AS publishedAt, po.updated_at AS updatedAt,
-      COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary
-    ${liveBlogPost} AND po.discoverable = 1 ORDER BY po.first_published_at DESC, po.alias ASC`);
+      COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary`;
+  const entryOrder = 'ORDER BY po.first_published_at DESC, po.alias ASC';
+  const listEntries = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1 ${entryOrder}`);
+  // 首页只需要最近 20 篇；搜索只按命中 ID 回查，避免每次加载全部 1 万篇元数据。
+  const listRecent = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1 ${entryOrder} LIMIT ?`);
+  const entryByPublication = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1
+    AND po.publication_id = ?`);
+  const entryByDocument = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1
+    AND d.id = ?`);
   const listTags = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
     WHERE pt.publication_id = ? ORDER BY t.name`);
   // 列表页一次取回全部标签；按文章逐篇查询在 1 万篇时是 1 万次 SQL，会明显拖慢标签和归档页。
@@ -72,6 +79,9 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
   return {
     roots: () => listRoots.all() as BlogRoot[],
     entries: () => listEntries.all() as BlogEntry[],
+    recent: (limit: number) => listRecent.all(limit) as BlogEntry[],
+    entryByPublication: (id: string) => entryByPublication.get(id) as BlogEntry | undefined,
+    entryByDocument: (id: string) => entryByDocument.get(id) as BlogEntry | undefined,
     coveredBy,
     tags: (entry: BlogEntry): string[] => publicTags.length
       ? (listTags.pluck().all(entry.publicationId) as string[]).filter(isPublicTag) : [],
