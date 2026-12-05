@@ -1,3 +1,4 @@
+import { load } from 'cheerio';
 import { expect, it } from 'vitest';
 import { prepareArticleHtml } from '../src/render/article-body.js';
 import { renderArticlePage } from '../src/render/article-page.js';
@@ -115,6 +116,45 @@ it('文章有多个标题锚点时输出目录并转义标题文本', () => {
   expect(html).toContain('href="#article-a"');
   expect(html).toContain('乙 &lt;b&gt;');
   expect(html).toContain('class="blog-article-body"');
+});
+
+const readingPage = { nonce: 'nonce', manifest: emptyManifest, theme: 'neo', darkTheme: 'neo', title: '甲 & 乙' };
+
+it('分享页在服务端合并思源首标题，Neo 编号不再挂到文章名，随后章节保留原结构', () => {
+  const $ = load(renderArticlePage({ ...readingPage, html: '<div class="protyle-wysiwyg">'
+    + '<div class="h1" data-type="NodeHeading" data-subtype="h1"><div>甲 &amp; <strong>乙</strong></div></div>'
+    + '<div class="h2"><div>第二节</div></div></div>' }));
+  expect($('title').text()).toBe(readingPage.title);
+  expect($('main h1, main .h1')).toHaveLength(1);
+  expect($('.article-title').text()).toBe(readingPage.title);
+  expect($('.protyle-wysiwyg .h1 > div')).toHaveLength(0);
+  expect($('.protyle-wysiwyg .h2 > div').text()).toBe('第二节');
+});
+
+it('原生首标题的锚点随页标题移动，保留目录、文内链接与后续同名章节', () => {
+  const body = prepareArticleHtml('<h1 id="article-top">甲 &amp; 乙</h1><a href="#article-top">回到标题</a>'
+    + '<h1 id="article-next">甲 &amp; 乙</h1>');
+  const $ = load(renderArticlePage({ ...readingPage, ...body, blog: { section: 'article' } }));
+  expect($('[id="article-top"]')).toHaveLength(1);
+  expect($('.article-title').attr('id')).toBe('article-top');
+  expect($('.blog-toc a[href="#article-top"], article a[href="#article-top"]')).toHaveLength(2);
+  expect($('article h1').attr('id')).toBe('article-next');
+});
+
+it.each(['其他标题', '甲 &amp; 乙 ', '甲  &amp; 乙'])('首个一级标题「%s」不完全相同，后续同名也保留', first => {
+  const $ = load(renderArticlePage({ ...readingPage, html: `<h1>${first}</h1><h1>甲 &amp; 乙</h1>` }));
+  expect($('article h1')).toHaveLength(2);
+});
+
+it('高对比度覆盖只用于暗色序号和引用，窄屏缩进只校正顶层段落', () => {
+  const html = '<h1>甲 &amp; 乙</h1>';
+  const $ = load(renderArticlePage({ ...readingPage, html, manifest: { ...emptyManifest, base: 'base.css' } }));
+  const css = $('style').text();
+  expect(css).toMatch(/html\[data-theme-mode="dark"\] \.protyle-wysiwyg \.li > \.protyle-action--order,\s*html\[data-theme-mode="dark"\] \.protyle-wysiwyg :is\(\.bq, blockquote\)\s*\{\s*color: var\(--b3-theme-on-background/);
+  expect(css).toMatch(/@media \(max-width: 42rem\)\s*\{[^}]*--reading-inset: 24px;[^}]*\}\s*\.protyle > \.protyle-wysiwyg > :is\(\.p, p\) \{ margin-inline-start: calc\(0px - var\(--reading-inset\)\); padding-inline-start: 0;/);
+  const home = load(renderArticlePage({ ...readingPage, html, blog: { section: 'home' } }));
+  expect(home('article h1').text()).toBe(readingPage.title);
+  expect(home('style').text()).not.toContain('--reading-inset');
 });
 
 it('只有一个标题或没有标题时不输出目录', () => {

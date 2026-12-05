@@ -1,3 +1,4 @@
+import { load } from 'cheerio';
 import type { StaticManifest } from '../static-assets.js';
 import type { ArticleHeading } from './article-body.js';
 import { highlightScript, mermaidScript } from './article-scripts.js';
@@ -469,6 +470,21 @@ body.blog-lightbox-open { overflow: hidden; }
 @media (max-width: 24rem) { .cover-books { display: none; } .blog-bar { flex-wrap: wrap; } }
 `.trim();
 
+// 只给带正文的阅读页追加覆盖，博客首页也可嵌入正文，但沿用自己的版式。
+function readingStyles(hasBase: boolean): string {
+  return `
+html[data-theme-mode="dark"] .protyle-wysiwyg .li > .protyle-action--order,
+html[data-theme-mode="dark"] .protyle-wysiwyg :is(.bq, blockquote) {
+  color: var(--b3-theme-on-background, #ededed);
+}
+.article-wrap > .article-title[id] { scroll-margin-block-start: 4rem; }
+@media (max-width: 42rem) {
+  /* 编辑器基础样式预留了 24px 左边距。仅顶层段落借用这段空间，列表和引用保留原位置。 */
+  .protyle > .protyle-wysiwyg { --reading-inset: ${hasBase ? '24px' : '0px'}; padding-inline-start: var(--reading-inset); }
+  .protyle > .protyle-wysiwyg > :is(.p, p) { margin-inline-start: calc(0px - var(--reading-inset)); padding-inline-start: 0; }
+}`;
+}
+
 // 目录高亮只看滚动位置：取越过视口上方参考线的最后一个标题。
 // 点击时更新一次地址栏锚点；滚动过程不写 hash，避免历史记录被刷满。
 const tocScript = `(function(){
@@ -638,6 +654,16 @@ function highlightLinks(scriptUrl: string, theme: string, darkTheme: string): st
     link(darkTheme, 'dark', '(prefers-color-scheme: dark)')].join('\n');
 }
 
+function mergeArticleTitle(html: string, title: string) {
+  const $ = load(html, {}, false);
+  // 只比较文档顺序中的首个一级标题；空白、大小写和后续同名章节都按原文保留。
+  const first = $('h1, div.h1, div[data-type="NodeHeading"][data-subtype="h1"]').first();
+  if (!first.length || first.text() !== title) return { html, id: undefined };
+  const id = first.attr('id');
+  first.remove();
+  return { html: $.html(), id };
+}
+
 function articleBody(html: string): string {  // 思源导出的片段可能已自带 protyle-wysiwyg，避免重复包裹。
   const inner = /class="[^"]*\bprotyle-wysiwyg\b/.test(html) ? html : `<div class="protyle-wysiwyg" id="article">${html}</div>`;
   return `<article class="protyle">${inner}</article>`;
@@ -652,12 +678,12 @@ const notebooks = `<svg class="cover-books" aria-hidden="true" viewBox="0 0 260 
   <path d="m41 57 86-44"/><path stroke="var(--paper)" d="m123 28 47 10m-57-5 31 7"/>
   <path fill="var(--cover)" d="m167 68 9-5v17l-5-1-4 5z"/></g></svg>`;
 
-function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, title: string) {
+function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, titleHeading: string) {
   const parent = blog.parent;
   const location = parent ? `<a href="${escapeHtml(parent.url)}">${escapeHtml(parent.label)}</a>`
     : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文', search: '搜索' }[blog.section];
   return `<header class="blog-cover"><div class="cover-text"><div class="cover-tab">${location}</div>
-    <h1 class="article-title">${title}</h1>${blog.note ? `<p class="cover-note">${escapeHtml(blog.note)}</p>` : ''}</div>
+    ${titleHeading}${blog.note ? `<p class="cover-note">${escapeHtml(blog.note)}</p>` : ''}</div>
     ${blog.section === 'article' ? '' : notebooks}</header>`;
 }
 
@@ -686,6 +712,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   // 文章页把正文包进单列容器，宽屏下目录才能作为独立的 grid 副列（D53）。
   const blog = options.blog;
   const article = blog?.section === 'article';
+  const merged = options.html !== null && (!blog || article) ? mergeArticleTitle(options.html, options.title) : undefined;
+  // 目录与文内链接继续使用原 id，合并后唯一的跳转目标是页标题。
+  const titleHeading = `<h1 class="article-title"${merged?.id ? ` id="${escapeHtml(merged.id)}"` : ''}>${title}</h1>`;
   const toc = article && options.headings ? tocSection(options.headings) : '';
   // 没有图片也没有代码块的正文不需要灯箱和复制脚本。
   const tools = article && options.html && (/<img\b/.test(options.html) || options.html.includes('code-block'));
@@ -721,7 +750,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="/">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
-  const body = `${options.html === null ? '' : articleBody(options.html)}
+  const body = `${options.html === null ? '' : articleBody(merged?.html ?? options.html)}
   ${options.listing ?? ''}
   ${options.afterArticle ?? ''}`;
   const main = unavailable
@@ -734,7 +763,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 </main>`
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
   ${options.beforeArticle ?? ''}
-  ${blog ? blogHeader(blog, title) : `<h1 class="article-title">${title}</h1>`}
+  ${blog ? blogHeader(blog, titleHeading) : titleHeading}
   ${toc}
   ${article ? `<div class="blog-article-body">${body}</div>` : body}
 </main>`;
@@ -750,7 +779,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 ${head}
-<style nonce="${options.nonce}">${siteStyles}</style>
+<style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
 <body${unavailable ? ' class="unavailable-page"' : blog ? ` class="blog-page blog-${blog.section}-page"` : ''}>
