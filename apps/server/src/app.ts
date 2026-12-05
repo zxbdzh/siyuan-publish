@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import Fastify, {
   LogController,
   type FastifyError,
@@ -7,6 +8,10 @@ import Fastify, {
 } from 'fastify';
 import type { Config } from './config.js';
 import type { AppDatabase } from './db.js';
+import { createBackupKey } from './backup/crypto.js';
+import { createBackupService } from './backup/snapshot.js';
+import { createLocalTarget, createS3Target } from './backup/targets.js';
+import { registerBackupRoutes } from './http/backups.js';
 import { GITHUB_CALLBACK_PATH, registerAuthorAuthRoutes } from './http/author-auth.js';
 import { registerBlogRootRoutes } from './http/blog-roots.js';
 import { registerCommentRoutes } from './http/comments.js';
@@ -35,6 +40,8 @@ export type BuildAppOptions = {
   githubFetch?: typeof fetch;
   /** 测试注入的发信实现；生产环境按 SMTP 配置构造。 */
   mailer?: Mailer;
+  /** 生产进程启动每日备份检查；测试默认不启动定时器。 */
+  startBackupScheduler?: boolean;
   logger?: FastifyServerOptions['logger'];
   /** 生产环境传入 pino 实例；Fastify 5 要求实例走 loggerInstance，而不是 logger。 */
   loggerInstance?: FastifyServerOptions['loggerInstance'];
@@ -91,6 +98,32 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerVisitRoutes(app, options.db, authorAuth, {
     retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl,
   });
+  // 未配置 BACKUP_KEY 时备份不可用，但站点其他功能照常（D93、D125）。
+  const backupServices: Partial<Record<'local' | 's3', ReturnType<typeof createBackupService>>> = {};
+  if (options.config.backupKey) {
+    const key = createBackupKey(options.config.backupKey);
+    const common = { db: options.db, dataDir: options.config.dataDir, key,
+      retention: options.config.backupRetention, maxBytes: options.config.backupMaxBytes };
+    backupServices.local = createBackupService({ ...common, target: createLocalTarget(join(options.config.dataDir, 'backups')) });
+    if (options.config.s3Endpoint && options.config.s3Bucket && options.config.s3AccessKeyId
+      && options.config.s3SecretAccessKey) {
+      backupServices.s3 = createBackupService({ ...common, target: createS3Target({
+        endpoint: options.config.s3Endpoint, bucket: options.config.s3Bucket,
+        accessKeyId: options.config.s3AccessKeyId, secretAccessKey: options.config.s3SecretAccessKey,
+        region: options.config.s3Region, prefix: options.config.s3Prefix,
+        forcePathStyle: options.config.s3ForcePathStyle,
+      }) });
+    }
+  }
+  registerBackupRoutes(app, options.db, authorAuth, { services: backupServices });
+  if (options.startBackupScheduler && backupServices.local) {
+    const service = backupServices.local;
+    const run = () => { void service.runScheduled(undefined, (error) => app.log.error({ err: error }, '定时备份失败')); };
+    const timer = setInterval(run, 60 * 60 * 1000);
+    timer.unref();
+    app.addHook('onClose', () => clearInterval(timer));
+    run();
+  }
   const retention = {
     historyRetention: options.config.historyRetention ?? DEFAULT_HISTORY_RETENTION,
     minFreeSpace: options.config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE,

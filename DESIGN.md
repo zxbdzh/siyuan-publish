@@ -831,6 +831,8 @@ sequenceDiagram
 - 支持本地目录和 S3 兼容对象存储（D86、D99）。
 - 空间上限优先于份数；清理最早备份，保留当前在线版本和正在进行的备份（D85）。
 - 备份失败保留上次成功备份并告警，站点继续运行（D93）。
+- 手动备份走 `POST /api/backups`（仅作者、校验来源）；未配置 `BACKUP_KEY` 时返回 503，站点其他功能不受影响。
+- 每个恢复点保存一份加密清单，列出数据库块和资源块；恢复时逐块校验 sha256 后才写入目标目录，损坏的块直接拒绝。
 
 ### 13.3 恢复
 
@@ -891,6 +893,8 @@ sequenceDiagram
 | `GITHUB_CLIENT_SECRET` | 是 | OAuth App 密钥 |
 | `MASTER_KEY` | 是 | 加密 S3 凭据、评论邮箱等敏感配置 |
 | `BACKUP_KEY` | 是 | 备份包独立加密密钥 |
+| `BACKUP_RETENTION` | 否 | 保留的备份份数，默认 7 |
+| `BACKUP_MAX_BYTES` | 否 | 备份总字节上限，超出先清理最早备份；至少保留最近一份 |
 | `TRUST_PROXY_CIDRS` | 否 | 信任的代理网段 |
 | `SMTP_*` | 否 | 评论通知（`SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURE`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`） |
 | `AUTHOR_EMAIL` | 否 | 待审核评论提醒的收件地址；缺失时只发留言人通知 |

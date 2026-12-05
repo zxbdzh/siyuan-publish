@@ -392,6 +392,22 @@ siyuan-publish/
 - ✅ 测试覆盖：去重、路径区分、来源域名、设备类别、机器人/预取/作者/设备排除、非法路径、鉴权、保留期清理；`pnpm test` 280 项、`typecheck`、`lint`、`build` 通过。
 - 待后续：插件内统计展示；多实例部署时去重与 `request.ip` 受信任代理配置（M5-8 部署文档）。
 
+### M5-4 执行记录（2026-12-05）
+
+**实现决定（先于代码）：**
+
+- 备份包按内容寻址切块：数据库按 4096 字节（SQLite 页大小）切分，资源按文件内容切块；块名为 sha256，相同块跨恢复点只存一份（D129）。
+- 每个恢复点有一份清单，记录数据库块顺序、资源键和静态清单；清单本身也加密，恢复时逐块校验哈希后再写入目标目录。
+- 备份密钥 `BACKUP_KEY` 用 scrypt 派生，与 `MASTER_KEY` 分离；未配置时手动和定时备份返回 503，站点其他功能照常（D93、D125）。
+- 本地目标写入 `DATA_DIR/backups`；S3 目标用 SigV4 签名的 PUT/GET/HEAD/DELETE 和 ListObjectsV2，支持前缀与路径风格，兼容 MinIO。
+- 手动备份 `POST /api/backups`，仅作者且校验来源；并发创建返回 409 `BACKUP_BUSY`。定时检查每小时触发一次，距上次成功满 24 小时才执行。
+- 保留份数默认 7（`BACKUP_RETENTION`），`BACKUP_MAX_BYTES` 空间上限优先但至少保留最近一份；先删过期清单，再删不再被引用的块。
+- 恢复只写目标目录，不碰在线数据；隔离实例与切换留到 M5-5。
+
+- ✅ 新增迁移 `0011_backup_targets.sql`、`backup/crypto.ts`、`backup/targets.ts`、`backup/snapshot.ts`、`http/backups.ts`；shared 增加 `BACKUP_DISABLED`、`BACKUP_BUSY`。
+- ✅ 测试覆盖：本地创建与清单加密、块去重、恢复数据库与附件、保留份数与孤儿块清理、未登录 401、来源校验 403、未配置密钥 503、假 S3 服务的签名/写入/列表/恢复/清理；`pnpm test` 185 项、`typecheck`、`lint`、`build` 通过。
+- 待后续：M5-5 隔离实例恢复与切换；S3 真实服务兼容性验证；备份进度与告警展示。
+
 ## 5. 测试策略
 
 ### 5.1 单元测试

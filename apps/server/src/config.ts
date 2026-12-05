@@ -33,6 +33,17 @@ const envSchema = z.object({
   AUTHOR_EMAIL: z.string().email().optional(),
   // 访问统计保留天数（D112）；过期数据按天清理，不保存完整轨迹。
   VISIT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(90),
+  // 整站备份：独立密钥加密，默认保留 7 份（D90、D125、D129）。
+  BACKUP_KEY: z.string().min(16).optional(),
+  BACKUP_RETENTION: z.coerce.number().int().min(1).max(365).default(7),
+  BACKUP_MAX_BYTES: z.coerce.number().int().min(0).optional(),
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_BUCKET: z.string().min(1).optional(),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  S3_REGION: z.string().min(1).default('us-east-1'),
+  S3_PREFIX: z.string().default('siyuan-publish'),
+  S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'),
 });
 
 export type Config = {
@@ -70,6 +81,17 @@ export type Config = {
   authorEmail?: string | undefined;
   /** 访问统计保留天数。 */
   visitRetentionDays?: number | undefined;
+  /** 备份包加密密钥；缺失时手动和定时备份都不可用。 */
+  backupKey?: string | undefined;
+  backupRetention?: number | undefined;
+  backupMaxBytes?: number | undefined;
+  s3Endpoint?: string | undefined;
+  s3Bucket?: string | undefined;
+  s3AccessKeyId?: string | undefined;
+  s3SecretAccessKey?: string | undefined;
+  s3Region?: string | undefined;
+  s3Prefix?: string | undefined;
+  s3ForcePathStyle?: boolean | undefined;
 };
 
 /** 启动时一次性解析环境变量，错误信息直接指出缺哪项，避免运行到一半才失败。 */
@@ -108,5 +130,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpFrom: parsed.data.SMTP_FROM,
     authorEmail: parsed.data.AUTHOR_EMAIL,
     visitRetentionDays: parsed.data.VISIT_RETENTION_DAYS,
+    backupKey: parsed.data.BACKUP_KEY,
+    backupRetention: parsed.data.BACKUP_RETENTION,
+    backupMaxBytes: parsed.data.BACKUP_MAX_BYTES,
+    s3Endpoint: parsed.data.S3_ENDPOINT,
+    s3Bucket: parsed.data.S3_BUCKET,
+    s3AccessKeyId: parsed.data.S3_ACCESS_KEY_ID,
+    s3SecretAccessKey: parsed.data.S3_SECRET_ACCESS_KEY,
+    s3Region: parsed.data.S3_REGION,
+    s3Prefix: parsed.data.S3_PREFIX,
+    s3ForcePathStyle: parsed.data.S3_FORCE_PATH_STYLE === 'true',
   };
 }
