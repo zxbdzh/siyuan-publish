@@ -111,3 +111,11 @@ it('百分号、下划线等特殊字符不会当成通配符', async () => {
   expect(res.body).toContain('折扣 100% 文章');
   expect(res.body).not.toContain('普通文章');
 });
+
+it('同一来源搜索过于频繁时返回 429', async () => {
+  // 搜索走全文索引并逐条回查可见性，按来源限流防止匿名请求把整站拖慢。
+  for (let i = 0; i < 30; i++) expect((await search('限流')).statusCode).toBe(200);
+  const limited = await search('限流');
+  expect(limited.statusCode).toBe(429);
+  expect(limited.body).toContain('搜索请求过于频繁');
+});

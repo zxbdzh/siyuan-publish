@@ -443,6 +443,26 @@ siyuan-publish/
 - ✅ 测试覆盖合成数据走真实首页、文章、搜索、标签和归档查询；`pnpm test` 191 项、`typecheck`、`lint`、`build` 通过。
 - 待后续：M5-7 安全自查；M5-8 部署文档；搜索在更大正文下的优化决策。
 
+### M5-7 执行记录（2026-12-05）
+
+**自查范围与结论：**
+
+- XSS：正文走标签与属性白名单清洗，禁用 `svg/math/script/iframe/form`；页面统一 CSP（脚本仅 nonce，`base-uri`/`form-action`/`frame-ancestors` 均为 none）；标题、搜索词、片段、标签名与 `application/json` 预览数据均转义；mermaid 使用 `securityLevel: 'strict'`。未发现注入点。
+- CSRF：管理写接口同时要求作者会话与 `Origin` 同源 + `application/json`；会话 Cookie 为 `HttpOnly; SameSite=Lax`，HTTPS 下使用 `__Host-` 前缀。OAuth 使用 PKCE，state 只存哈希、回调前消费。
+- 越权：文章、标签、归档、搜索、反链与预览只输出当前可见根目录内、`discoverable = 1` 且有正文的文章；设备 Bearer 与作者会话分离，撤销即时生效；备份与发布预览各自校验身份。
+- 路径穿越：静态资源解析后校验根前缀；上传清单只接受安全相对路径并拒绝保留名/冲突路径；资源按内容寻址存储；恢复 CLI 拒绝在线目录、其子目录及非空目录。
+- 限流与日志：修复 3 处中风险问题（见下）。
+
+**修复：**
+
+- `/unsubscribe?token=` 的邮箱签名令牌不再进入请求日志；分享/资源/GitHub 回调沿用同一判断（DESIGN 16）。
+- GitHub 登录按来源限制同时挂起的请求数（8 个），防止匿名请求刷满全局 1024 上限导致正常登录 503。
+- `/search` 按来源限流 30 次/分钟，超限返回 429；搜索会走全文索引并逐条回查，匿名请求不应无限触发。
+
+- ✅ 修改 `src/app.ts`、`src/http/author-auth.ts`、`src/http/posts.ts`；新增登录按来源限额与搜索限流测试，日志测试补充退订令牌断言。
+- ✅ `pnpm test` 193 项、`typecheck`、`lint`、`build` 通过。
+- 残留风险（不阻塞验收）：限流与登录挂起表均为单实例内存，重启清空，多实例部署需在反向代理层补充全局限流；`request.ip` 的可信度依赖部署时的受信任代理配置（M5-8 说明）；未做自动化渗透测试与依赖漏洞扫描。
+
 ## 5. 测试策略
 
 ### 5.1 单元测试

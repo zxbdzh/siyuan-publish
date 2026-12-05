@@ -48,15 +48,22 @@ export type BuildAppOptions = {
 };
 
 /**
+ * 这些地址的查询串本身就是凭据：分享/资源 URL 带访问令牌，GitHub 回调带授权码，
+ * 退订链接带邮箱签名；请求日志只记录完整 URL，所以必须整条跳过（DESIGN 16 日志脱敏）。
+ */
+function skipRequestLogging(url: string): boolean {
+  const pathname = url.split('?')[0] ?? '';
+  return pathname === GITHUB_CALLBACK_PATH || pathname === '/unsubscribe'
+    || /^\/(?:p|assets)(?:\/|\?|$)/i.test(url);
+}
+
+/**
  * 构建 HTTP 应用。数据库由调用方打开和关闭，测试可以注入临时数据库。
  * 统一响应结构为 { code, message, data, requestId }，方便插件按错误码处理。
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const fastifyOptions: FastifyServerOptions = {
-    // GitHub 回调含授权码，分享和资源 URL 含访问凭据，均不能记录完整 URL。
-    logController: new LogController({
-      disableRequestLogging: (request) => /^\/(?:p|assets)(?:\/|\?|$)/i.test(request.url) || request.url.split('?')[0] === GITHUB_CALLBACK_PATH,
-    }),
+    logController: new LogController({ disableRequestLogging: (request) => skipRequestLogging(request.url) }),
     genReqId: (request) => {
       const header = request.headers['x-request-id'];
       return typeof header === 'string' && header.length > 0 ? header : randomUUID();

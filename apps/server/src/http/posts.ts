@@ -10,6 +10,8 @@ import { contentSecurityPolicy } from '../render/page-security.js';
 import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
 import { searchPosts } from '../search/query.js';
 import { backlinkIds, collectRefIds, refTargets, relatedIds } from '../interactions.js';
+import { hashToken } from './auth-tokens.js';
+import { createRateLimit } from './rate-limit.js';
 import type { PageContext } from './shares.js';
 
 // 手动别名允许中文等文字（URL 会按 UTF-8 编码），保留字符在清单校验时已排除。
@@ -28,6 +30,8 @@ function publicPage(reply: FastifyReply) {
 export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
   config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
+  // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
+  const searchLimit = createRateLimit(30, 60 * 1000);
   const findPost = db.prepare(`SELECT p.id AS publicationId, r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
   // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
   const findPostStatus = db.prepare("SELECT status FROM posts WHERE alias = ?");
@@ -152,6 +156,11 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
 
   app.get<{ Querystring: { q?: string } }>('/search', async (request, reply) => {
     const nonce = publicPage(reply);
+    if (!searchLimit.allow(hashToken(request.ip))) {
+      return reply.code(429).send(renderArticlePage({ ...page, nonce, title: '搜索太频繁', html: null, showSiteName: true,
+        unavailableText: '搜索请求过于频繁，请稍后再试。',
+      }));
+    }
     const query = (request.query.q ?? '').trim().slice(0, 100);
     // 索引里可能留着已撤下或未公开的内容，统一用当前可见文章再过滤一次（D44）。
     // 只回查命中的文章，不加载全部 1 万篇；结果最多 50 条。

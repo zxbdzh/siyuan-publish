@@ -11,6 +11,8 @@ export const GITHUB_CALLBACK_PATH = '/auth/github/callback';
 const STATE_TTL_SECONDS = 600;
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_PENDING_LOGINS = 1024;
+// 单个来源最多同时挂起的登录请求；否则匿名请求可刷满全局上限，让正常登录一直 503。
+const MAX_PENDING_LOGINS_PER_IP = 8;
 const githubToken = z.object({ access_token: z.string().min(1) });
 const githubUser = z.object({
   id: z.number().int().positive().safe(),
@@ -30,7 +32,8 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
   const sessionCookie = secure ? '__Host-siyuan-session' : 'siyuan-session';
   const stateCookie = secure ? '__Host-siyuan-oauth' : 'siyuan-oauth';
   // 单实例只保留短期登录请求，重启后须重新发起；限制数量避免匿名入口无限占用内存。
-  const pending = new Map<string, { verifierHash: string; expiresAt: number; destination: string }>();
+  // ipKey 只存摘要，用于按来源限额，不保留原始 IP。
+  const pending = new Map<string, { verifierHash: string; expiresAt: number; destination: string; ipKey: string }>();
 
   function setCookie(reply: FastifyReply, name: string, value: string, maxAge: number): void {
     reply.header('set-cookie', `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
@@ -89,10 +92,13 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
       return authError(request, reply, 503, 'OAUTH_CONFIG_REQUIRED', 'GitHub 登录配置无效，请检查 SITE_URL 和 OAuth App 凭据。');
     }
     const now = Date.now();
+    const ipKey = hashToken(request.ip);
+    let sameIp = 0;
     for (const [state, attempt] of pending) {
       if (attempt.expiresAt <= now) pending.delete(state);
+      else if (attempt.ipKey === ipKey) sameIp++;
     }
-    if (pending.size >= MAX_PENDING_LOGINS) {
+    if (sameIp >= MAX_PENDING_LOGINS_PER_IP || pending.size >= MAX_PENDING_LOGINS) {
       return reply.code(503).type('text/plain; charset=utf-8').send('登录请求过多，请稍后重试。');
     }
 
@@ -104,7 +110,7 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     const destination = request.query.next === 'devices' ? '/admin/devices'
       : request.query.next === 'blog-roots'
         ? `/admin/blog-roots${source ? `?${blogRootSourceQuery(source)}` : ''}` : '/admin';
-    pending.set(hashToken(state), { verifierHash, expiresAt: now + STATE_TTL_SECONDS * 1000, destination });
+    pending.set(hashToken(state), { verifierHash, expiresAt: now + STATE_TTL_SECONDS * 1000, destination, ipKey });
     setCookie(reply, stateCookie, verifier, STATE_TTL_SECONDS);
 
     const authorize = new URL('https://github.com/login/oauth/authorize');

@@ -194,7 +194,9 @@ it('GitHub 身份查询失败时返回可重试错误，且回调日志不记录
   expect(failed.statusCode).toBe(502);
   expect(failed.json().code).toBe('GITHUB_OAUTH_FAILED');
   expect(logs.join('')).toContain('GitHub OAuth exchange or identity lookup failed');
-  for (const secret of ['fake-github-code', 'fake-github-access-token', config.githubClientSecret, login.state, login.cookie.split('=')[1]]) {
+  // 退订链接的 token 是邮箱签名，出现在请求日志就等于把凭据写进运维日志。
+  await app.inject('/unsubscribe?token=secret-unsubscribe-token');
+  for (const secret of ['fake-github-code', 'fake-github-access-token', config.githubClientSecret, login.state, login.cookie.split('=')[1], 'secret-unsubscribe-token']) {
     expect(logs.join('')).not.toContain(secret);
   }
   mockGitHubUser(42, 'alice-1');
@@ -208,4 +210,12 @@ it('会话写入失败时回滚首次作者绑定', async () => {
   db.exec('DROP TRIGGER reject_session');
   mockGitHubUser(43, 'alice-1');
   expect((await completeLogin(await startLogin())).statusCode).toBe(303);
+});
+
+it('同一来源挂起的登录请求超限后拒绝新的登录', async () => {
+  // 限额按来源计算，避免匿名请求刷满全局登录表让正常用户一直登录失败。
+  for (let i = 0; i < 8; i++) expect((await app.inject('/auth/github')).statusCode).toBe(302);
+  const blocked = await app.inject('/auth/github');
+  expect(blocked.statusCode).toBe(503);
+  expect(blocked.body).toContain('登录请求过多');
 });
