@@ -160,6 +160,10 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   word-break: break-word; }
 /* 高亮脚本给内层也加了 .hljs，避免再吃一次思源外层容器的 padding 和 85% 字号。 */
 .protyle-wysiwyg .code-block .hljs > .hljs { padding: 0; font-size: inherit; min-height: 0; }
+/* 无序列表的圆点是编辑器里的 SVG 图标，导出清洗会移除 svg，只剩空容器，这里按主题色补回。 */
+.protyle-wysiwyg .list[data-subtype="u"] > .li > .protyle-action::before {
+  content: ""; inline-size: .35em; block-size: .35em; border-radius: 50%;
+  background: var(--b3-theme-on-surface-light, currentColor); margin: auto; }
 .protyle-wysiwyg .protyle-action--task::after { content: ""; box-sizing: border-box;
   border: 1px solid var(--b3-theme-on-surface-light, rgba(154, 160, 166, .68));
   background: var(--b3-theme-background, #fff); }
