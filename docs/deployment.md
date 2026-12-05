@@ -296,4 +296,7 @@ docker compose logs --since 10m app | grep -i error
 - 用日志中的 Setup 令牌完成初始化，`/api/setup` 返回 303，随后 `/` 返回 200。
 - ARM64（M6-2）：`docker buildx build --platform linux/arm64 -f docker/Dockerfile -t siyuan-publish:m6-arm64 --load .` 构建成功，镜像 `linux/arm64`、约 97 MiB；QEMU 下启动后 `/healthz` 返回 `database=ok`，初始化 303，完成页与首页均 200。
 - 隔离恢复（M6-4）：50 篇合成文章生成备份（213 块、约 852 KiB）；`restore.js` 恢复到空卷后 8 项自检全部通过；`RESTORE_MODE=true` 实例返回 `restoreMode:true`，首页 200、`/api/stats` 401、`/api/publish/jobs` 404。Docker Desktop 的 host 网络不向 Windows 暴露容器回环端口，验证在容器内用 Node fetch 完成。
-- 未验证项：真实域名 HTTPS 与反向代理、S3 真实服务、真实 SMTP 投递、真实手机端插件。
+- HTTPS 反向代理（M6-1，本机自签）：Caddy 用内部 CA 终止 TLS 并反代，`TRUST_PROXY_CIDRS` 收敛到 compose 网段。经 `https://localhost:18443` 完成初始化（303）、首页 200、`/healthz` 正常；`/auth/github` 的 302 中 `redirect_uri` 为 `https://localhost:18443/auth/github/callback`，会话 Cookie 带 `__Host-` 前缀与 `Secure`；同一端口的明文 HTTP 被 Caddy 以 400 拒绝。自签证书只证明链路与 Secure 判定，公网证书链和 HSTS 仍需真实域名复核。
+- S3 备份与恢复（M6-3）：用 RustFS（严格校验 SigV4）作为 S3 目标，配置了非空前缀。30 篇合成文章加 1 个附件备份后，快照写入并可列出；恢复到空目录得到 1 个附件且内容一致，8 项自检全部通过。过程中发现并修复 `list` 在配置前缀时把前缀拼进对象路径的问题（真实 S3 会当成对象请求返回 404），已补路径断言。
+- SMTP 通知（M6-5）：Mailpit 作为 SMTP 服务，用应用自带客户端投递中文主题与正文，收件箱解码正确。未覆盖认证、STARTTLS 与真实投递到达率。
+- 未验证项：真实域名与公网证书、S3 厂商差异（分片上传、区域、权限策略）、真实 SMTP 认证与到达率、真实手机端插件。
