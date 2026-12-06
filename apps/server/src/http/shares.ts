@@ -1,22 +1,27 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { sha256HexSchema } from '@siyuan-publish/shared';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import { documentIdSchema, sha256HexSchema, sharePasswordSchema } from '@siyuan-publish/shared';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
 import { prepareArticleHtml } from '../render/article-body.js';
-import { renderArticlePage } from '../render/article-page.js';
+import { escapeHtml, renderArticlePage } from '../render/article-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { StaticManifest } from '../static-assets.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
+import { hashSharePassword, matchesSharePassword } from './publish-upload.js';
+import { createRateLimit } from './rate-limit.js';
 
 const shortIdPattern = /^[A-Za-z0-9_-]{22}$/;
 const inlineImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
 const shareRevisions = `FROM shares s JOIN publications p ON p.id = s.publication_id
   JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id`;
-const canReadShare = `s.short_id = ? AND p.kind = 'share' AND s.visibility = 'link' AND r.state = 'active'
+const canReadShare = `s.short_id = ? AND p.kind = 'share' AND r.state = 'active'
   AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)`;
+type ActiveShare = { revisionId: string; documentId: string; visibility: 'link' | 'public' | 'password'; passwordHash: string | null };
+const sessionSeconds = 12 * 60 * 60;
+const cookieName = (shortId: string) => `__Host-siyuan-read-${shortId}`;
 
 /** 阅读页需要的主题与站点信息，由 app 启动时读一次清单后注入。 */
 export type PageContext = {
@@ -35,11 +40,33 @@ function privateResponse(reply: FastifyReply) {
 
 export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string,
   authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext) {
-  const findPage = db.prepare(`SELECT r.title, r.html ${shareRevisions} WHERE ${canReadShare}`);
-  const findAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size ${shareRevisions}
-    JOIN revision_assets ra ON ra.revision_id = r.id
-    JOIN assets a ON a.hash = ra.asset_hash
-    WHERE ${canReadShare} AND a.hash = ? LIMIT 1`);
+  const active = db.prepare(`SELECT r.id AS revisionId, p.document_id AS documentId, s.visibility,
+    s.password_hash AS passwordHash ${shareRevisions} WHERE ${canReadShare}`);
+  const mainDocument = db.prepare('SELECT title, html FROM revisions WHERE id = ?');
+  const extraDocument = db.prepare('SELECT title, html FROM share_revision_documents WHERE revision_id = ? AND document_id = ?');
+  const directory = db.prepare(`SELECT document_id AS documentId, title, tree_path AS treePath FROM share_revision_documents
+    WHERE revision_id = ? ORDER BY position`);
+  const findAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
+    FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
+    WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
+  const signingKey = randomBytes(32);
+  const visitorLimit = createRateLimit(10, 60_000);
+  const linkLimit = createRateLimit(60, 60_000);
+  let verifying = 0;
+  const findShare = (shortId: string) => shortIdPattern.test(shortId)
+    ? active.get(shortId, Date.now()) as ActiveShare | undefined : undefined;
+  // 签名绑定当前密码摘要；改密无需清理会话表，之前的凭据立即无效。
+  const sign = (shortId: string, hash: string, expiry: number) => createHmac('sha256', signingKey)
+    .update(JSON.stringify([shortId, hash, expiry])).digest();
+  function mayRead(request: FastifyRequest, shortId: string, share: ActiveShare): boolean {
+    if (share.visibility !== 'password') return true;
+    if (!share.passwordHash) return false;
+    const prefix = `${cookieName(shortId)}=`;
+    const cookies = request.headers.cookie?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(prefix));
+    const match = cookies?.length === 1 ? /^(\d{10,13})\.([\w-]{43})$/.exec(cookies[0]!.slice(prefix.length)) : null;
+    if (!match || Number(match[1]) <= Date.now()) return false;
+    return timingSafeEqual(sign(shortId, share.passwordHash, Number(match[1])), Buffer.from(match[2]!, 'base64url'));
+  }
   // 博客文章公开，只要资源仍被某篇在线文章当作当前版本引用就允许匿名读取。
   const findPostAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
     FROM assets a JOIN revision_assets ra ON ra.asset_hash = a.hash
@@ -52,21 +79,96 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
     WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
   const revoke = db.prepare('UPDATE shares SET revoked_at = COALESCE(revoked_at, ?) WHERE publication_id = ?');
+  const changePassword = db.prepare(`UPDATE shares SET visibility = 'password', password_hash = ?
+    WHERE publication_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`);
+  const sharePath = (shortId: string) => `/p/${shortId}`;
+  const documentPath = (shortId: string, documentId: string) => `${sharePath(shortId)}?doc=${encodeURIComponent(documentId)}`;
 
-  app.get<{ Params: { shortId: string } }>('/p/:shortId', async (request, reply) => {
+  function passwordPage(reply: FastifyReply, shortId: string, status: number, message: string, requested?: unknown) {
+    const nonce = randomBytes(16).toString('base64');
+    const docId = documentIdSchema.safeParse(requested);
+    const destination = docId.success ? `<input type="hidden" name="doc" value="${docId.data}">` : '';
+    privateResponse(reply).type('text/html; charset=utf-8')
+      .header('content-security-policy', contentSecurityPolicy(nonce).replace("form-action 'none'", "form-action 'self'"));
+    return reply.code(status).send(renderArticlePage({ ...page, title: '此分享需要密码', html: null, nonce,
+      trackVisits: false, shareUnlock: `<form method="post" action="${sharePath(shortId)}/unlock">
+      <p id="share-password-message"${status === 401 && message === '请输入分享者提供的密码。' ? '' : ' role="alert"'}>${escapeHtml(message)}</p>
+      <label for="share-password">分享密码</label>
+      <input id="share-password" name="password" type="password" autocomplete="current-password"
+        aria-describedby="share-password-message" required maxlength="128">${destination}
+      <button type="submit">打开分享</button></form>`,
+    }));
+  }
+
+  app.get<{ Params: { shortId: string }; Querystring: { doc?: unknown } }>('/p/:shortId', async (request, reply) => {
     const { shortId } = request.params;
-    const share = shortIdPattern.test(shortId) ? findPage.get(shortId, Date.now()) as { title: string; html: string } | undefined : undefined;
+    const share = findShare(shortId);
+    const requested = request.query.doc;
+    if (share && !mayRead(request, shortId, share)) return passwordPage(reply, shortId, 401, '请输入分享者提供的密码。', requested);
+    const selected = !share ? undefined : requested === undefined || requested === share.documentId
+      ? mainDocument.get(share.revisionId)
+      : documentIdSchema.safeParse(requested).success ? extraDocument.get(share.revisionId, requested) : undefined;
+    const document = selected as { title: string; html: string } | undefined;
     const nonce = randomBytes(16).toString('base64');
     privateResponse(reply).type('text/html; charset=utf-8').header('content-security-policy', contentSecurityPolicy(nonce));
-    if (!share) {
+    if (!share || !document) {
       return reply.code(404).send(renderArticlePage({
         title: '分享不可用', html: null, nonce, ...page, unavailableText: '请向分享者获取有效链接。',
       }));
     }
-    const body = prepareArticleHtml(share.html, { share: shortId });
+    const entries = directory.all(share.revisionId) as Array<{ documentId: string; title: string; treePath: string }>;
+    const paths = new Set(entries.map((entry) => entry.treePath));
+    const navigation = entries.length > 1 ? `<nav class="share-directory" aria-label="分享文档">
+      <details open><summary>分享文档 <span>${entries.length}</span></summary><ul>${entries.map((entry) => {
+        // 用内部 ID 路径统计已分享的祖先，不向访客发送范围外标题。深层条目仍保留标题宽度。
+        let depth = 0;
+        let path = entry.treePath;
+        while (path.lastIndexOf('/') > 0) {
+          path = path.slice(0, path.lastIndexOf('/'));
+          if (paths.has(path)) depth++;
+        }
+        return `<li><a class="share-depth-${Math.min(depth, 4)}" href="${documentPath(shortId, entry.documentId)}"
+          title="${escapeHtml(entry.title)}"${entry.documentId === (requested ?? share.documentId) ? ' aria-current="page"' : ''}>${escapeHtml(entry.title)}</a></li>`;
+      }).join('')}</ul></details></nav>` : '';
+    const body = prepareArticleHtml(document.html, { share: shortId });
     return reply.send(renderArticlePage({
-      title: share.title, html: body.html, features: body.features, nonce, ...page,
+      title: document.title, html: body.html, features: body.features, nonce, ...page,
+      ...(navigation ? { shareDirectory: navigation } : {}),
     }));
+  });
+
+  app.register(async (routes) => {
+    routes.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 4096 },
+      (_request, body, done) => done(null, body));
+    routes.post<{ Params: { shortId: string }; Body: string }>('/p/:shortId/unlock', { bodyLimit: 4096 }, async (request, reply) => {
+      privateResponse(reply);
+      const { shortId } = request.params;
+      const share = findShare(shortId);
+      if (!share || share.visibility !== 'password' || !share.passwordHash) return reply.code(404).send('分享不可用');
+      if (request.headers['sec-fetch-site'] === 'cross-site') return reply.code(403).send('请从分享页提交密码');
+      const params = typeof request.body === 'string' ? new URLSearchParams(request.body) : new URLSearchParams();
+      const passwords = params.getAll('password');
+      const requested = params.get('doc');
+      const password = sharePasswordSchema.safeParse(passwords.length === 1 ? passwords[0] : undefined);
+      if (!password.success) return passwordPage(reply, shortId, 400, '请输入有效的分享密码。', requested);
+      if (verifying >= 4 || !visitorLimit.allow(request.ip) || !linkLimit.allow(shortId)) {
+        return passwordPage(reply.header('retry-after', '60'), shortId, 429, '尝试次数过多，请稍后再试。', requested);
+      }
+      verifying++;
+      try {
+        if (!await matchesSharePassword(password.data, share.passwordHash)) {
+          return passwordPage(reply, shortId, 401, '密码不正确。', requested);
+        }
+      } finally { verifying--; }
+      // 异步校验期间也可能改密、撤销或过期。只给仍有效的当前密码发凭据。
+      if (findShare(shortId)?.passwordHash !== share.passwordHash) return reply.code(404).send('分享不可用');
+      const expiry = Date.now() + sessionSeconds * 1000;
+      const value = `${expiry}.${sign(shortId, share.passwordHash, expiry).toString('base64url')}`;
+      // 阅读页与 /assets 共用；不写 Max-Age，浏览器会话结束即不再保留。
+      const docId = documentIdSchema.safeParse(requested);
+      return reply.header('set-cookie', `${cookieName(shortId)}=${value}; Path=/; HttpOnly; SameSite=Lax; Secure`)
+        .redirect(docId.success ? documentPath(shortId, docId.data) : sharePath(shortId), 303);
+    });
   });
 
   app.get<{ Params: { hash: string; filename: string }; Querystring: { share?: unknown; preview?: unknown } }>(
@@ -76,11 +178,13 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       privateResponse(reply).header('content-security-policy', "default-src 'none'; sandbox");
       const missing = () => reply.code(404).type('text/plain; charset=utf-8').send('资源不可用');
       if (!sha256HexSchema.safeParse(hash).success) return missing();
-      // 带凭据时只按分享授权，未撤销即拒绝；历史预览需要作者会话；不带凭据时按在线文章授权。
-      const asset = typeof share === 'string'
-        ? (shortIdPattern.test(share) ? findAsset.get(share, Date.now(), hash) : undefined)
-        : typeof preview === 'string' && /^[0-9a-f-]{36}$/.test(preview) && authorAuth.getAuthor(request)
-          ? findRevisionAsset.get(preview, hash)
+      // 带分享凭据的请求只按该分享授权，不能降级为博客公开附件或作者预览。
+      const owner = typeof share === 'string' ? findShare(share) : undefined;
+      const asset = share !== undefined
+        ? typeof share === 'string' && owner && mayRead(request, share, owner) ? findAsset.get(owner.revisionId, hash) : undefined
+        : preview !== undefined
+          ? typeof preview === 'string' && /^[0-9a-f-]{36}$/.test(preview) && authorAuth.getAuthor(request)
+            ? findRevisionAsset.get(preview, hash) : undefined
           : findPostAsset.get(hash);
       const resolved = asset as { mime: string; storageKey: string; size: number } | undefined;
       if (!resolved) return missing();
@@ -105,10 +209,12 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       reply.code(status).send({ code, message, data: null, requestId: request.id });
     if (!authorAuth.getAuthor(request)) return fail(401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
     if (!authorAuth.isSiteJsonWrite(request)) return fail(403, 'CSRF_CHECK_FAILED', '请从本站提交。');
-    if (!z.object({ revoked: z.literal(true) }).strict().safeParse(request.body).success) {
-      return fail(400, 'BAD_REQUEST', '请提供有效的撤销请求。');
-    }
-    if (!revoke.run(Date.now(), request.params.id).changes) return fail(404, 'NOT_FOUND', '找不到该分享。');
+    const input = z.union([z.object({ revoked: z.literal(true) }).strict(),
+      z.object({ password: sharePasswordSchema }).strict()]).safeParse(request.body);
+    if (!input.success) return fail(400, 'BAD_REQUEST', '请提供有效的撤销或改密请求。');
+    const changed = 'revoked' in input.data ? revoke.run(Date.now(), request.params.id)
+      : changePassword.run(await hashSharePassword(input.data.password), request.params.id, Date.now());
+    if (!changed.changes) return fail(404, 'NOT_FOUND', '找不到该分享。');
     return { code: 0, message: '', data: null, requestId: request.id };
   });
 }

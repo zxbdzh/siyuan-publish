@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { prepareShare } from '../src/publish.js';
+import { prepareShare, prepareShareBatch } from '../src/publish.js';
+import { exportShareDocuments, previewShareDocuments } from '../src/siyuan-document.js';
 import { PublishSite } from '../src/site.js';
 
 const origin = 'https://share.example.test';
@@ -35,6 +36,42 @@ it('把清单和实际文件提交为一条新分享，按原任务查询可复�
   expect(await site.getJob(device, jobId)).toEqual({ state: 'running' });
   expect(await site.getJob(device, jobId)).toEqual({ state: 'done', shareUrl: `${origin}/p/abcdefghijklmnopqrstuv` });
   expect(transport.mock.calls[2]![0]).toBe(`${origin}/api/publish/jobs/${jobId}`);
+});
+
+it('整本分享用满 2,000 个上传文件名额，超出时不截断范围', async () => {
+  const notebookId = '20261203110000-g2p4zkn';
+  const rows = Array.from({ length: 2_000 }, (_, i) => {
+    const id = `2026120312${String(i).padStart(4, '0')}-g2p4zkn`;
+    return { id, path: `/${id}.sy`, hpath: `/文档 ${i + 1}`, content: `文档 ${i + 1}` };
+  });
+  const transport: typeof fetch = async (input, init) => {
+    const { id, stmt } = JSON.parse(init?.body as string);
+    const row = rows.find((entry) => entry.id === id);
+    switch (String(input)) {
+      case '/api/query/sql': {
+        const offset = Number(stmt.match(/OFFSET (\d+)$/)[1]);
+        return response(rows.slice(offset, offset + 50));
+      }
+      case '/api/filetree/getPathByID': return response({ notebook: notebookId, path: row!.path });
+      case '/api/filetree/getHPathByID': return Response.json({ code: 0, data: row!.hpath });
+      case '/api/filetree/listDocsByPath': return response({ files: rows });
+      case '/api/export/exportPreviewHTML': return response({ id, type: 'NodeDocument', content: '<p>合成正文</p>', attrs: { title: row!.content } });
+      default: throw new Error(`意外的思源请求：${String(input)}`);
+    }
+  };
+  const current = rows[0]!.id;
+  const preview = await previewShareDocuments(current, notebookId, 'notebook', transport, '无标题');
+  expect(preview.map((entry) => entry.documentId)).toEqual(rows.map(({ id }) => id));
+  const { sources, target } = await exportShareDocuments(current, notebookId, 'notebook', transport, '无标题', () => {});
+  const { form, manifest } = await prepareShareBatch(sources, target, device, undefined, jobId);
+  expect(manifest.documents.map(({ documentId }) => documentId)).toEqual(preview.map(({ documentId }) => documentId));
+  expect(form.getAll('file')).toHaveLength(2_000);
+  expect((form.getAll('file').at(-1) as File).name).toBe(`docs/${rows[1_999]!.id}.html`);
+
+  const extraId = '20261203122000-g2p4zkn';
+  rows.push({ id: extraId, path: `/${extraId}.sy`, hpath: '/超出上限', content: '超出上限' });
+  await expect(previewShareDocuments(current, notebookId, 'notebook', transport, '无标题'))
+    .rejects.toMatchObject({ key: 'shareTooManyFiles', params: { limit: 2_000 } });
 });
 
 it('查询时拒绝异站分享地址，任务失败时使用本地文案', async () => {

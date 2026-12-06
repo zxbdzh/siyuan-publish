@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-bookworm-slim AS build
+FROM node:24.22.1-bookworm-slim AS build
 RUN corepack enable
 WORKDIR /repo
 
@@ -16,7 +16,7 @@ COPY apps ./apps
 RUN pnpm -r build
 RUN pnpm --filter @siyuan-publish/server deploy --prod /out
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24.22.1-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \

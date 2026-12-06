@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, scryptSync } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -116,6 +116,117 @@ it('设备上传后得到分享链接，访客立即可阅读处理后的正文'
   const table = $('main [role="region"][tabindex="0"][aria-label="表格"] table');
   expect(table.find('th[scope="col"]').text()).toBe('日期');
   expect(table.find('td').text()).toBe('周六');
+});
+
+it('一条树分享只展示清单中的文档，并校验子文档的读取地址', async () => {
+  const manifest = fixture();
+  const childId = '20261203120001-g2p4zkn';
+  const childHtml = Buffer.from('<p>这是子文档正文</p>');
+  const treePath = `/20261203120002-g2p4zkn/${documentId}`;
+  const rootPath = '/未选中的上级标题/合成文档';
+  const tree = { ...manifest, target: { ...manifest.target, scope: 'tree', rootPath, treePath }, documents: [
+    { ...manifest.documents[0]!, hpath: rootPath, treePath, siblingOrder: 0 },
+    { ...manifest.documents[0]!, documentId: childId, title: '合成子文档', hpath: `${rootPath}/合成子文档`,
+      htmlPath: 'docs/child.html', digest: digest(childHtml), assets: [], treePath: `${treePath}/${childId}`, siblingOrder: 0 },
+  ] };
+  // 旧博客没有独立的笔记本位置，仍从共用文档读取。分享移动后的源笔记不得改变原目录。
+  const originalNotebook = '20261203110000-g2p4zkn';
+  const legacy = { ...fixture(), kind: 'post', target: { ...manifest.target, scope: 'tree', notebookId: originalNotebook }, documents: [
+    { ...manifest.documents[0]!, documentId: childId, title: '原博客文章', hpath: '/原博客文章' },
+  ] };
+  expect((await upload(legacy)).statusCode).toBe(202);
+  expect((await finished(legacy.jobId)).state).toBe('done');
+  db.prepare('UPDATE posts SET notebook_id = NULL, hpath = NULL WHERE alias = ?').run(childId);
+  const addRoot = db.prepare(`INSERT INTO blog_roots (id, notebook_id, path, nav_name, sort_order, enabled, created_at, updated_at)
+    VALUES (?, ?, '/', ?, 0, 1, 0, 0)`);
+  addRoot.run('original', originalNotebook, '原博客目录');
+  addRoot.run('relocated', manifest.target.notebookId, '移动后的笔记本');
+  const blogLink = `/blog/${childId}`;
+  expect((await app.inject('/blog/roots/original')).body).toContain(blogLink);
+
+  expect((await upload(tree, [...files, { path: 'docs/child.html', type: 'text/html', bytes: childHtml }])).statusCode).toBe(202);
+  const result = await finished(tree.jobId);
+  expect(result.state).toBe('done');
+  expect((await app.inject('/blog/roots/original')).body).toContain(blogLink);
+  expect((await app.inject('/blog/roots/relocated')).body).not.toContain(blogLink);
+  const path = new URL(result.shareUrl).pathname;
+  const root = await app.inject(path);
+  const $ = load(root.body);
+  const nav = $('main > article + nav[aria-label="分享文档"]');
+  expect(nav.find('details > summary').text()).toContain('分享文档');
+  expect(nav.find('a').map((_, a) => $(a).text()).get()).toEqual(['合成文档', '合成子文档']);
+  expect(nav.find('a[aria-current="page"]').text()).toBe('合成文档');
+  expect(root.body).not.toContain('未选中的上级标题');
+  expect(nav.find('a').map((_, a) => $(a).attr('class')).get()).toEqual(['share-depth-0', 'share-depth-1']);
+  const child = await app.inject(nav.find('a').last().attr('href')!);
+  expect(child.body).toContain('这是子文档正文');
+  expect(child.body).not.toContain('未选中的上级标题');
+  expect(load(child.body)('nav[aria-label="分享文档"] a[aria-current="page"]').text()).toBe('合成子文档');
+  expect((await app.inject(`${path}?doc=20261203120002-g2p4zkn`)).statusCode).toBe(404);
+});
+
+it('密码保护同时适用于正文与附件，改密和到期会使已解锁凭据失效', async () => {
+  const password = '合成访问密码-一';
+  const nextPassword = '合成访问密码-二';
+  const manifest = { ...fixture(), protocol: 2, access: { visibility: 'password', password } };
+  const body = Buffer.from('<p>受保护的合成正文</p><img src="assets/pixel.png">');
+  manifest.documents[0]!.digest = digest(body);
+  const parts = [{ ...files[0]!, bytes: body }, files[1]!];
+  const options = { key: manifest.jobId };
+  expect((await upload(manifest, parts, options)).statusCode).toBe(202);
+  const retried = { ...manifest, jobId: randomUUID() };
+  const replay = await upload(retried, parts, options);
+  expect(replay.statusCode).toBe(202);
+  expect(replay.json().data.jobId).toBe(manifest.jobId);
+  const conflict = await upload({ ...retried, access: { ...manifest.access, password: nextPassword } }, parts, options);
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.json().code).toBe('PUBLISH_JOB_CONFLICT');
+  const result = await finished(manifest.jobId);
+  const storedPassword = db.prepare('SELECT password_hash FROM shares WHERE publication_id = ?').pluck();
+  expect(storedPassword.get(result.publicationId)).toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
+  const path = new URL(result.shareUrl).pathname;
+  const unlock = (value: string) => app.inject({ method: 'POST', url: `${path}/unlock`,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: new URLSearchParams({ password: value }).toString() });
+  const locked = await app.inject(path);
+  expect(locked.statusCode).toBe(401);
+  expect(locked.body).not.toContain('受保护的合成正文');
+  const lockPage = load(locked.body);
+  expect(lockPage('main form').attr('action')).toBe(`${path}/unlock`);
+  expect(lockPage('main form input[name="password"]').attr('type')).toBe('password');
+  const wrong = await unlock('错误密码');
+  expect(wrong.statusCode).toBe(401);
+  expect(load(wrong.body)('main form [role="alert"]').text()).toBe('密码不正确。');
+  const unlocked = await unlock(password);
+  expect(unlocked.statusCode).toBe(303);
+  const cookie = unlocked.cookies[0];
+  expect(cookie).toMatchObject({ httpOnly: true, path: '/', secure: true });
+  const headers = { cookie: `${cookie!.name}=${cookie!.value}` };
+  const readable = await app.inject({ url: path, headers });
+  expect(readable.body).toContain('受保护的合成正文');
+  const asset = load(readable.body)('article img').attr('src')!;
+  expect((await app.inject(asset)).statusCode).toBe(404);
+  expect((await app.inject({ url: asset, headers })).rawPayload).toEqual(png);
+
+  const now = Date.now();
+  const authorToken = randomToken();
+  db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '42', 'author', ?)").run(now);
+  db.prepare('INSERT INTO admin_sessions (id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
+    .run(randomUUID(), hashToken(authorToken), now, now + 60_000, now);
+  const change = await app.inject({ method: 'PATCH', url: `/api/shares/${result.publicationId}`,
+    headers: { cookie: `__Host-siyuan-session=${authorToken}`, origin: config.siteUrl }, payload: { password: nextPassword } });
+  expect(change.statusCode).toBe(200);
+  expect(storedPassword.get(result.publicationId)).toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
+  expect((await unlock(password)).statusCode).toBe(401);
+  expect((await app.inject({ url: path, headers })).statusCode).toBe(401);
+  expect((await app.inject({ url: asset, headers })).statusCode).toBe(404);
+  const fresh = (await unlock(nextPassword)).cookies[0]!;
+  const freshHeaders = { cookie: `${fresh.name}=${fresh.value}` };
+  expect((await app.inject({ url: path, headers: freshHeaders })).statusCode).toBe(200);
+
+  // 模拟时间越过截止点，不让测试依赖几秒内的真实调度。
+  db.prepare('UPDATE shares SET expires_at = ? WHERE publication_id = ?').run(Date.now() - 1, result.publicationId);
+  expect((await app.inject({ url: path, headers: freshHeaders })).statusCode).toBe(404);
+  expect((await app.inject({ url: asset, headers: freshHeaders })).statusCode).toBe(404);
 });
 
 it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', async () => {
@@ -399,9 +510,10 @@ it('执行失败的任务保留上传内容，供后续重试', async () => {
 });
 
 /** 直接落一条“执行中”或“失败”的任务和它的上传内容，模拟进程中断或需要重放的上传。 */
-async function queueJob(jobId: string, body: Buffer, state: 'running' | 'failed' = 'running', attempts = 1) {
+async function queueJob(jobId: string, body: Buffer, state: 'running' | 'failed' = 'running', attempts = 1, passwordHash?: string) {
   const value = publishManifestSchema.parse({
-    protocol: 1, jobId, deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    protocol: passwordHash ? 2 : 1, jobId, deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    ...(passwordHash ? { shareAccess: { visibility: 'password', passwordHash } } : {}),
     target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/' },
     baseRevisionId: null, sourceUpdatedAt: 1000,
     documents: [{ documentId, title: '合成文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
@@ -433,6 +545,42 @@ it('重启后自动重排中断的任务，重放只提交一次', async () => {
   expect(db.prepare(`SELECT COUNT(*) FROM revisions r JOIN publications p ON p.id = r.publication_id
     WHERE p.kind = 'share' AND p.document_id = ?`).pluck().get(documentId)).toBe(1);
   expect((await app.inject(new URL(result.shareUrl).pathname)).body).toContain('重放正文');
+});
+
+it('旧 scrypt 密码任务重启后仍可发布和解锁，改密后迁移到 Argon2id', async () => {
+  const jobId = randomUUID();
+  const password = '合成旧密码';
+  const salt = '0123456789abcdef0123456789abcdef';
+  const passwordHash = `scrypt:${salt}:${scryptSync(password, Buffer.from(salt, 'hex'), 32).toString('hex')}`;
+  await app.close();
+  await queueJob(jobId, html, 'running', 1, passwordHash);
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  const result = await finished(jobId);
+  expect(result.state).toBe('done');
+  const path = new URL(result.shareUrl).pathname;
+  const unlock = (value: string) => app.inject({ method: 'POST', url: `${path}/unlock`,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: new URLSearchParams({ password: value }).toString() });
+  expect((await app.inject(path)).statusCode).toBe(401);
+  expect((await unlock('错误的合成旧密码')).statusCode).toBe(401);
+  const unlocked = await unlock(password);
+  expect(unlocked.statusCode).toBe(303);
+  const cookie = unlocked.cookies[0]!;
+  const headers = { cookie: `${cookie.name}=${cookie.value}` };
+  expect((await app.inject({ url: path, headers })).body).toContain('合成文档');
+
+  const now = Date.now();
+  const authorToken = randomToken();
+  db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '42', 'author', ?)").run(now);
+  db.prepare('INSERT INTO admin_sessions (id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
+    .run(randomUUID(), hashToken(authorToken), now, now + 60_000, now);
+  const change = await app.inject({ method: 'PATCH', url: `/api/shares/${result.publicationId}`,
+    headers: { cookie: `__Host-siyuan-session=${authorToken}`, origin: config.siteUrl }, payload: { password: '合成迁移密码' } });
+  expect(change.statusCode).toBe(200);
+  expect(db.prepare('SELECT password_hash FROM shares WHERE publication_id = ?').pluck().get(result.publicationId))
+    .toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
+  expect((await unlock(password)).statusCode).toBe(401);
+  expect((await app.inject({ url: path, headers })).statusCode).toBe(401);
+  expect((await unlock('合成迁移密码')).statusCode).toBe(303);
 });
 
 it('反复中断的任务不自动重放，等待手动重试', async () => {

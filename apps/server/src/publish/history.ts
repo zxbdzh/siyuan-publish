@@ -41,6 +41,8 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?)`);
   const copyAssets = db.prepare(`INSERT INTO revision_assets (revision_id, asset_hash, logical_path)
     SELECT ?, asset_hash, logical_path FROM revision_assets WHERE revision_id = ?`);
+  const copyShareDocuments = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
+    SELECT ?, document_id, position, title, tree_path, html FROM share_revision_documents WHERE revision_id = ?`);
   const supersede = db.prepare("UPDATE revisions SET state = 'superseded' WHERE id = ? AND state = 'active'");
   const switchRevision = db.prepare('UPDATE publications SET current_revision_id = ?, updated_at = ? WHERE id = ?');
   const pausePost = db.prepare('UPDATE posts SET auto_update_paused = 1, updated_at = ? WHERE publication_id = ?');
@@ -77,6 +79,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
       target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary);
     // 附件引用整行复制；文件在内容库中按哈希共享，恢复不需要重新写入。
     copyAssets.run(newId, revisionId);
+    if (target.kind === 'share') copyShareDocuments.run(newId, revisionId);
     if (target.currentRevisionId) supersede.run(target.currentRevisionId);
     switchRevision.run(newId, now, target.publicationId);
     if (target.kind === 'post') {

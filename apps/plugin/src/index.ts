@@ -1,12 +1,12 @@
 import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
-import { postAliasSchema } from '@siyuan-publish/shared';
+import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, postAliasSchema, shareAccessInputSchema, type ShareAccessInput, type PublishManifest } from '@siyuan-publish/shared';
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
 import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
-import { preparePostBatch, prepareShare, type PreparedShare } from './publish.js';
+import { preparePostBatch, prepareShareBatch, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
 import { PublishSite, SiteError, type BatchPreview, type Pairing } from './site.js';
-import { exportDocument } from './siyuan-document.js';
+import { exportDocument, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
 import { formatMessage, type MessageKey } from './i18n.js';
@@ -31,7 +31,7 @@ const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
     <button class="b3-button b3-button--text" data-home-settings type="button">${t('publishSettings')}</button>
   </section>
 </div>`;
-const markup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
+const markup = (t: (key: MessageKey, params?: Record<string, string | number>) => string) => `<div class="syp-dialog" style="grid-template-columns:minmax(0,1fr);max-height:calc(85vh - 48px);overflow:auto;overflow-wrap:anywhere;box-sizing:border-box">
   <form class="syp-row" data-field="settings">
     <label for="syp-site">${t('siteAddress')}</label>
     <input id="syp-site" class="b3-text-field" type="text" inputmode="url" placeholder="https://share.example.com" autocomplete="off" required>
@@ -47,16 +47,55 @@ const markup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
   <div class="syp-section">
     <p class="syp-document" data-title hidden></p>
     <p data-document></p>
-    <form class="syp-row" data-alias-row hidden>
-      <label for="syp-alias">${t('articleAddress')}</label>
-      <input id="syp-alias" class="b3-text-field" type="text" placeholder="${t('articleAddressPlaceholder')}" autocomplete="off" spellcheck="false">
-    </form>
-    <p class="syp-status" data-alias-hint hidden>${t('articleAddressHint')}</p>
-    <div class="syp-row" data-autoupdate hidden>
-      <span>${t('autoUpdate')}</span><span data-autoupdate-text></span>
-      <button class="b3-button b3-button--outline" data-resume type="button">${t('resumeAutoUpdate')}</button>
+    <div class="syp-share-grid" data-share-fields hidden>
+      <div class="syp-share-settings">
+        <fieldset class="syp-share-scope">
+          <legend>${t('shareScope')}</legend>
+          <label><input type="radio" name="syp-scope" value="doc" checked>${t('shareScopeDoc')}</label>
+          <label><input type="radio" name="syp-scope" value="tree">${t('shareScopeTree')}</label>
+          <label><input type="radio" name="syp-scope" value="notebook">${t('shareScopeNotebook')}</label>
+          <p class="syp-share-hint">${t('shareBatchLimit', { files: MAX_PUBLISH_FILES, size: SHARE_SOURCE_MIB })}</p>
+        </fieldset>
+        <label for="syp-visibility">${t('shareVisibility')}</label>
+        <select id="syp-visibility" class="b3-select">
+          <option value="link">${t('shareVisibilityLink')}</option>
+          <option value="public">${t('shareVisibilityPublic')}</option>
+          <option value="password">${t('shareVisibilityPassword')}</option>
+        </select>
+        <label data-password-row hidden>${t('sharePassword')}
+          <input id="syp-password" class="b3-text-field" type="password" maxlength="128" autocomplete="new-password">
+        </label>
+        <label for="syp-expiry">${t('shareExpiry')}</label>
+        <select id="syp-expiry" class="b3-select">
+          <option value="never">${t('shareExpiryNever')}</option>
+          <option value="1"></option><option value="7"></option><option value="30"></option>
+          <option value="custom">${t('shareExpiryCustom')}</option>
+        </select>
+        <label data-expiry-row hidden>${t('shareExpiryLocalTime')}
+          <input id="syp-expiry-date" class="b3-text-field" type="datetime-local">
+        </label>
+      </div>
+      <section class="syp-share-directory" aria-label="${t('shareDirectory')}">
+        <h3 data-share-preview-title>${t('shareDirectory')}</h3>
+        <p data-share-count role="status"></p>
+        <ul class="syp-share-tree" data-share-list aria-label="${t('shareDirectory')}" tabindex="0"></ul>
+        <p class="syp-share-hint">${t('shareReviewDescription')}</p>
+      </section>
     </div>
+    <details data-blog-settings hidden>
+      <summary>${t('blogDocumentSettings')}</summary>
+      <form class="syp-row" data-alias-row hidden>
+        <label for="syp-alias">${t('articleAddress')}</label>
+        <input id="syp-alias" class="b3-text-field" type="text" placeholder="${t('articleAddressPlaceholder')}" autocomplete="off" spellcheck="false">
+      </form>
+      <p class="syp-status" data-alias-hint hidden>${t('articleAddressHint')}</p>
+      <div class="syp-row" data-autoupdate hidden>
+        <span>${t('autoUpdate')}</span><span data-autoupdate-text></span>
+        <button class="b3-button b3-button--outline" data-resume type="button">${t('resumeAutoUpdate')}</button>
+      </div>
+    </details>
     <div class="syp-actions">
+      <button class="b3-button b3-button--text" data-close type="button">${t('cancel')}</button>
       <button class="b3-button b3-button--text" data-reset type="button" hidden>${t('clearTask')}</button>
       <button class="b3-button b3-button--outline" data-resend type="button" hidden>${t('retryUpload')}</button>
       <button class="b3-button" data-action type="button">${t('publishAndCreateLink')}</button>
@@ -186,7 +225,8 @@ export default class SiyuanPublish extends Plugin {
   private openHome(target?: DocumentTarget) {
     if (this.dialog) return;
     const dialog = new Dialog({ title: this.t('publishHome'), content: homeMarkup((key) => this.t(key)), width: 'min(540px, 94vw)',
-      destroyCallback: () => { this.dialog = undefined; } });
+      // 思源可能延后回调；旧首页关闭不能清除刚打开的分享面板。
+      destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
     root.querySelector<HTMLElement>('[data-home-document]')!.textContent = target
@@ -255,7 +295,7 @@ export default class SiyuanPublish extends Plugin {
           <button class="b3-button" data-blog-confirm type="button">${this.t('publishToBlog')}</button>
         </div>
       </div>`,
-      destroyCallback: () => { this.dialog = undefined; } });
+      destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
     const documentLine = root.querySelector<HTMLElement>('[data-blog-document]')!;
@@ -293,7 +333,7 @@ export default class SiyuanPublish extends Plugin {
         <input class="b3-text-field" data-published-link readonly>
         <button class="b3-button b3-button--outline" data-published-copy type="button">${this.t('copyLink')}</button>
       </div>
-    </div>`, width: 'min(540px, 94vw)', destroyCallback: () => { this.dialog = undefined; } });
+    </div>`, width: 'min(540px, 94vw)', destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
     const status = root.querySelector<HTMLElement>('[data-published-status]')!;
@@ -461,8 +501,12 @@ export default class SiyuanPublish extends Plugin {
 
   private open(target?: DocumentTarget) {
     if (this.dialog) return;
-    const dialog = new Dialog({ title: this.t('pluginTitle'), content: markup((key) => this.t(key)), width: 'min(540px, 94vw)',
-      destroyCallback: () => { this.dialog = undefined; } });
+    let discardReview = () => {};
+    const dialog = new Dialog({ title: this.t('pluginTitle'), content: markup((key, params) => this.t(key, params)), width: target ? 'min(760px, 94vw)' : 'min(540px, 94vw)',
+      destroyCallback: () => {
+        discardReview();
+        if (this.dialog === dialog) this.dialog = undefined;
+      } });
     this.dialog = dialog;
     const root = dialog.element;
     const get = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
@@ -476,6 +520,8 @@ export default class SiyuanPublish extends Plugin {
     let pairing: Pairing | undefined;
     let terminal = false;
     let missing = false;
+    let reviewed: (PreparedShare & { manifest: PublishManifest }) | undefined;
+    let reviewedExpiry: number | undefined;
     const alive = () => this.dialog === dialog;
     const say = (text: string) => { if (alive()) status.textContent = text; };
     address.value = this.session.current.origin;
@@ -499,9 +545,103 @@ export default class SiyuanPublish extends Plugin {
       if (value) localStorage.setItem(aliasStorageKey(target.id), value);
       else localStorage.removeItem(aliasStorageKey(target.id));
     });
-    get('[data-document]').textContent = target
-      ? this.t('singleDocumentDescription')
-      : this.t('selectDocumentDescription');
+    get('[data-document]').hidden = !!target;
+    get('[data-document]').textContent = target ? '' : this.t('selectDocumentDescription');
+    get('[data-share-fields]').hidden = !target;
+    get('[data-blog-settings]').hidden = !target;
+    const scopeOptions = Array.from(root.querySelectorAll<HTMLInputElement>('input[name="syp-scope"]'));
+    const scope = () => (scopeOptions.find((input) => input.checked)?.value ?? 'doc') as PublishManifest['target']['scope'];
+    const visibility = get<HTMLSelectElement>('#syp-visibility');
+    const password = get<HTMLInputElement>('#syp-password');
+    const expiry = get<HTMLSelectElement>('#syp-expiry');
+    const expiryDate = get<HTMLInputElement>('#syp-expiry-date');
+    const reviewList = get('[data-share-list]');
+    for (const days of [1, 7, 30]) {
+      expiry.querySelector<HTMLOptionElement>(`option[value="${days}"]`)!.textContent = this.t('shareExpiryDays', { count: days });
+    }
+    const shareControls = [...scopeOptions, visibility, password, expiry, expiryDate];
+    const previewTitle = get('[data-share-preview-title]');
+    const previewCount = get('[data-share-count]');
+    type PreviewDocument = Pick<PublishManifest['documents'][number], 'documentId' | 'title' | 'hpath' | 'treePath'>;
+    let preparation: AbortController | undefined;
+    let previewRequest: AbortController | undefined;
+    let preview: PreviewDocument[] = [];
+    let previewMessage = '';
+    const paintPreview = () => {
+      const docs = reviewed?.manifest.documents ?? preview;
+      previewTitle.textContent = this.t(reviewed ? 'shareReviewTitle' : 'shareDirectory');
+      previewCount.textContent = docs.length ? this.t('shareReviewCount', { count: docs.length }) : previewMessage;
+      reviewList.textContent = '';
+      // 只对同批次中有父级的文档缩进，分享子树不受笔记本绝对层级影响。
+      const paths = new Set(docs.map((doc) => doc.treePath).filter(Boolean));
+      for (const doc of docs) {
+        let depth = 0;
+        let path = doc.treePath ?? '';
+        while (path.lastIndexOf('/') > 0) {
+          path = path.slice(0, path.lastIndexOf('/'));
+          if (paths.has(path)) depth++;
+        }
+        const row = document.createElement('li');
+        row.setAttribute('style', `padding-inline-start:${12 + Math.min(depth, 5) * 14}px`);
+        row.title = doc.hpath;
+        row.dataset.current = String(doc.documentId === target?.id);
+        row.textContent = doc.title;
+        reviewList.append(row);
+      }
+    };
+    const abortableTransport = (controller: AbortController): typeof fetch => (input, init) => {
+      controller.signal.throwIfAborted();
+      return this.transport(input, { ...init, signal: init?.signal
+        ? AbortSignal.any([controller.signal, init.signal]) : controller.signal });
+    };
+    const refreshPreview = async () => {
+      if (!target || !alive()) return;
+      previewRequest?.abort();
+      const currentScope = scope();
+      preview = currentScope === 'doc' ? [{ documentId: target.id, title: target.title, hpath: '' }] : [];
+      previewMessage = this.t('scanningDocumentTree');
+      paintPreview();
+      if (currentScope === 'doc') return;
+      const controller = new AbortController();
+      previewRequest = controller;
+      try {
+        const docs = await previewShareDocuments(target.id, target.notebookId, currentScope,
+          abortableTransport(controller), this.t('untitledDocument'));
+        if (!alive() || controller.signal.aborted) return;
+        preview = docs;
+      } catch (error) {
+        if (!alive() || controller.signal.aborted) return;
+        previewMessage = this.errorText(error);
+      } finally {
+        if (previewRequest === controller) previewRequest = undefined;
+      }
+      if (alive() && !controller.signal.aborted) paintPreview();
+    };
+    const clearReview = () => {
+      // 切换选项或关闭面板时释放上一批尚未确认的正文和附件。
+      preparation?.abort();
+      reviewed = undefined;
+      reviewedExpiry = undefined;
+      if (alive() && target) paintPreview();
+    };
+    discardReview = () => {
+      previewRequest?.abort();
+      clearReview();
+      password.value = '';
+    };
+    const readAccess = (): ShareAccessInput => {
+      const expiresAt = expiry.value === 'never' ? undefined : expiry.value === 'custom'
+        ? new Date(expiryDate.value).getTime() : Date.now() + Number(expiry.value) * 86_400_000;
+      if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
+        throw new Error(this.t('shareExpiryInvalid'));
+      }
+      const access = shareAccessInputSchema.safeParse({ visibility: visibility.value,
+        ...(visibility.value === 'password' ? { password: password.value } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}) });
+      if (!access.success) throw new Error(this.t('sharePasswordInvalid'));
+      return access.data;
+    };
+    get<HTMLButtonElement>('[data-close]').onclick = () => dialog.destroy();
 
     /**
      * 恢复历史版本后服务端会暂停该文章的自动更新（D34）。
@@ -531,8 +671,12 @@ export default class SiyuanPublish extends Plugin {
       get('[data-device]').textContent = this.t(device ? 'deviceBoundStatus' : pairing ? 'devicePendingStatus' : 'deviceUnboundStatus');
       get('[data-pairing]').hidden = !pairing;
       get('[data-result]').hidden = !link.value;
-      action.textContent = jobId && !terminal ? this.t('queryPublishResult') : this.t('publishAndCreateLink');
-      action.disabled = this.busy || dirty || !device || ((!jobId || terminal) && !target);
+      const unfinished = !!jobId && !terminal;
+      for (const control of shareControls) control.disabled = this.busy || dirty || !device || unfinished;
+      get('[data-password-row]').hidden = visibility.value !== 'password';
+      get('[data-expiry-row]').hidden = expiry.value !== 'custom';
+      action.textContent = this.t(unfinished ? 'queryPublishResult' : reviewed ? 'shareConfirm' : 'shareReview');
+      action.disabled = this.busy || dirty || !device || (!unfinished && !target);
       reset.hidden = !jobId || terminal || !missing;
       reset.disabled = this.busy;
       resumeAutoUpdate.disabled = this.busy;
@@ -568,7 +712,7 @@ export default class SiyuanPublish extends Plugin {
           if (!alive()) return;
           if (result.state === 'done') {
             terminal = true;
-            // 文档树批量发布不经过这个面板；这里只处理单篇分享链接。
+            // 普通分享无论包含几篇文档，都返回同一条分享链接。
             link.value = 'shareUrl' in result ? result.shareUrl : '';
             // 自动查询的是历史任务，文案不能说得像刚刚发布了当前文档。
             say(once ? this.t('previousResultRestored')
@@ -599,7 +743,19 @@ export default class SiyuanPublish extends Plugin {
     };
 
     root.addEventListener('syp-update', render);
-    address.addEventListener('input', render);
+    address.addEventListener('input', () => {
+      clearReview();
+      render();
+    });
+    for (const control of shareControls) {
+      control.addEventListener('input', () => {
+        clearReview();
+        if (scopeOptions.includes(control as HTMLInputElement)) void refreshPreview();
+        if (visibility.value !== 'password') password.value = '';
+        say('');
+        render();
+      });
+    }
     get('[data-field]').addEventListener('submit', (event) => {
       event.preventDefault();
       if (this.busy) return;
@@ -653,11 +809,44 @@ export default class SiyuanPublish extends Plugin {
         return;
       }
       if (!target) return;
-      say(this.t('exportingCurrentDocument'));
+      if (!reviewed) {
+        const access = readAccess();
+        const controller = new AbortController();
+        preparation = controller;
+        // 关闭面板时中止本地打包。只有确认后的批次才会交给站点。
+        try {
+          say(this.t('scanningDocumentTree'));
+          const { sources, target: batchTarget } = await exportShareDocuments(target.id, target.notebookId,
+            scope(), abortableTransport(controller), this.t('untitledDocument'),
+            (current, total) => say(this.t('shareExportProgress', { current, total })));
+          if (!alive() || controller.signal.aborted) return;
+          const batch = await prepareShareBatch(sources, batchTarget, device, access);
+          if (!alive() || controller.signal.aborted) return;
+          reviewed = batch;
+          reviewedExpiry = access.expiresAt;
+          previewRequest?.abort();
+          preview = batch.manifest.documents;
+          paintPreview();
+          say('');
+        } finally {
+          if (preparation === controller) preparation = undefined;
+        }
+        return;
+      }
+      if (reviewedExpiry !== undefined && reviewedExpiry <= Date.now()) {
+        clearReview();
+        throw new Error(this.t('shareExpiryInvalid'));
+      }
+      // 只有第二次点击才上传，复用已展示清单对应的原始 FormData。
+      const share = reviewed;
       await site.checkDevice(device);
-      const share = await prepareShare(
-        await exportDocument(target.id, target.notebookId, this.transport, false, this.t('untitledDocument')), device);
-      if (!alive()) return;
+      if (!alive() || reviewed !== share) return;
+      if (reviewedExpiry !== undefined && reviewedExpiry <= Date.now()) {
+        clearReview();
+        throw new Error(this.t('shareExpiryInvalid'));
+      }
+      clearReview();
+      password.value = '';
       if (terminal) link.value = '';
       terminal = false;
       missing = false;
@@ -716,6 +905,7 @@ export default class SiyuanPublish extends Plugin {
     };
     link.addEventListener('focus', () => link.select());
     render();
+    void refreshPreview();
     if (this.session.current.jobId) {
       // 打开面板时先查一次上次任务：已完成就直接展示结果，让按钮回到「发布并创建新链接」，
       // 避免用户把「查询发布结果」误当成发布当前文档；仍在处理时保留查询按钮。

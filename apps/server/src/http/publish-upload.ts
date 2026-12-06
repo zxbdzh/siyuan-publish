@@ -1,16 +1,14 @@
-import { createHash } from 'node:crypto';
+import { argon2, createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Busboy } from '@fastify/busboy';
-import { isSafeRelativePath, publishManifestSchema, type PublishManifest } from '@siyuan-publish/shared';
+import { isSafeRelativePath, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, publishManifestSchema, SHARE_PROTOCOL_VERSION, shareAccessInputSchema, sharePasswordHashSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
 
-// 博客批次一次上传整棵子树，文件和体积上限相应放宽；单文件上限保持 20 MiB。
-const MAX_MANIFEST = 1024 * 1024;
+// 批次上传仍受总大小与单文件大小限制；篇数及文件数和插件共用限制。
 const MAX_FILE = 20 * 1024 * 1024;
-const MAX_FILES = 2000;
 export const MAX_UPLOAD = 256 * 1024 * 1024;
 
 export class UploadError extends Error {
@@ -24,23 +22,50 @@ const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
 
 type DeclaredFile = { hash: string; mime: string; size?: number };
 
-function collectFiles(manifest: PublishManifest) {
-  const docs = manifest.documents;
-  if (manifest.kind === 'share') {
-    const doc = docs[0];
-    if (manifest.target.scope !== 'doc' || docs.length !== 1 || !doc?.htmlPath || doc.av.length ||
-        doc.documentId !== manifest.target.documentId) {
-      throw invalid('普通分享只接收带独立 HTML 文件的单篇文档。');
-    }
-  } else {
-    // 博客批次逐篇提交；每篇都要有独立 HTML，且同一批不能重复发布同一文档。
-    if (manifest.target.scope === 'doc' || docs.some((doc) => !doc.htmlPath || doc.av.length)) {
-      throw invalid('博客批次需要每篇文档各自提供 HTML 文件。');
-    }
-    if (new Set(docs.map((doc) => doc.documentId)).size !== docs.length) {
-      throw invalid('博客批次包含重复文档。');
-    }
+// 64 MiB、3 轮、单通道；参数写进摘要格式，后续调整不能把已有摘要按新参数误读。
+const argon2Prefix = '$argon2id$v=19$m=65536,t=3,p=1$';
+function derivePassword(password: string, nonce: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    argon2('argon2id', { message: password, nonce, memory: 65536, passes: 3, parallelism: 1, tagLength: 32 },
+      (error, hash) => error ? reject(error) : resolve(hash));
+  });
+}
+
+export async function hashSharePassword(password: string, salt = randomBytes(16).toString('hex')): Promise<string> {
+  const nonce = Buffer.from(salt, 'hex');
+  return `${argon2Prefix}${nonce.toString('base64').replace(/=+$/, '')}$${(await derivePassword(password, nonce)).toString('base64').replace(/=+$/, '')}`;
+}
+
+export async function matchesSharePassword(password: string, stored: string | null): Promise<boolean> {
+  const parsed = sharePasswordHashSchema.safeParse(stored);
+  if (!parsed.success) return false;
+  if (parsed.data.startsWith(argon2Prefix)) {
+    const [salt, expected] = parsed.data.slice(argon2Prefix.length).split('$');
+    return timingSafeEqual(await derivePassword(password, Buffer.from(salt!, 'base64')), Buffer.from(expected!, 'base64'));
   }
+  // 旧分享和已落盘的排队任务继续按原 scrypt 参数校验，不必要求用户重新设密。
+  const [, salt, expected] = parsed.data.split(':');
+  const hash = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, Buffer.from(salt!, 'hex'), 32, (error, hash) => error ? reject(error) : resolve(hash));
+  });
+  return timingSafeEqual(hash, Buffer.from(expected!, 'hex'));
+}
+
+function collectFiles(manifest: PublishManifest) {
+  const { documents: docs, target } = manifest;
+  if (docs.some((doc) => !doc.htmlPath || doc.av.length) ||
+      new Set(docs.map((doc) => doc.documentId)).size !== docs.length ||
+      new Set(docs.map((doc) => doc.htmlPath)).size !== docs.length) {
+    throw invalid('每篇文档必须唯一，并各自提供独立的 HTML 文件。');
+  }
+  if (manifest.kind === 'share') {
+    if (!docs.some((doc) => doc.documentId === target.documentId) || (target.scope !== 'doc' && !target.treePath)) {
+      throw invalid('分享必须包含当前文档，树和笔记本分享必须指定内部路径。');
+    }
+  } else if (target.scope === 'doc' || docs.some((doc) => doc.assets.some((asset) => asset.uploadPath))) {
+    throw invalid('博客批次需要使用原有的文档范围和附件路径。');
+  }
+  const htmlPaths = new Set(docs.map((doc) => doc.htmlPath));
   const files = new Map<string, DeclaredFile>();
   const names = new Set<string>();
   const directories = new Set<string>();
@@ -74,9 +99,15 @@ function collectFiles(manifest: PublishManifest) {
   }
   for (const doc of docs) {
     add(doc.htmlPath!, { hash: doc.digest, mime: 'text/html' });
-    for (const asset of doc.assets) add(asset.path, { hash: asset.hash, mime: asset.mime.toLowerCase(), size: asset.size });
+    const logicalPaths = new Set<string>();
+    for (const asset of doc.assets) {
+      const path = asset.uploadPath ?? asset.path;
+      if (logicalPaths.has(asset.path) || htmlPaths.has(path)) throw invalid('清单中的文件路径冲突。');
+      logicalPaths.add(asset.path);
+      add(path, { hash: asset.hash, mime: asset.mime.toLowerCase(), size: asset.size });
+    }
   }
-  if (files.size > MAX_FILES) throw tooLarge();
+  if (files.size > MAX_PUBLISH_FILES) throw tooLarge();
   return files;
 }
 
@@ -97,11 +128,11 @@ async function storeFile(file: Readable & { truncated: boolean }, destination: s
   if (hash.digest('hex') !== expected.hash) throw invalid('上传文件摘要与清单不符。');
 }
 
-export async function receivePublishUpload(source: Readable, contentType: string, folder: string, deviceId: string) {
+export async function receivePublishUpload(source: Readable, contentType: string, folder: string, deviceId: string, idempotencyKey?: string) {
   let parser: ReturnType<typeof Busboy>;
   try {
     parser = Busboy({ headers: { 'content-type': contentType }, preservePath: true,
-      limits: { fields: 1, fieldSize: MAX_MANIFEST, files: MAX_FILES, fileSize: MAX_FILE + 1 } });
+      limits: { fields: 1, fieldSize: MAX_PUBLISH_MANIFEST_BYTES, files: MAX_PUBLISH_FILES, fileSize: MAX_FILE + 1 } });
   } catch {
     throw invalidBody();
   }
@@ -113,6 +144,7 @@ export async function receivePublishUpload(source: Readable, contentType: string
   } });
 
   let manifest: PublishManifest | undefined;
+  let access: ShareAccessInput | undefined;
   let expected: Map<string, DeclaredFile> | undefined;
   let failure: Error | undefined;
   const writes: Promise<void>[] = [];
@@ -131,10 +163,23 @@ export async function receivePublishUpload(source: Readable, contentType: string
     if (valueTruncated) return cancel(tooLarge());
     if (nameTruncated || name !== 'manifest' || manifest) return cancel(invalid('首项必须是唯一的 manifest 字段。'));
     try {
-      const parsed = publishManifestSchema.safeParse(JSON.parse(value));
+      const payload = JSON.parse(value);
+      // 上传方只能提交访问设置，不能把预先生成的密码摘要冒充成受理结果。
+      if (!payload || typeof payload !== 'object' || Object.hasOwn(payload, 'shareAccess')) throw invalid('分享访问设置无效。');
+      const parsed = publishManifestSchema.safeParse(payload);
       if (!parsed.success || parsed.data.deviceId !== deviceId) throw invalid('发布清单格式错误或设备与令牌不符。');
       manifest = parsed.data;
       manifest.jobId = manifest.jobId.toLowerCase();
+      if (Object.hasOwn(payload, 'access')) {
+        const input = shareAccessInputSchema.safeParse(payload.access);
+        if (!input.success || manifest.protocol !== SHARE_PROTOCOL_VERSION || manifest.kind !== 'share' || manifest.baseRevisionId !== null) {
+          throw invalid('分享访问设置无效。');
+        }
+        access = input.data;
+      }
+      if (manifest.protocol === SHARE_PROTOCOL_VERSION && manifest.baseRevisionId === null && !access) {
+        throw invalid('缺少分享访问设置。');
+      }
       expected = collectFiles(manifest);
     } catch (error) {
       cancel(error instanceof UploadError ? error : invalid('发布清单不是有效的 JSON。'));
@@ -168,6 +213,13 @@ export async function receivePublishUpload(source: Readable, contentType: string
     await Promise.all(writes);
     if (failure) throw failure;
     if (!manifest || !expected || expected.size) throw invalid('缺少清单或清单中声明的文件。');
+    if (access) {
+      const { password, ...settings } = access;
+      // 有幂等键时换任务 ID 仍是同一请求；无键时按原任务隔离盐。
+      const salt = createHash('sha256').update(JSON.stringify([deviceId, idempotencyKey !== undefined ? 'key' : 'job', idempotencyKey ?? manifest.jobId]))
+        .digest('hex').slice(0, 32);
+      manifest.shareAccess = password === undefined ? settings : { ...settings, passwordHash: await hashSharePassword(password, salt) };
+    }
     return manifest;
   } finally {
     source.unpipe(limit);

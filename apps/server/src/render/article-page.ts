@@ -22,7 +22,8 @@ export type ArticlePageOptions = {
   siteName?: string | undefined;
   showSiteName?: boolean;
   unavailableText?: string;
-  beforeArticle?: string;
+  shareDirectory?: string;
+  shareUnlock?: string;
   afterArticle?: string;
   /** 正文标题锚点；博客文章用它生成目录。 */
   headings?: ArticleHeading[];
@@ -149,6 +150,45 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .article-wrap { max-inline-size: 46rem; margin: 0 auto;
   padding: clamp(2rem, 6vw, 3.5rem) clamp(1rem, 4vw, 2rem) 5rem; }
 .article-title { margin: 0 0 1.5rem; font-size: clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem); line-height: 1.3; }
+/* 多篇分享单独加宽，单篇与博客不承担目录的空间。 */
+.share-reading { display: grid; grid-template-columns: minmax(0, 46rem) minmax(0, 15rem); align-items: start;
+  gap: clamp(1rem, 4vw, 2.5rem); max-inline-size: 62rem; }
+.share-reading > article { min-inline-size: 0; }
+.share-reading .article-title { overflow-wrap: anywhere; }
+.share-directory { position: sticky; inset-block-start: 4.5rem; min-inline-size: 0;
+  border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 8px;
+  background: var(--b3-theme-background, Canvas); color: var(--b3-theme-on-background, CanvasText); font-size: .875rem; }
+.share-directory summary { padding: .75rem; font-weight: 650; cursor: pointer; }
+.share-directory summary span { margin-inline-start: .4rem; color: var(--b3-theme-on-surface, inherit); font-variant-numeric: tabular-nums; }
+.share-directory ul { margin: 0; padding: .35rem; list-style: none; max-block-size: min(50vh, 28rem); overflow: auto;
+  border-block-start: 1px solid var(--b3-border-color, #d0d7de); }
+.share-directory a { display: block; padding: .45rem .55rem; padding-inline-start: calc(.55rem + var(--share-depth, 0) * .65rem);
+  color: inherit; text-decoration: none; border-radius: 5px; overflow-wrap: anywhere; }
+.share-directory .share-depth-1 { --share-depth: 1; }
+.share-directory .share-depth-2 { --share-depth: 2; }
+.share-directory .share-depth-3 { --share-depth: 3; }
+.share-directory .share-depth-4 { --share-depth: 4; }
+.share-directory a:hover, .share-directory a[aria-current] { background: var(--b3-theme-surface-lighter, ButtonFace); }
+.share-directory a[aria-current] { color: var(--b3-theme-primary, LinkText); font-weight: 650; }
+.share-unlock { box-sizing: border-box; inline-size: min(calc(100% - 2rem), 25rem); margin: clamp(2rem, 10vh, 6rem) auto;
+  padding: 1.5rem; border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 8px;
+  background: var(--b3-theme-background, Canvas); color: var(--b3-theme-on-background, CanvasText); }
+.share-unlock h1 { margin: 0 0 .5rem; font-size: 1.125rem; }
+.share-unlock form { display: grid; gap: .5rem; font-size: .875rem; }
+.share-unlock p { margin: 0 0 .5rem; color: var(--b3-theme-on-surface, inherit); }
+.share-unlock [role="alert"] { color: var(--b3-theme-error, inherit); }
+.share-unlock :is(input[type="password"], button) { box-sizing: border-box; min-inline-size: 0; min-block-size: 2.5rem;
+  padding: .5rem .75rem; border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 5px; font: inherit; }
+.share-unlock input { background: var(--b3-theme-surface, Canvas); color: inherit; }
+.share-unlock button { margin-block-start: .35rem; background: var(--b3-theme-primary, Highlight);
+  color: var(--b3-theme-on-primary, HighlightText); border-color: transparent; cursor: pointer; }
+.share-directory :is(summary, a):focus-visible, .share-unlock :is(input, button):focus-visible {
+  outline: 2px solid var(--b3-theme-primary, Highlight); outline-offset: -2px; }
+@media (max-width: 760px) {
+  .share-reading { grid-template-columns: minmax(0, 1fr); padding-block-start: 1rem; }
+  .share-directory { position: static; grid-row: 1; }
+  .share-directory ul { max-block-size: 30vh; }
+}
 .protyle { max-inline-size: 100%; }
 .protyle-wysiwyg { outline: none; }
 .protyle-wysiwyg img { max-inline-size: 100%; height: auto; }
@@ -732,7 +772,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     '<link rel="alternate" type="application/rss+xml" title="RSS" href="/feed.xml">',
   ].filter(Boolean).join('\n');
 
-  const unavailable = options.html === null && options.listing === undefined;
+  const unavailable = options.html === null && options.listing === undefined && !options.shareUnlock;
   const trackVisits = (options.trackVisits ?? true) && !unavailable;
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
@@ -763,8 +803,14 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     <a class="unavailable-home" href="/">返回首页</a>
   </section>
 </main>`
+    : options.shareUnlock ? `<main class="share-unlock" aria-labelledby="share-unlock-title">
+  <h1 id="share-unlock-title">${title}</h1>${options.shareUnlock}
+</main>`
+    : options.shareDirectory ? `<main class="article-wrap share-reading">
+  <article>${titleHeading}${body}</article>
+  ${options.shareDirectory}
+</main>`
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
-  ${options.beforeArticle ?? ''}
   ${blog ? blogHeader(blog, titleHeading) : titleHeading}
   ${toc}
   ${article ? `<div class="blog-article-body">${body}</div>` : body}

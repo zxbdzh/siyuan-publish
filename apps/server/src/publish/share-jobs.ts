@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { publishManifestSchema } from '@siyuan-publish/shared';
+import { publishManifestSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
@@ -33,13 +33,19 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     FROM revisions base JOIN publications p ON p.id = base.publication_id
     JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
-    WHERE base.id = ? AND p.kind = 'share' AND p.document_id = ? AND s.visibility = 'link'
+    WHERE base.id = ? AND p.kind = 'share' AND p.document_id = ?
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
   const saveDocument = db.prepare(`INSERT INTO documents (id, notebook_id, title, hpath, source_updated_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET notebook_id = excluded.notebook_id,
       title = excluded.title, hpath = excluded.hpath, source_updated_at = excluded.source_updated_at, updated_at = excluded.updated_at`);
+  // 旧博客目录仍可能读共用文档位置；普通分享只为主文档补外键，不覆盖已有元数据。
+  const ensureShareDocument = db.prepare(`INSERT INTO documents (id, notebook_id, title, hpath, source_updated_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`);
   const createPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'share', ?, ?, ?)");
-  const createShare = db.prepare("INSERT INTO shares (publication_id, short_id, visibility, created_at) VALUES (?, ?, 'link', ?)");
+  const createShare = db.prepare(`INSERT INTO shares (publication_id, short_id, visibility, password_hash, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)`);
+  const saveShareDocument = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
+    VALUES (?, ?, ?, ?, ?, ?)`);
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
       source_updated_at, created_at, created_by_device_id, state, plain_text)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`);
@@ -85,7 +91,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     FROM posts po JOIN publications p ON p.id = po.publication_id JOIN documents d ON d.id = p.document_id
     WHERE p.kind = 'post' AND COALESCE(po.notebook_id, d.notebook_id) = ? AND po.status = 'active'`);
 
-  const commit = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, html: string) => {
+  const commit = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, htmls: string[]) => {
     const now = Date.now();
     // 上传受理与提交之间可能撤销设备；最后一次检查必须和版本切换处于同一事务。
     if (!enabledDevice.get(job.deviceId)) {
@@ -97,8 +103,19 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', now, job.id);
       return;
     }
-    const doc = manifest.documents[0]!;
-    const { title, digest, summary, assets } = doc;
+    const { documents, target, shareAccess } = manifest;
+    const doc = documents.find(({ documentId }) => documentId === target.documentId);
+    if (!doc) throw new Error('清单不包含目标文档。');
+    const { title, summary } = doc;
+    const revisionDigestFor = ({ title, digest, summary, assets }: ManifestDocument) => {
+      const assetDigests = assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
+      return { title, digest, summary, assetDigests };
+    };
+    // 单篇沿用旧摘要；多篇还需比对目录、文档次序和每篇内容。
+    const revisionContent = target.scope === 'doc' ? revisionDigestFor(doc) : {
+      scope: target.scope, documents: documents.map((item) => [item.documentId, item.treePath, revisionDigestFor(item)]),
+    };
+    const revisionDigest = createHash('sha256').update(JSON.stringify(revisionContent)).digest('hex');
     // 固定分享只能通过明确指定的版本来替换；新建不会修改已有分享。M4 再处理基线冲突。
     const base = manifest.baseRevisionId;
     const current = base === null ? undefined : currentShare.get(base, doc.documentId, now) as CurrentShare | undefined;
@@ -106,8 +123,6 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       failed.run('NOT_FOUND', '找不到可更新的分享，请重新选择。', now, job.id);
       return;
     }
-    const assetDigests = assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
-    const revisionDigest = createHash('sha256').update(JSON.stringify({ title, digest, summary, assetDigests })).digest('hex');
     if (current?.digest === revisionDigest) {
       done.run(current.publicationId, current.revisionId, null, now, job.id);
       return;
@@ -120,16 +135,24 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       return;
     }
 
-    saveDocument.run(doc.documentId, manifest.target.notebookId, title, doc.hpath, doc.sourceUpdatedAt, now, now);
     const publicationId = current?.publicationId ?? randomUUID();
     if (!current) {
+      ensureShareDocument.run(doc.documentId, target.notebookId, doc.title, doc.hpath, doc.sourceUpdatedAt, now, now);
       createPublication.run(publicationId, doc.documentId, now, now);
-      createShare.run(publicationId, randomBytes(16).toString('base64url'), now);
+      createShare.run(publicationId, randomBytes(16).toString('base64url'), shareAccess?.visibility ?? 'link',
+        shareAccess?.passwordHash ?? null, shareAccess?.expiresAt ?? null, now);
     }
     const revisionId = randomUUID();
-    createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, html, revisionDigest, summary ?? null,
-      doc.sourceUpdatedAt, now, job.deviceId, null);
-    store.addReferences(revisionId, assets);
+    createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, htmls[documents.indexOf(doc)]!, revisionDigest, summary ?? null,
+      target.scope === 'doc' ? doc.sourceUpdatedAt : manifest.sourceUpdatedAt, now, job.deviceId, null);
+    if (target.scope !== 'doc') {
+      for (const [position, item] of documents.entries()) {
+        saveShareDocument.run(revisionId, item.documentId, position, item.title, item.treePath!, htmls[position]!);
+      }
+    }
+    // 附件授权按整个分享版本；不同文档的同名附件不能撞到同一个引用键。
+    store.addReferences(revisionId, documents.flatMap((item) => item.assets.map((asset) => target.scope === 'doc'
+      ? asset : { ...asset, path: `${item.documentId}/${asset.path}` })));
     if (current) supersede.run(current.revisionId);
     switchRevision.run(revisionId, now, publicationId);
     // 轮询看到 done 时，访客已经能读到该事务提交的版本。
@@ -305,12 +328,16 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       if (manifest.kind === 'post') {
         await executePosts(job, manifest, folder);
       } else {
-        const doc = manifest.documents[0]!;
-        if (!doc.htmlPath) throw new Error('普通分享缺少正文文件。');
-        const body = await readFile(join(folder, doc.htmlPath));
-        if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
-        for (const asset of doc.assets) await store.put(join(folder, asset.path), asset);
-        commit.immediate(job, manifest, rewriteDocumentLinks(body.toString('utf8'), doc.assets));
+        const htmls = [];
+        for (const doc of manifest.documents) {
+          if (!doc.htmlPath) throw new Error('普通分享缺少正文文件。');
+          const body = await readFile(join(folder, doc.htmlPath));
+          if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
+          for (const asset of doc.assets) await store.put(join(folder, asset.uploadPath ?? asset.path), asset);
+          htmls.push(rewriteDocumentLinks(body.toString('utf8'), doc.assets));
+        }
+        // 只有每篇正文和附件都校验成功，才切换这个链接的整份版本。
+        commit.immediate(job, manifest, htmls);
       }
     } catch (error) {
       // 文件系统异常可能带绝对路径，客户端只接收稳定错误码和通用说明。

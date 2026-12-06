@@ -79,7 +79,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       let moved: string | undefined;
       let committed = false;
       try {
-        const manifest = await receivePublishUpload(request.body as Readable, contentType, staging, deviceId);
+        const manifest = await receivePublishUpload(request.body as Readable, contentType, staging, deviceId, key.data);
         const { jobId, ...contents } = manifest;
         // 清单经共享 schema 归一化，设备可用新的请求 ID 重试原内容。
         const digest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');

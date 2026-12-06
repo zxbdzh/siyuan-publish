@@ -2,6 +2,14 @@ import { z } from 'zod';
 
 /** 发布协议版本；服务端拒绝不认识的版本，避免新旧插件静默不兼容。 */
 export const PROTOCOL_VERSION = 1;
+// 旧站点必须拒绝新分享格式，不能丢掉未知访问设置后发布为无密码链接。
+export const SHARE_PROTOCOL_VERSION = 2;
+
+// 博客保留原有篇数上限；分享每篇正文都占一个上传文件名额。
+const MAX_POST_DOCUMENTS = 1_000;
+export const MAX_PUBLISH_FILES = 2_000;
+export const SHARE_SOURCE_MIB = 48;
+export const MAX_PUBLISH_MANIFEST_BYTES = 1024 * 1024;
 
 /** 服务端和插件共用的稳定错误码。 */
 export const API_ERROR_CODES = [
@@ -80,7 +88,8 @@ const manifestDocumentFields = z.object({
   html: z.string().optional(),
   htmlPath: safeRelativePathSchema.optional(),
   digest: sha256HexSchema,
-  assets: z.array(assetRefSchema).max(10_000).default([]),
+  // 多篇分享在上传中按文档隔离同名附件，正文仍以本篇的原始路径引用。
+  assets: z.array(assetRefSchema.extend({ uploadPath: safeRelativePathSchema.optional() })).max(10_000).default([]),
   av: z.array(avSnapshotSchema).max(100).default([]),
   tags: z.array(z.string().min(1).max(128)).max(100).default([]),
   summary: z.string().max(2_000).optional(),
@@ -102,9 +111,25 @@ export const publishTargetSchema = z.object({
 });
 export type PublishTarget = z.infer<typeof publishTargetSchema>;
 
+export const sharePasswordSchema = z.string().min(1).max(128);
+const shareAccessFields = {
+  visibility: z.enum(['link', 'public', 'password']),
+  expiresAt: z.number().int().positive().safe().optional(),
+};
+export const shareAccessInputSchema = z.object({ ...shareAccessFields, password: sharePasswordSchema.optional() }).strict()
+  .refine(({ visibility, password }) => (visibility === 'password') === (password !== undefined));
+export type ShareAccessInput = z.infer<typeof shareAccessInputSchema>;
+
+// 固定本服务使用的 Argon2id 参数，不接受落盘数据指定任意计算开销；旧 scrypt 仅保留读取兼容。
+export const sharePasswordHashSchema = z.string().regex(/^(?:scrypt:[a-f0-9]{32}:[a-f0-9]{64}|\$argon2id\$v=19\$m=65536,t=3,p=1\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43})$/);
+// 落盘清单只允许密码摘要，明文仅存在于上传请求的内存中。
+const storedShareAccessSchema = z.object({ ...shareAccessFields,
+  passwordHash: sharePasswordHashSchema.optional(),
+}).strict().refine(({ visibility, passwordHash }) => (visibility === 'password') === (passwordHash !== undefined));
+
 export const publishManifestSchema = z
   .object({
-    protocol: z.literal(PROTOCOL_VERSION),
+    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION)]),
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
@@ -112,10 +137,20 @@ export const publishManifestSchema = z
     target: publishTargetSchema,
     baseRevisionId: z.string().nullable(),
     sourceUpdatedAt: z.number().int().nonnegative(),
-    documents: z.array(manifestDocumentSchema).max(1_000),
+    documents: z.array(manifestDocumentSchema).max(MAX_PUBLISH_FILES),
+    shareAccess: storedShareAccessSchema.optional(),
   })
   .superRefine((manifest, ctx) => {
     const { target, documents } = manifest;
+    if (manifest.kind === 'post' && documents.length > MAX_POST_DOCUMENTS) {
+      ctx.addIssue({ code: z.ZodIssueCode.too_big, path: ['documents'], type: 'array', maximum: MAX_POST_DOCUMENTS, inclusive: true });
+    }
+    if (manifest.protocol === SHARE_PROTOCOL_VERSION && manifest.kind !== 'share') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '此协议仅用于分享' });
+    }
+    if (manifest.shareAccess && (manifest.protocol !== SHARE_PROTOCOL_VERSION || manifest.kind !== 'share' || manifest.baseRevisionId !== null)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['shareAccess'], message: '访问设置只随新分享提交' });
+    }
     // 空批次只用于确认带内部路径的博客树已没有可发布内容。
     if ((!documents.length && (manifest.kind !== 'post' || !target.treePath)) ||
         (target.treePath !== undefined && (target.scope === 'doc' ||
@@ -142,7 +177,7 @@ export type PublishManifest = z.infer<typeof publishManifestSchema>;
  */
 export const publishPreviewSchema = z.object({
   target: publishTargetSchema,
-  documents: z.array(manifestDocumentFields).max(1_000),
+  documents: z.array(manifestDocumentFields).max(MAX_POST_DOCUMENTS),
 });
 export type PublishPreview = z.infer<typeof publishPreviewSchema>;
 

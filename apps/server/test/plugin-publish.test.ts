@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import { load } from 'cheerio';
 import { expect, it, vi } from 'vitest';
 import { PublishSite } from '../../plugin/src/site.js';
-import { prepareShare } from '../../plugin/src/publish.js';
+import { prepareShare, prepareShareBatch } from '../../plugin/src/publish.js';
 import { exportDocument } from '../../plugin/src/siyuan-document.js';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -176,6 +176,53 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
     expect(download.headers.get('content-type')).toBe('application/octet-stream');
     expect(download.headers.get('content-disposition')).toBe(`attachment; filename*=UTF-8''${encodeURIComponent(attachmentName)}`);
     expect(Buffer.from(await download.arrayBuffer())).toEqual(attachment);
+
+    const other = [
+      { id: '20261203120001-abcdefg', title: '合成子文档甲', parent: documentId },
+      { id: '20261203120002-abcdefg', title: '合成子文档乙', parent: documentId },
+      { id: '20261203120003-abcdefg', title: '同本的另一篇', parent: '' },
+    ].map(({ id, title, parent }) => ({ ...source, documentId: id, title, html: `<p>正文：${title}</p>`, assets: [],
+      hpath: `/${parent ? '合成父文档/' : ''}${title}`, treePath: `${parent ? `/${parent}` : ''}/${id}`, siblingOrder: 0 }));
+    const parent = { ...source, treePath: `/${documentId}`, siblingOrder: 0 };
+    const notebookParent = { ...parent, html: '<p>整本分享的当前文档</p>', assets: [] };
+    const notebook = [notebookParent, ...other, ...Array.from({ length: 1_996 }, (_, index) => {
+      const id = `2026120313${String(index).padStart(4, '0')}-abcdefg`;
+      const title = `整本测试文档 ${index + 5}`;
+      return { ...parent, documentId: id, title, html: `<p>${title}的正文</p>`, assets: [], hpath: `/${title}`, treePath: `/${id}` };
+    })];
+    for (const [scope, sources] of [
+      ['doc', [parent]], ['tree', [parent, ...other.slice(0, 2)]], ['notebook', notebook],
+    ] as const) {
+      const target = { documentId, notebookId, scope, rootPath: scope === 'notebook' ? '/' : hpath,
+        ...(scope === 'doc' ? {} : { treePath: scope === 'tree' ? parent.treePath : '/' }) };
+      const batch = await prepareShareBatch(sources, target, device, { visibility: scope === 'notebook' ? 'public' : 'link' });
+      const preview = batch.manifest.documents.map(({ title }) => title);
+      await site.submitShare(device, batch);
+      let status = await site.getJob(device, batch.jobId);
+      await expect.poll(async () => {
+        status = await site.getJob(device, batch.jobId);
+        if (status.state === 'failed') throw new Error(`发布任务失败：${status.errorCode}`);
+        return status.state;
+      }, { timeout: 5000, interval: 20 }).toBe('done');
+      if (status.state !== 'done' || !('shareUrl' in status)) throw new Error('没有分享链接');
+      const entry = load(await (await fetch(status.shareUrl)).text());
+      const items = entry('[aria-label="分享文档"] a').toArray();
+      expect(items.length ? items.map((item) => entry(item).text()) : [entry('h1').text()]).toEqual(preview);
+      // 整本先核对全部目录项，再抽查首、中、尾正文，避免 2,000 次 HTTP 请求拖慢定向测试。
+      const linkedItems = scope === 'notebook' ? [items[0]!, items[1_000]!, items[1_999]!] : items;
+      for (const item of linkedItems) {
+        const linked = await fetch(new URL(entry(item).attr('href')!, origin));
+        expect(linked.status).toBe(200);
+        expect(load(await linked.text())('h1').text()).toBe(entry(item).text());
+      }
+      for (const excluded of other.filter((candidate) => !sources.some((selected) => selected.documentId === candidate.documentId))) {
+        const result = await fetch(`${status.shareUrl}?doc=${excluded.documentId}`);
+        expect(result.status).toBe(404);
+        expect(await result.text()).not.toContain(excluded.title);
+      }
+      const publicHomepage = await fetch(origin);
+      expect(await publicHomepage.text()).not.toContain(new URL(status.shareUrl).pathname);
+    }
   } finally {
     if (app) await app.close();
     await kernel.close();

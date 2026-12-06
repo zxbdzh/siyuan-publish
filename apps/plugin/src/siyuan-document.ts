@@ -1,5 +1,7 @@
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
 import { pluginError } from './message-error.js';
+import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type PublishManifest } from '@siyuan-publish/shared';
+import { fetchBlogSiblingOrder, type BlogTreeRow } from './blog-tree.js';
 
 export type SourceDocument = {
   documentId: string;
@@ -22,8 +24,8 @@ const mib = 1024 * 1024;
 const maxHtml = 4 * mib;
 const maxPreview = 20 * mib;
 const maxAsset = 20 * mib;
-const maxSource = 48 * mib;
-const maxAssets = 99; // 服务端 100 个文件的位置中还需预留正文。
+const maxSource = SHARE_SOURCE_MIB * mib;
+const maxAssets = 99; // 保留单篇导出的附件数量限制，不用于限制整本的文档篇数。
 const nonBodyTags = new Set(['script', 'style', 'textarea', 'option', 'xmp', 'noscript', 'iframe',
   'object', 'embed', 'form', 'input', 'button', 'select', 'svg', 'math', 'template']);
 
@@ -165,7 +167,7 @@ async function readAsset(transport: typeof fetch, path: string, link: AssetLink,
   throw pluginError('errorSiyuanAssetMissing', '思源附件不存在，未能导出文档。');
 }
 
-async function kernelJson(transport: typeof fetch, path: string, body: object): Promise<unknown> {
+async function kernelJson(transport: typeof fetch, path: string, body: object, metadataLimit = 64 * 1024): Promise<unknown> {
   const response = await transport(path, {
     ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
@@ -175,7 +177,7 @@ async function kernelJson(transport: typeof fetch, path: string, body: object): 
     throw pluginError('errorSiyuanRequestFailed', `思源请求失败（${response.status}）。`, { status: response.status });
   }
   const preview = path === '/api/export/exportPreviewHTML';
-  const chunks = await readChunks(response, preview ? maxPreview : 64 * 1024,
+  const chunks = await readChunks(response, preview ? maxPreview : metadataLimit,
     preview ? 'errorSiyuanPreviewTooLarge' : 'errorSiyuanMetadataTooLarge',
     preview ? '思源预览响应超过大小上限。' : '思源文档元数据超过大小上限。');
   const result = JSON.parse(await new Blob(chunks).text()) as { code?: unknown; data?: unknown } | null;
@@ -194,18 +196,27 @@ function sourceTimestamp(value: unknown): number {
   return Math.max(0, date.getTime());
 }
 
-export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch,
-  blog = false, untitledTitle = '无标题'): Promise<SourceDocument> {
+async function documentPath(documentId: string, notebookId: string, transport: typeof fetch) {
   if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) {
     throw pluginError('errorSiyuanDocumentIdInvalid', '思源文档或笔记本 ID 无效。');
   }
-  const id = { id: documentId };
-  const location = await kernelJson(transport, '/api/filetree/getPathByID', id) as { notebook?: unknown; path?: unknown } | null;
+  const location = await kernelJson(transport, '/api/filetree/getPathByID', { id: documentId }) as { notebook?: unknown; path?: unknown } | null;
   const path = location?.path;
   if (location?.notebook !== notebookId || typeof path !== 'string' ||
       !path.endsWith(`/${documentId}.sy`) || !path.slice(1, -3).split('/').every((part) => siyuanId.test(part)) || !path.startsWith('/')) {
     throw pluginError('errorSiyuanDocumentNotebookMismatch', '文档与当前思源笔记本不匹配。');
   }
+  return path;
+}
+
+type ShareBudget = { files: number; bytes: number };
+const tooManyShareFiles = () => pluginError('shareTooManyFiles', '一次分享最多上传 {limit} 个文件（含正文和附件）。', { limit: MAX_PUBLISH_FILES });
+const shareTooLarge = () => pluginError('shareTooLarge', '本次分享的正文和附件超过 48 MiB。');
+
+export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch,
+  blog = false, untitledTitle = '无标题', budget?: ShareBudget): Promise<SourceDocument> {
+  const id = { id: documentId };
+  const path = await documentPath(documentId, notebookId, transport);
   const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', id);
   if (typeof hpath !== 'string' || !hpath.startsWith('/')) {
     throw pluginError('errorSiyuanDocumentPathInvalid', '思源未返回有效的文档路径。');
@@ -231,19 +242,105 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (paths.size > maxAssets) {
     throw pluginError('errorSiyuanTooManyAssets', '思源附件数量超过 99 个。', { limit: 99 });
   }
+  // 批次预算包含每篇正文和独立附件，在读取下一批附件前就检查剩余空间。
+  if (budget && paths.size + 1 > budget.files) throw tooManyShareFiles();
+  if (budget && htmlBytes > budget.bytes) throw shareTooLarge();
   const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
   const assets: SourceDocument['assets'] = [];
-  let remaining = maxSource - htmlBytes;
+  let remaining = Math.min(maxSource, budget?.bytes ?? maxSource) - htmlBytes;
   for (const [path, link] of paths) {
     const blob = await readAsset(transport, path, link, notebookId, directory, remaining);
     remaining -= blob.size;
     assets.push({ path, blob });
   }
   const source = { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets };
-  if (!blog) return source;
+  if (!blog) return budget ? { ...source, treePath: path.slice(0, -3) } : source;
   const attrs = preview.attrs;
   const summary = typeof attrs?.['custom-blog-summary'] === 'string' ? attrs['custom-blog-summary'].trim().slice(0, 2_000) : undefined;
   const tags = typeof attrs?.tags === 'string' ? attrs.tags.split(',').map((tag) => tag.trim()) : [];
   return { ...source, treePath: path.slice(0, -3), summary: summary || undefined,
     tags: tags.filter((tag) => tag && tag.length <= 128).slice(0, 100) };
+}
+
+/** 普通分享只查询指定范围的目录，不请求或继承博客草稿属性。 */
+async function shareRows(notebookId: string, root: string, transport: typeof fetch, untitledTitle: string): Promise<BlogTreeRow[]> {
+  const rows: BlogTreeRow[] = [];
+  const ids = new Set<string>();
+  const scope = root === '/' ? '' : ` AND (path = '${root}.sy' OR path LIKE '${root}/%')`;
+  for (;;) {
+    // 路径和笔记本 ID 已经由 documentPath 严格校验；分页直到空页，防止内核隐式截断。
+    const data = await kernelJson(transport, '/api/query/sql', {
+      stmt: `SELECT id, path, hpath, content FROM blocks WHERE type = 'd' AND box = '${notebookId}'${scope}` +
+        ` ORDER BY path LIMIT 50 OFFSET ${rows.length}`,
+    }, 1024 * 1024);
+    if (!Array.isArray(data)) throw pluginError('errorSiyuanDocumentTreeReadFailed', '思源未能读取文档树。');
+    if (!data.length) return rows;
+    for (const entry of data) {
+      const { id, path, hpath, content } = (entry ?? {}) as Record<string, unknown>;
+      if (typeof id !== 'string' || !siyuanId.test(id) || ids.has(id) || typeof path !== 'string' ||
+          !path.startsWith('/') || !path.endsWith(`/${id}.sy`) || !path.slice(1, -3).split('/').every((part) => siyuanId.test(part)) ||
+          (root !== '/' && path !== `${root}.sy` && !path.startsWith(`${root}/`))) {
+        throw pluginError('errorSiyuanDocumentTreeChanged', '读取顺序时文档树已变化，请重新发布。');
+      }
+      ids.add(id);
+      rows.push({ id, path, hpath: typeof hpath === 'string' ? hpath : '',
+        title: typeof content === 'string' && content.trim() ? content.trim() : untitledTitle, ownDraft: false });
+      // 每篇至少上传一个正文文件，超出时整批拒绝，不能预览或发布成部分范围。
+      if (rows.length > MAX_PUBLISH_FILES) throw tooManyShareFiles();
+    }
+  }
+}
+
+async function readShareTree(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
+  transport: typeof fetch, untitledTitle: string) {
+  const currentPath = await documentPath(documentId, notebookId, transport);
+  const treePath = scope === 'notebook' ? '/' : currentPath.slice(0, -3);
+  const rows = await shareRows(notebookId, treePath, transport, untitledTitle);
+  if (!rows.some((row) => row.id === documentId && row.path === currentPath)) {
+    throw pluginError('errorSiyuanDocumentTreeChanged', '读取顺序时文档树已变化，请重新发布。');
+  }
+  return { rows, treePath };
+}
+
+/** 实时预览只读目录索引，正文和附件留到用户查看最终清单时打包。 */
+export async function previewShareDocuments(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
+  transport: typeof fetch, untitledTitle: string) {
+  const { rows } = await readShareTree(documentId, notebookId, scope, transport, untitledTitle);
+  return rows.map(({ id, title, hpath, path }) => ({ documentId: id, title, hpath, treePath: path.slice(0, -3) }));
+}
+
+export async function exportShareDocuments(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
+  transport: typeof fetch, untitledTitle: string, progress: (current: number, total: number) => void):
+  Promise<{ sources: SourceDocument[]; target: PublishManifest['target'] }> {
+  const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: maxSource };
+  if (scope === 'doc') {
+    progress(1, 1);
+    const { treePath: _treePath, ...source } = await exportDocument(documentId, notebookId, transport, false, untitledTitle, budget);
+    return { sources: [source], target: { documentId, notebookId, scope, rootPath: source.hpath } };
+  }
+  const { rows, treePath } = await readShareTree(documentId, notebookId, scope, transport, untitledTitle);
+  // 复用思源的目录排序；只读一次每个目录，并限制排序元数据的响应体。
+  const boundedTransport: typeof fetch = async (input, init) => {
+    const response = await transport(input, init);
+    if (!response.ok) { cancelBody(response.body); return response; }
+    const chunks = await readChunks(response, 4 * mib, 'errorSiyuanMetadataTooLarge', '思源文档元数据超过大小上限。');
+    return new Response(new Blob(chunks), { status: response.status });
+  };
+  const order = await fetchBlogSiblingOrder(notebookId, rows, boundedTransport);
+  const sources: SourceDocument[] = [];
+  for (const [index, row] of rows.entries()) {
+    progress(index + 1, rows.length);
+    // 给其他待导出的正文预留文件位置，避免在已确定超限时继续读附件。
+    const source = await exportDocument(row.id, notebookId, transport, false, untitledTitle,
+      { files: budget.files - (rows.length - index - 1), bytes: budget.bytes });
+    if (source.treePath !== row.path.slice(0, -3)) {
+      throw pluginError('documentMovedDuringExport', '导出时文档位置已变化，请重新发布。');
+    }
+    sources.push({ ...source, siblingOrder: order.get(row.id)! });
+    budget.files -= 1 + source.assets.length;
+    budget.bytes -= new Blob([source.html]).size + source.assets.reduce((sum, asset) => sum + asset.blob.size, 0);
+  }
+  // 清单的标题、人类路径来自本次真实导出；确认上传时不再查询目录或重新导出。
+  const current = sources.find((source) => source.documentId === documentId)!;
+  return { sources, target: { documentId, notebookId, scope, rootPath: scope === 'notebook' ? '/' : current.hpath, treePath } };
 }
