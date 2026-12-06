@@ -68,6 +68,11 @@ it('整本分享用满 2,000 个上传文件名额，超出时不截断范围', 
   expect(form.getAll('file')).toHaveLength(2_000);
   expect((form.getAll('file').at(-1) as File).name).toBe(`docs/${rows[1_999]!.id}.html`);
 
+  const baseRevisionId = '00000000-0000-4000-8000-000000000003';
+  const update = await prepareShareBatch(sources, target, device, undefined, jobId, baseRevisionId);
+  expect(update.manifest.baseRevisionId).toBe(baseRevisionId);
+  expect(JSON.parse(update.form.get('manifest') as string)).not.toHaveProperty('access');
+
   const extraId = '20261203122000-g2p4zkn';
   rows.push({ id: extraId, path: `/${extraId}.sy`, hpath: '/超出上限', content: '超出上限' });
   await expect(previewShareDocuments(current, notebookId, 'notebook', transport, '无标题'))

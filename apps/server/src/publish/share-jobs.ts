@@ -2,9 +2,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { publishManifestSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { documentIdSchema, publishManifestSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
+import { authenticateDevice } from '../http/device-auth.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
 import { isPostInScope, postRevisionDigest } from './post-diff.js';
@@ -13,8 +14,7 @@ import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 
 type QueuedJob = { id: string; deviceId: string; deviceEpoch: number; digest: string; payloadPath: string };
-type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number;
-  currentUpdatedAt: number | null; baseUpdatedAt: number | null };
+type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
 type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
   revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null };
 
@@ -28,13 +28,35 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const enabledDevice = db.prepare('SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL');
   const siteEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
   const epochOf = () => (siteEpoch.get() as number | undefined) ?? 0;
-  const currentShare = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.digest, r.seq,
-      r.source_updated_at AS currentUpdatedAt, base.source_updated_at AS baseUpdatedAt
+  const currentShare = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.digest, r.seq
     FROM revisions base JOIN publications p ON p.id = base.publication_id
     JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE base.id = ? AND p.kind = 'share' AND p.document_id = ?
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
+  const documentShares = db.prepare(`SELECT '/p/' || s.short_id AS shareUrl, r.id AS revisionId,
+      EXISTS (SELECT 1 FROM share_revision_documents d WHERE d.revision_id = r.id) AS hasDirectory
+    FROM publications p JOIN shares s ON s.publication_id = p.id
+    JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
+    WHERE p.kind = 'share' AND p.document_id = ? AND r.state = 'active'
+      AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
+    ORDER BY s.created_at DESC, p.id`);
+
+  app.get<{ Params: { documentId: string } }>('/api/device/shares/:documentId', async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const auth = authenticateDevice(db, request.headers.authorization);
+    if (auth.status !== 'authenticated') {
+      const revoked = auth.status === 'revoked';
+      return reply.code(401).send({ code: revoked ? 'DEVICE_REVOKED' : 'AUTH_REQUIRED',
+        message: revoked ? '设备授权已撤销。' : '请提供有效的设备令牌。', data: null, requestId: request.id });
+    }
+    const parsed = documentIdSchema.safeParse(request.params.documentId);
+    if (!parsed.success) return reply.code(400).send({ code: 'INVALID_MANIFEST', message: '文档 ID 无效。', data: null, requestId: request.id });
+    // 与手动更新权限一致，同一作者授权的设备可更新同一篇文档的分享。
+    const rows = documentShares.all(parsed.data, Date.now()) as Array<{ shareUrl: string; revisionId: string; hasDirectory: number }>;
+    return { code: 0, message: '', data: { shares: rows.map((row) => ({ ...row, hasDirectory: row.hasDirectory === 1 })) }, requestId: request.id };
+  });
+
   const saveDocument = db.prepare(`INSERT INTO documents (id, notebook_id, title, hpath, source_updated_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET notebook_id = excluded.notebook_id,
       title = excluded.title, hpath = excluded.hpath, source_updated_at = excluded.source_updated_at, updated_at = excluded.updated_at`);
@@ -127,10 +149,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       done.run(current.publicationId, current.revisionId, null, now, job.id);
       return;
     }
-    // 基线之后线上已有更新内容时，旧内容不能覆盖新版本（DESIGN 6.4）；正文未变时上面已按 no-op 放行。
-    if (current && current.revisionId !== base &&
-        current.currentUpdatedAt !== null && current.baseUpdatedAt !== null &&
-        current.currentUpdatedAt > current.baseUpdatedAt) {
+    // 正文未变时已按 no-op 放行；其余任务只要基线不是当前版本就不能覆盖后来提交的内容。
+    if (current && current.revisionId !== base) {
       failed.run('BASE_CONFLICT', '内容已被更新，请重新发布。', now, job.id);
       return;
     }

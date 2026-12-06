@@ -24,9 +24,10 @@ export function prepareShare(source: SourceDocument, device: Device, jobId = new
 }
 
 export async function prepareShareBatch(sources: readonly SourceDocument[], target: PublishManifest['target'], device: Device,
-  access?: ShareAccessInput, jobId = newJobId()): Promise<PreparedShare & { manifest: PublishManifest }> {
+  access?: ShareAccessInput, jobId = newJobId(), baseRevisionId: string | null = null): Promise<PreparedShare & { manifest: PublishManifest }> {
   const settings = shareAccessInputSchema.optional().safeParse(access);
-  if (!settings.success || !sources.some(({ documentId }) => documentId === target.documentId) ||
+  if (!settings.success || (baseRevisionId !== null && access !== undefined) ||
+      !sources.some(({ documentId }) => documentId === target.documentId) ||
       new Set(sources.map(({ documentId }) => documentId)).size !== sources.length ||
       sources.some(({ notebookId }) => notebookId !== target.notebookId)) throw new SiteError('INVALID_MANIFEST');
   const single = target.scope === 'doc';
@@ -57,11 +58,13 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
   const manifest = publishManifestSchema.safeParse({
     protocol: settings.data || !single ? SHARE_PROTOCOL_VERSION : PROTOCOL_VERSION,
     jobId, deviceId: device.deviceId, deviceEpoch: 0, kind: 'share', target,
-    baseRevisionId: null, // 当前入口每次新建独立分享，不覆盖旧链接。
+    baseRevisionId,
     sourceUpdatedAt: Math.max(0, ...documents.map((doc) => doc.sourceUpdatedAt)), documents,
   });
   if (!manifest.success) throw new SiteError('INVALID_MANIFEST');
-  const json = JSON.stringify({ ...manifest.data, access: settings.data ?? (single ? undefined : { visibility: 'link' }) });
+  // 更新只替换正文和附件，沿用链接原有的可见性、密码和截止时间。
+  const json = JSON.stringify({ ...manifest.data,
+    access: baseRevisionId === null ? settings.data ?? (single ? undefined : { visibility: 'link' }) : undefined });
   if (new Blob([json]).size > (single ? 256 * 1024 : MAX_PUBLISH_MANIFEST_BYTES)) throw new SiteError('UPLOAD_TOO_LARGE');
   const form = new FormData();
   form.set('manifest', json);

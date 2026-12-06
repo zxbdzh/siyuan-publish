@@ -60,6 +60,28 @@ it.each([
   await expect(site.getDevice(device)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
 });
 
+it('用设备凭据读取指定文档的分享，并把站内路径还原为完整地址', async () => {
+  const share = { revisionId: deviceId, shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: false };
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: { shares: [share] } }));
+  const origin = 'https://share.example.test';
+  const site = new PublishSite(origin, transport);
+  await expect(site.listDocumentShares(device, entry.documentId)).resolves.toEqual([{ ...share, shareUrl: origin + share.shareUrl }]);
+  const [url, options] = transport.mock.calls[0]!;
+  expect(url).toBe(`${origin}/api/device/shares/${entry.documentId}`);
+  expect(options).toMatchObject({ credentials: 'omit', redirect: 'error' });
+  expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+});
+
+it.each([
+  null,
+  [{ revisionId: deviceId, shareUrl: '//another.example.test/p/abcdefghijklmnopqrstuv', hasDirectory: false }],
+  [{ revisionId: 'invalid', shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: false }],
+  [{ revisionId: deviceId, shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: 1 }],
+])('拒绝无效分享列表 %#', async (shares) => {
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: { shares } }));
+  await expect(site.listDocumentShares(device, entry.documentId)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
 it('用同一份批次清单预览新增、修改、撤下，并发送设备鉴权与 JSON', async () => {
   const batch = await preparePostBatch([{
     documentId: entry.documentId, notebookId: 'notebook', title: entry.title, hpath: '/笔记',

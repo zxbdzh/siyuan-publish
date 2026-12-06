@@ -13,6 +13,7 @@ export type BatchPreview = { epoch: number; added: PreviewEntry[];
   modified: (PreviewEntry & { currentTitle: string })[]; withdrawn: PreviewEntry[] };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
 export type PostResult = { documentId: string; alias: string; url: string };
+export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
 export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean };
 export type JobStatus = { state: 'queued' | 'running' }
@@ -170,6 +171,27 @@ export class PublishSite {
     return { documentId, alias, status, autoUpdatePaused };
   }
 
+  async listDocumentShares(device: Device, documentId: string): Promise<DocumentShare[]> {
+    if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
+    const { shares } = await this.request(`/api/device/shares/${documentId}`, { headers: this.authorization(device) });
+    if (!Array.isArray(shares)) throw new SiteError('INVALID_RESPONSE');
+    return shares.map((entry: unknown) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
+      const { revisionId, shareUrl, hasDirectory } = entry as Record<string, unknown>;
+      if (typeof revisionId !== 'string' || !uuidPattern.test(revisionId) || typeof hasDirectory !== 'boolean') {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+      return { revisionId, shareUrl: this.parseShareUrl(shareUrl), hasDirectory };
+    });
+  }
+
+  private parseShareUrl(value: unknown): string {
+    const link = typeof value === 'string' ? URL.parse(value, this.origin) : undefined;
+    if (link?.origin !== this.origin || !/^\/p\/[\w-]{22}$/.test(link.pathname) ||
+        link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
+    return link.href;
+  }
+
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
     const { jobId: returnedId, state, shareUrl, posts, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
@@ -190,11 +212,7 @@ export class PublishSite {
       });
       return { state, posts: parsed };
     }
-    if (state === 'done' && typeof shareUrl === 'string') {
-      const link = URL.parse(shareUrl, this.origin);
-      if (link?.origin === this.origin && /^\/p\/[\w-]{22}$/.test(link.pathname) &&
-          !link.username && !link.password && !link.search && !link.hash) return { state, shareUrl: link.href };
-    }
+    if (state === 'done') return { state, shareUrl: this.parseShareUrl(shareUrl) };
     throw new SiteError('INVALID_RESPONSE');
   }
 

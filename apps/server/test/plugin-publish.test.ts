@@ -177,6 +177,33 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
     expect(download.headers.get('content-disposition')).toBe(`attachment; filename*=UTF-8''${encodeURIComponent(attachmentName)}`);
     expect(Buffer.from(await download.arrayBuffer())).toEqual(attachment);
 
+    const firstUrl = job.shareUrl;
+    const singleTarget = { documentId, notebookId, scope: 'doc', rootPath: hpath } as const;
+    const submit = async (batch: Awaited<ReturnType<typeof prepareShareBatch>>) => {
+      await site.submitShare(device, batch);
+      let result = await site.getJob(device, batch.jobId);
+      await expect.poll(async () => {
+        result = await site.getJob(device, batch.jobId);
+        if (result.state === 'failed') throw new Error(`发布任务失败：${result.errorCode}`);
+        return result.state;
+      }, { timeout: 5_000, interval: 20 }).toBe('done');
+      if (result.state !== 'done' || !('shareUrl' in result)) throw new Error('没有分享链接');
+      return result.shareUrl;
+    };
+    const secondUrl = await submit(await prepareShareBatch([source], singleTarget, device, { visibility: 'link' }));
+    const existing = await site.listDocumentShares(device, documentId);
+    expect(existing.map(({ shareUrl }) => shareUrl).sort()).toEqual([firstUrl, secondUrl].sort());
+    const selected = existing.find(({ shareUrl }) => shareUrl === firstUrl)!;
+    const changed = { ...source, html: '<p>更新后的合成正文</p>', assets: [], sourceUpdatedAt: source.sourceUpdatedAt + 1 };
+    expect(await submit(await prepareShareBatch([changed], singleTarget, device, undefined, undefined, selected.revisionId))).toBe(firstUrl);
+    const thirdUrl = await submit(await prepareShareBatch([changed], singleTarget, device, { visibility: 'link' }));
+    expect(new Set([firstUrl, secondUrl, thirdUrl]).size).toBe(3);
+    for (const [url, content] of [[firstUrl, '更新后的合成正文'], [secondUrl, '这是一份合成正文。'], [thirdUrl, '更新后的合成正文']] as const) {
+      const page = await fetch(url);
+      expect(page.status).toBe(200);
+      expect(load(await page.text())('article p').first().text()).toBe(content);
+    }
+
     const other = [
       { id: '20261203120001-abcdefg', title: '合成子文档甲', parent: documentId },
       { id: '20261203120002-abcdefg', title: '合成子文档乙', parent: documentId },

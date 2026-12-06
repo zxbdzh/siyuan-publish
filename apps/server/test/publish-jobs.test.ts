@@ -243,7 +243,17 @@ it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', a
   expect(second.shareUrl).not.toBe(original.shareUrl);
   expect((await app.inject(originalUrl)).body).not.toContain('另一条固定分享');
 
-  const update = fixture(original.revisionId);
+  const listUrl = `/api/device/shares/${documentId}`;
+  const list = () => app.inject({ url: listUrl, headers: { authorization: authorDevice.authorization } });
+  expect((await app.inject(listUrl)).statusCode).toBe(401);
+  const listed = await list();
+  expect(listed.statusCode).toBe(200);
+  expect(listed.headers['cache-control']).toBe('no-store');
+  expect(listed.json().data.shares).toEqual(expect.arrayContaining([
+    { shareUrl: originalUrl, revisionId: original.revisionId, hasDirectory: false },
+    { shareUrl: new URL(second.shareUrl).pathname, revisionId: second.revisionId, hasDirectory: false },
+  ]));
+  const update = fixture(listed.json().data.shares.find((entry: { shareUrl: string }) => entry.shareUrl === originalUrl).revisionId);
   update.documents[0]!.title = '替换第一条分享';
   expect((await upload(update)).statusCode).toBe(202);
   const updated = await finished(update.jobId);
@@ -256,6 +266,21 @@ it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', a
   const unchanged = { ...update, jobId: randomUUID(), baseRevisionId: updated.revisionId };
   expect((await upload(unchanged)).statusCode).toBe(202);
   expect(await finished(unchanged.jobId)).toEqual({ ...updated, jobId: unchanged.jobId });
+  expect((await list()).json().data.shares).toContainEqual({
+    shareUrl: originalUrl, revisionId: updated.revisionId, hasDirectory: false,
+  });
+
+  db.prepare('UPDATE shares SET expires_at = ? WHERE publication_id = ?').run(Date.now() - 1, second.publicationId);
+  db.prepare('UPDATE shares SET revoked_at = ? WHERE publication_id = ?').run(Date.now(), original.publicationId);
+  expect((await list()).json().data.shares).toEqual([]);
+  const stale = { ...update, jobId: randomUUID(), baseRevisionId: updated.revisionId };
+  expect((await upload(stale)).statusCode).toBe(202);
+  expect(await finished(stale.jobId)).toMatchObject({ state: 'failed', errorCode: 'NOT_FOUND' });
+
+  db.prepare('UPDATE devices SET revoked_at = ? WHERE id = ?').run(Date.now(), authorDevice.id);
+  const revoked = await list();
+  expect(revoked.statusCode).toBe(401);
+  expect(revoked.json().code).toBe('DEVICE_REVOKED');
 });
 
 it('基线之后线上已有更新版本时，旧任务返回 BASE_CONFLICT 且不覆盖', async () => {
@@ -283,6 +308,40 @@ it('基线之后线上已有更新版本时，旧任务返回 BASE_CONFLICT 且�
   const page = await app.inject(new URL(v2Result.shareUrl).pathname);
   expect(page.body).toContain('第二版正文');
   expect(page.body).not.toContain('旧任务正文');
+});
+
+it('多篇分享时间戳相同时，旧基线任务不能覆盖已更新的子文档', async () => {
+  const childId = '20261203120001-g2p4zkn';
+  const rootPath = '/合成笔记本';
+  const treePath = `/${documentId}`;
+  const rootDoc = { ...fixture().documents[0]!, hpath: rootPath, treePath, siblingOrder: 0 };
+  const childHtmlV1 = Buffer.from('<p>子文档第一版</p>');
+  const childDoc = { ...rootDoc, documentId: childId, title: '合成子文档', htmlPath: 'docs/child.html',
+    digest: digest(childHtmlV1), assets: [], treePath: `${treePath}/${childId}`, siblingOrder: 0, sourceUpdatedAt: 1000 };
+  const base = { ...fixture(), target: { ...fixture().target, scope: 'tree', rootPath, treePath },
+    sourceUpdatedAt: 2000, documents: [{ ...rootDoc, sourceUpdatedAt: 2000 }, childDoc] };
+  const childFile = { path: 'docs/child.html', type: 'text/html', bytes: childHtmlV1 };
+  expect((await upload(base, [...files, childFile])).statusCode).toBe(202);
+  const v1 = await finished(base.jobId);
+
+  const childHtmlV2 = Buffer.from('<p>子文档第二版</p>');
+  const v2 = { ...base, jobId: randomUUID(), baseRevisionId: v1.revisionId,
+    documents: [base.documents[0]!, { ...childDoc, digest: digest(childHtmlV2) }] };
+  expect((await upload(v2, [...files, { ...childFile, bytes: childHtmlV2 }])).statusCode).toBe(202);
+  const updated = await finished(v2.jobId);
+  expect(updated).toMatchObject({ state: 'done', shareUrl: v1.shareUrl });
+
+  const staleHtml = Buffer.from('<p>旧在途任务正文</p>');
+  const stale = { ...base, jobId: randomUUID(), baseRevisionId: v1.revisionId,
+    documents: [base.documents[0]!, { ...childDoc, digest: digest(staleHtml) }] };
+  expect((await upload(stale, [...files, { ...childFile, bytes: staleHtml }])).statusCode).toBe(202);
+  expect(await finished(stale.jobId)).toMatchObject({ state: 'failed', errorCode: 'BASE_CONFLICT' });
+  const page = await app.inject(new URL(v1.shareUrl).pathname);
+  const childPath = load(page.body)('nav[aria-label="分享文档"] a').last().attr('href');
+  expect(childPath).toBeTruthy();
+  const childPage = await app.inject(childPath!);
+  expect(childPage.body).toContain('子文档第二版');
+  expect(childPage.body).not.toContain('旧在途任务正文');
 });
 
 it('版本提交最后一步失败时，旧正文和附件仍可读取', async () => {
