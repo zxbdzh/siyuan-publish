@@ -253,12 +253,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     } else if (!hasBody) {
       removeInteractions(db, publicationId);
     }
-    return { documentId: doc.documentId, alias, revisionId: revisionId ?? null };
+    return { documentId: doc.documentId, alias, revisionId: revisionId ?? null, hasBody: Boolean(hasBody) };
   });
 
   /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
+  type PublishedPost = Exclude<ReturnType<typeof commitPost.immediate>, string | undefined>;
   const finishPosts = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
-    posts: Array<{ documentId: string; alias: string; revisionId?: string | null }>) => {
+    posts: PublishedPost[]) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) {
       failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', now, job.id);
@@ -280,7 +281,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       removeSearchIndex(db, row.publicationId);
       removeInteractions(db, row.publicationId);
     }
-    done.run(null, null, JSON.stringify({ posts }), now, job.id);
+    // 恢复历史仍读取 posts；来源只在有文章成功时记录，全草稿不会用掉首发确认。
+    const blogSource = posts.some((post) => post.hasBody) && posts.length === manifest.documents.length && manifest.target.treePath !== undefined
+      ? { notebookId, path: manifest.target.treePath } : undefined;
+    done.run(null, null, JSON.stringify({ posts, blogSource }), now, job.id);
   });
 
   /** 逐篇读取正文与附件；单篇读取失败不影响其他篇。 */
@@ -294,13 +298,14 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   }
 
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
-    const posts: Array<{ documentId: string; alias: string; revisionId?: string | null }> = [];
+    const posts: PublishedPost[] = [];
     let stale = false;
     let conflict = false;
     for (const doc of manifest.documents) {
       try {
         const html = await preparePost(job, manifest, folder, doc);
-        const result = commitPost.immediate(job, manifest, doc, html, blogBodyMetadata(html));
+        const metadata = blogBodyMetadata(html);
+        const result = commitPost.immediate(job, manifest, doc, html, metadata);
         if (result === 'stale') { stale = true; break; }
         if (result === 'conflict') { conflict = true; break; }
         // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。

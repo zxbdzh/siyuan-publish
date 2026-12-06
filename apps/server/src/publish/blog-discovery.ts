@@ -57,8 +57,8 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
       COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary`;
   const entryOrder = 'ORDER BY po.first_published_at DESC, po.alias ASC';
   const listEntries = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1 ${entryOrder}`);
-  // 首页只需要最近 20 篇；搜索只按命中 ID 回查，避免每次加载全部 1 万篇元数据。
-  const listRecent = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1 ${entryOrder} LIMIT ?`);
+  // 无正文节点仍参与目录树，但最近更新只取可打开的文章；先过滤再限量。
+  const listRecent = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1 AND r.has_body = 1 ${entryOrder} LIMIT ?`);
   const entryByPublication = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1
     AND po.publication_id = ?`);
   const entryByDocument = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1

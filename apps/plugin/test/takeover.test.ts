@@ -87,26 +87,34 @@ vi.mock('../src/blog-root.js', async (importOriginal) => {
 });
 vi.mock('../src/blog-tree.js', () => ({
   fetchBlogTree: async () => [],
-  scanBlogTree: () => [{ id: '20261204120000-doc0001', title: '笔记', path: '/20261204120000-doc0001.sy', draft: false }],
+  scanBlogTree: () => [{ id: '20261204120000-doc0001', title: '笔记', path: '/20261204120000-doc0001.sy', draft: false }, ...scannedDrafts],
   fetchBlogSiblingOrder: async () => new Map([['20261204120000-doc0001', 0]]),
 }));
 vi.mock('../src/siyuan-document.js', () => ({
-  exportDocument: async () => ({ documentId: '20261204120000-doc0001', notebookId: 'notebook', title: '笔记',
-    hpath: '/笔记', treePath: '/20261204120000-doc0001', html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1760000000000 }),
+  exportDocument: async () => {
+    onExport?.();
+    return { documentId: '20261204120000-doc0001', notebookId: 'notebook', title: '笔记',
+      hpath: '/笔记', treePath: '/20261204120000-doc0001', html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1760000000000 };
+  },
 }));
 
 const device = { deviceId: '00000000-0000-4000-8000-000000000001', deviceToken: 'a'.repeat(43) };
 const target: DocTreeTarget = { kind: 'doc', id: '20261204120000-doc0001', notebookId: '20261204120000-noteb00' };
 const epochKey = `siyuan-publish:takeover-epoch:${device.deviceId}`;
+const sourceKey = `siyuan-publish:blog-published:https://share.example.test:${device.deviceId}:notebook:/${target.id}`;
+let onExport: (() => void) | undefined;
 const entry = { documentId: target.id, title: '<新标题>', alias: 'post' };
 let me = { ...device, id: device.deviceId, name: '思源设备', platform: 'desktop', autoPublish: true, epoch: 3 };
 let preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
 let previewFails = false;
+let firstPublish: boolean | undefined = false;
+let publishedPosts: { documentId: string; alias: string; url: string; hasBody?: boolean }[] = [];
+let scannedDrafts: { id: string; title: string; path: string; draft: boolean; ownDraft: boolean }[] = [];
 let storage: Map<string, string>;
 let plugin: { publishTree(target: DocTreeTarget): Promise<void>; blogBusy: boolean; onunload(): void;
   onload(): void; openSetting(): void; openForCurrentDocument(): void };
 let openedLinks: host.Element[];
-const callsTo = (path: string) => host.request.mock.calls.filter(([url]) => String(url).endsWith(path));
+const callsTo = (path: string) => host.request.mock.calls.filter(([url]) => String(url).split('?')[0]!.endsWith(path));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -114,10 +122,15 @@ beforeEach(() => {
   me = { ...me, autoPublish: true, epoch: 3 };
   preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
   previewFails = false;
+  firstPublish = false;
+  onExport = undefined;
+  publishedPosts = [];
+  scannedDrafts = [];
   openedLinks = [];
   storage = new Map([['siyuan-publish:device:v1', JSON.stringify({ origin: 'https://share.example.test', device })]]);
   vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => { storage.set(key, value); } });
+  vi.stubGlobal('window', { siyuan: { config: { lang: 'zh_CN' } } });
   vi.stubGlobal('document', { createElement: () => {
     const link = new host.Element();
     openedLinks.push(link);
@@ -126,11 +139,12 @@ beforeEach(() => {
   host.request.mockImplementation(async (url, options) => {
     if (String(url).endsWith('/api/device/me')) return Response.json({ code: 0, data: me });
     if (String(url).endsWith('/api/publish/preview')) {
-      return previewFails ? Response.json({ code: 'INVALID_MANIFEST' }, { status: 400 }) : Response.json({ code: 0, data: preview });
+      return previewFails ? Response.json({ code: 'INVALID_MANIFEST' }, { status: 400 })
+        : Response.json({ code: 0, data: { ...preview, firstPublish } });
     }
     const form = callsTo('/api/publish/jobs')[0]?.[1]?.body as FormData;
     const { jobId } = JSON.parse(((options?.body instanceof FormData ? options.body : form).get('manifest')) as string);
-    return Response.json({ code: 0, data: { jobId, state: 'done', posts: [] } });
+    return Response.json({ code: 0, data: { jobId, state: 'done', posts: publishedPosts } });
   });
   const TestPlugin = SiyuanPublish as unknown as new () => typeof plugin;
   plugin = new TestPlugin();
@@ -282,7 +296,7 @@ it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博�
   host.dialogs.at(-1)!.click('[data-cancel]');
   await vi.waitFor(() => expect(plugin.blogBusy).toBe(false));
 
-  // 手动发布设备没有接管差异确认；「发到博客」面板就是上传前唯一的确认点。
+  // 已首发的目录仍可在「发到博客」面板里确认后直接发布。
   me.autoPublish = false;
   const blogEntry = menuItems.find((item) => item.label === '发到博客');
   expect(blogEntry).toBeDefined();
@@ -295,8 +309,9 @@ it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博�
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
   blogDialog.element.querySelector('[data-blog-confirm]')!.click();
   await vi.waitFor(() => expect(callsTo('/api/publish/jobs')).toHaveLength(1));
-  // 手动设备直接上传，不应再请求接管差异。
-  expect(callsTo('/api/publish/preview')).toHaveLength(1);
+  // 已首发的手动设备只查询范围状态，不再弹出接管确认。
+  expect(callsTo('/api/publish/preview')).toHaveLength(2);
+  expect(host.dialogs.at(-1)).toBe(blogDialog);
   await vi.waitFor(() => expect(plugin.blogBusy).toBe(false));
 
   const notebookItems: { label: string; click: () => void }[] = [];
@@ -313,7 +328,7 @@ it('确认前保持忙碌并阻止重复发布，逐组展示标题，确认后�
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
   expect(JSON.parse(storage.get('siyuan-publish:device:v1')!)).not.toHaveProperty('jobId');
   await plugin.publishTree(target);
-  expect(callsTo('/api/device/me')).toHaveLength(1);
+  expect(callsTo('/api/device/me')).toHaveLength(2);
   const dialog = host.dialogs[0]!;
   const sections = dialog.nodes.get('[data-preview]')!.children;
   expect(sections.map((section) => section.children[0]!.textContent)).toEqual(['新增 1 篇', '修改 1 篇', '撤下 1 篇']);
@@ -324,7 +339,9 @@ it('确认前保持忙碌并阻止重复发布，逐组展示标题，确认后�
   expect(storage.get(epochKey)).toBe('3');
   expect(plugin.blogBusy).toBe(false);
   expect(dialog.destroyed).toBe(true);
-  const upload = callsTo('/api/publish/jobs')[0]![1]!.body as FormData;
+  const [url, request] = callsTo('/api/publish/jobs')[0]!;
+  expect(new URL(String(url)).searchParams.get('previewEpoch')).toBe('3');
+  const upload = request!.body as FormData;
   const manifest = JSON.parse(upload.get('manifest') as string);
   expect(JSON.parse(callsTo('/api/publish/preview')[0]![1]!.body as string))
     .toEqual({ target: manifest.target, documents: manifest.documents });
@@ -349,13 +366,95 @@ it.each(['cancel', 'close', 'unload'])('%s 结束确认时不上传、不记录�
   expect(plugin.blogBusy).toBe(false);
 });
 
-it.each(['same-epoch', 'manual-device'])('%s 时直接上传，无需预览', async (mode) => {
+it.each(['same-epoch', 'manual-device'])('%s 时已发布的目录直接上传，无需确认', async (mode) => {
   if (mode === 'same-epoch') storage.set(epochKey, '3');
   else me.autoPublish = false;
   await plugin.publishTree(target);
-  expect(callsTo('/api/publish/preview')).toHaveLength(0);
+  expect(callsTo('/api/publish/preview')).toHaveLength(1);
   expect(host.dialogs).toHaveLength(0);
   expect(callsTo('/api/publish/jobs')).toHaveLength(1);
+});
+
+it('手动设备首发列出发布项和跳过原因，取消后重试才上传同一清单', async () => {
+  me.autoPublish = false;
+  firstPublish = true;
+  preview = { epoch: 3, added: [entry], modified: [], withdrawn: [] };
+  scannedDrafts = [
+    { id: '20261204120000-doc0002', title: '草稿', path: '/draft.sy', draft: true, ownDraft: true },
+    { id: '20261204120000-doc0003', title: '草稿子篇', path: '/draft/child.sy', draft: true, ownDraft: false },
+  ];
+  const start = async (dialogCount: number) => {
+    const item = host.dialogs[dialogCount - 1]!;
+    const sections = item.nodes.get('[data-preview]')!.children;
+    return sections.map((section) => section.children[1]!.children.map(({ textContent }) => textContent));
+  };
+  const canceled = plugin.publishTree(target);
+  await vi.waitFor(() => expect(host.dialogs).toHaveLength(1));
+  expect(await start(1)).toEqual([['笔记'], ['草稿（已标记为博客草稿）', '草稿子篇（上级文档是博客草稿）']]);
+  host.dialogs[0]!.click('[data-cancel]');
+  await canceled;
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+  expect(storage.has(epochKey)).toBe(false);
+  expect(JSON.parse(storage.get('siyuan-publish:device:v1')!)).not.toHaveProperty('jobId');
+
+  const confirmed = plugin.publishTree(target);
+  await vi.waitFor(() => expect(host.dialogs).toHaveLength(2));
+  expect(await start(2)).toEqual(await start(1));
+  host.dialogs[1]!.click('[data-confirm]');
+  await confirmed;
+  expect(callsTo('/api/publish/jobs')).toHaveLength(1);
+  const form = callsTo('/api/publish/jobs')[0]![1]!.body as FormData;
+  const { target: scope, documents } = JSON.parse(form.get('manifest') as string);
+  expect(JSON.parse(callsTo('/api/publish/preview')[1]![1]!.body as string)).toEqual({ target: scope, documents });
+  expect(documents.map(({ title }: { title: string }) => title)).toEqual(['笔记']);
+});
+
+it('站点恢复到首发前时，本地有成功记录也必须确认', async () => {
+  me.autoPublish = false;
+  storage.set(sourceKey, '1');
+  firstPublish = true;
+  preview = { epoch: 3, added: [entry], modified: [], withdrawn: [] };
+  const publishing = plugin.publishTree(target);
+  await vi.waitFor(() => expect(host.dialogs.at(-1)?.options.title).toBe('确认博客首发'));
+  host.dialogs.at(-1)!.click('[data-cancel]');
+  await publishing;
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
+
+it.each([false, true])('旧站未返回首发状态时按本机记录处理：%s', async (knownPublished) => {
+  me.autoPublish = false;
+  firstPublish = undefined;
+  if (knownPublished) storage.set(sourceKey, '1');
+  const publishing = plugin.publishTree(target);
+  if (!knownPublished) {
+    await vi.waitFor(() => expect(host.dialogs.at(-1)?.options.title).toBe('确认博客首发'));
+    host.dialogs.at(-1)!.click('[data-cancel]');
+  }
+  await publishing;
+  expect(callsTo('/api/publish/jobs')).toHaveLength(knownPublished ? 1 : 0);
+});
+
+it('导出期间接管的设备按新轮次显示差异，取消后不上载', async () => {
+  me.autoPublish = false;
+  storage.set(sourceKey, '1');
+  storage.set(epochKey, '3');
+  onExport = () => {
+    me = { ...me, autoPublish: true, epoch: 4 };
+    preview.epoch = 4;
+  };
+  const publishing = plugin.publishTree(target);
+  await vi.waitFor(() => expect(host.dialogs.at(-1)?.options.title).toBe(zh_CN.confirmDeviceTakeover));
+  host.dialogs.at(-1)!.click('[data-cancel]');
+  await publishing;
+  expect(storage.get(epochKey)).toBe('3');
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
+
+it.each([true, false, undefined])('发布提示按成功结果的正文标记计数：%s', async (hasBody) => {
+  me.autoPublish = false;
+  publishedPosts = [{ ...entry, url: '/blog/post', hasBody }];
+  await plugin.publishTree(target);
+  expect(host.showMessage).toHaveBeenLastCalledWith(`已发布 ${hasBody === false ? 0 : 1} 篇文章。`, 6_000);
 });
 
 it('无差异时提示一致、保存轮次并继续发布', async () => {

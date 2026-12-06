@@ -3,9 +3,9 @@ import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, postAliasSchema, shareAccessInputS
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
 import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
-import { preparePostBatch, prepareShareBatch, type PreparedShare } from './publish.js';
+import { hasBlogBody, preparePostBatch, prepareShareBatch, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
-import { PublishSite, SiteError, type BatchPreview, type DocumentShare, type Pairing } from './site.js';
+import { PublishSite, SiteError, type DocumentShare, type Pairing } from './site.js';
 import { exportDocument, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
@@ -305,7 +305,7 @@ export default class SiyuanPublish extends Plugin {
 
   /**
    * 右键「发到博客」：先展示带入的笔记和发布范围，确认后才进入上传流程。
-   * 手动发布设备不会走接管差异确认，这里的面板就是上传前的唯一确认。
+   * 首发和接管仍由批次流程展示实际清单后确认。
    */
   private openBlogFromTree(target: DocTreeTarget) {
     if (target.kind !== 'doc' || this.dialog) return;
@@ -389,7 +389,7 @@ export default class SiyuanPublish extends Plugin {
           say(this.t('publishedLastShare'));
           return;
         }
-        say(this.t('publishedLastBatch', { count: job.posts.length }));
+        say(this.t('publishedLastBatch', { count: job.posts.filter((post) => post.hasBody !== false).length }));
       } catch (error) { say(this.errorText(error)); }
     })();
   }
@@ -403,11 +403,11 @@ export default class SiyuanPublish extends Plugin {
     }
   }
 
-  private confirmTakeover(preview: BatchPreview): Promise<boolean> {
+  private confirmBlogPublish(title: string, groups: { label: string; titles: string[] }[]): Promise<boolean> {
     return new Promise((resolve) => {
       let confirmed = false;
       const events = new AbortController();
-      const dialog = new Dialog({ title: this.t('confirmDeviceTakeover'), width: 'min(540px, 94vw)',
+      const dialog = new Dialog({ title, width: 'min(540px, 94vw)',
         content: `<div class="syp-dialog">
           <div class="syp-preview" data-preview></div>
           <div class="syp-actions">
@@ -423,11 +423,6 @@ export default class SiyuanPublish extends Plugin {
         } });
       this.takeoverDialog = dialog;
       const content = dialog.element.querySelector<HTMLElement>('[data-preview]')!;
-      const groups = [
-        { label: this.t('added'), titles: preview.added.map((entry) => entry.title) },
-        { label: this.t('modified'), titles: preview.modified.map((entry) => `${entry.currentTitle} → ${entry.title}`) },
-        { label: this.t('withdrawn'), titles: preview.withdrawn.map((entry) => entry.title) },
-      ];
       for (const { label, titles } of groups) {
         const section = document.createElement('section');
         section.className = 'syp-section';
@@ -466,11 +461,12 @@ export default class SiyuanPublish extends Plugin {
       const scanned = scanBlogTree(await fetchBlogTree(target.notebookId, this.transport), root.path);
       if (!scanned.length) throw new Error(this.t('documentRootNotConfirmed'));
       const docs = scanned.filter((doc) => !doc.draft);
-      const skipped = scanned.length - docs.length;
+      const drafts = scanned.filter((doc) => doc.draft);
+      const skipped = drafts.length;
       const order = await fetchBlogSiblingOrder(target.notebookId, docs, this.transport);
       const site = new PublishSite(origin, this.transport);
       // 先确认设备仍有效再导出：撤销后不必等整棵树导完才报错。
-      const me = await site.getDevice(device);
+      await site.getDevice(device);
       const sources = [];
       for (const [index, doc] of docs.entries()) {
         showMessage(this.t('exportProgress', { current: index + 1, total: docs.length, title: doc.title }));
@@ -485,30 +481,77 @@ export default class SiyuanPublish extends Plugin {
         throw new Error(this.t('articleAddressInvalid'));
       }
       const batch = await preparePostBatch(sources, alias ? { ...root, alias } : root, device);
+      // 导出可能耗时，接管状态须以导出后的设备和站点为准。
+      const me = await site.getDevice(device);
       const epochKey = takeoverEpochKey(device.deviceId);
-      if (me.autoPublish && localStorage.getItem(epochKey) !== String(me.epoch)) {
-        const preview = await site.previewBatch(device, batch.manifest);
-        // 读取状态后若又切换了设备，当前差异已过期，留待重新发布确认。
-        if (preview.epoch !== me.epoch) throw new Error(this.t('takeoverDeviceChanged'));
-        if (preview.added.length || preview.modified.length || preview.withdrawn.length) {
-          if (!await this.confirmTakeover(preview)) {
-            showMessage(this.t('publishCanceled'));
-            return;
-          }
-        } else {
-          showMessage(this.t('siteMatchesDevice'));
-        }
-        localStorage.setItem(epochKey, String(me.epoch));
+      const takeover = me.autoPublish && localStorage.getItem(epochKey) !== String(me.epoch);
+      const sourceKey = `siyuan-publish:blog-published:${origin}:${device.deviceId}:${root.notebookId}:${root.path}`;
+      const knownPublished = localStorage.getItem(sourceKey) === '1';
+      const preview = await site.previewBatch(device, batch.manifest);
+      // 站点可能已恢复到首发前。本机记录只兼容未返回首发状态的旧站。
+      const firstPublish = preview.firstPublish ?? !knownPublished;
+      if (preview.epoch !== me.epoch) throw new Error(this.t('takeoverDeviceChanged'));
+      const groups = [];
+      const zh = /^zh/i.test(globalThis.window?.siyuan?.config?.lang ?? '');
+      const articles = firstPublish ? sources.filter(hasBlogBody) : [];
+      if (firstPublish) {
+        const articleIds = new Set(articles.map((source) => source.documentId));
+        const folders = sources.filter((source) => !articleIds.has(source.documentId));
+        groups.push(
+          { label: zh ? '将发布' : 'Will publish', titles: articles.map((doc) => doc.title) },
+          ...(folders.length ? [{ label: zh ? '仅作目录（无正文）' : 'Directory only (no article body)',
+            titles: folders.map((doc) => doc.title) }] : []),
+          { label: zh ? '将跳过' : 'Will skip', titles: drafts.map((doc) => {
+            const reason = doc.ownDraft ? (zh ? '已标记为博客草稿' : 'Marked as a blog draft')
+              : (zh ? '上级文档是博客草稿' : 'An ancestor is a blog draft');
+            const title = doc.title || this.t('untitledDocument');
+            return zh ? `${title}（${reason}）` : `${title} (${reason})`;
+          }) },
+        );
       }
+      if (takeover && (preview.added.length || preview.modified.length || preview.withdrawn.length)) {
+        groups.push(
+          { label: this.t('added'), titles: preview.added.map((entry) => entry.title) },
+          { label: this.t('modified'), titles: preview.modified.map((entry) => `${entry.currentTitle} → ${entry.title}`) },
+          { label: this.t('withdrawn'), titles: preview.withdrawn.map((entry) => entry.title) },
+        );
+      } else if (firstPublish && preview.withdrawn.length) {
+        // 重叠来源已有文章时，首发也必须明确显示会撤下的旧文。
+        groups.push({ label: this.t('withdrawn'), titles: preview.withdrawn.map((entry) => entry.title) });
+      }
+      if (groups.length) {
+        const title = firstPublish ? (zh ? '确认博客首发' : 'Review first blog publication') : this.t('confirmDeviceTakeover');
+        if (!await this.confirmBlogPublish(title, groups)) {
+          showMessage(this.t('publishCanceled'));
+          return;
+        }
+        if ((await site.getDevice(device)).epoch !== me.epoch) {
+          throw new Error(this.t('takeoverDeviceChanged'));
+        }
+      } else if (takeover) {
+        showMessage(this.t('siteMatchesDevice'));
+      }
+      const current = this.session.current;
+      if (current.origin !== origin || current.device !== device) throw new Error(this.t('takeoverDeviceChanged'));
       this.session.track(batch.jobId);
       showMessage(this.t('uploadingContent'));
-      await site.submitShare(device, batch);
+      await site.submitShare(device, batch, preview.epoch);
+      // 站点拒绝旧轮次的任务时，不把这次预览记为已完成接管确认。
+      if (takeover) localStorage.setItem(epochKey, String(me.epoch));
       const end = Date.now() + 120_000;
       while (Date.now() < end) {
         const result = await site.getJob(device, batch.jobId);
         if (result.state === 'done' && 'posts' in result) {
+          // 旧站不返回正文标记时，只对它确认处理成功的文档做本地判定。
+          const legacyPosts = new Set(result.posts.filter((post) => post.hasBody === undefined).map((post) => post.documentId));
+          const count = result.posts.filter((post) => post.hasBody).length +
+            sources.filter((source) => legacyPosts.has(source.documentId) && hasBlogBody(source)).length;
+          // 不把空批次、只有目录或部分成功记成首发完成，重试仍可核对名单。
+          if (!knownPublished && (!firstPublish || (count && result.posts.length === sources.length))) {
+            try { localStorage.setItem(sourceKey, '1'); } catch { /* 缓存失败不影响已上线的结果。 */ }
+          }
           showMessage(this.t(skipped ? 'publishedDocumentsWithDrafts' : 'publishedDocuments',
-            { count: result.posts.length, skipped }), 6_000);
+            { count, skipped }), 6_000);
           return;
         }
         if (result.state === 'failed') throw new SiteError(result.errorCode);
@@ -824,7 +867,7 @@ export default class SiyuanPublish extends Plugin {
             link.value = 'shareUrl' in result ? result.shareUrl : '';
             // 自动查询的是历史任务，文案不能说得像刚刚发布了当前文档。
             say(once ? this.t('previousResultRestored') : 'posts' in result
-              ? this.t('publishedDocuments', { count: result.posts.length })
+              ? this.t('publishedDocuments', { count: result.posts.filter((post) => post.hasBody !== false).length })
               : this.t(update ? 'shareUpdated' : 'publishSucceeded'));
             void refreshShares();
             return;

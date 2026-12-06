@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
 import type { Device } from './site.js';
 import { SiteError } from './site.js';
@@ -76,6 +77,33 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
 export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string;
   /** 作者为该文档手动指定的文章地址；整棵树只有当前文档生效。 */
   alias?: string };
+
+// 与服务端 blogBodyMetadata 对齐思源常见导出：空占位只作目录，图片、分隔线和图表仍算正文。
+// shortcut: 客户端仅判断本地导出，站点清洗规则变更时需同步核对；长期应共用正文判定。
+export function hasBlogBody(source: Pick<SourceDocument, 'html' | 'assets'>): boolean {
+  const stack: DefaultTreeAdapterTypes.ChildNode[] = [...parseFragment(source.html).childNodes];
+  const files = new Set(source.assets.map(({ path }) => path));
+  const nonBody = /^(?:script|style|textarea|option|xmp|noscript|iframe|object|embed|form|input|button|select|svg|math|template)$/;
+  while (stack.length) {
+    const node = stack.pop()!;
+    if ('value' in node && /[^\s​-‍﻿]/u.test(node.value)) return true;
+    if (!('tagName' in node) || nonBody.test(node.tagName)) continue;
+    const attrs = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
+    if (attrs.class?.split(/\s+/).some((name) => /^(?:protyle-attr|protyle-icons|protyle-action__(?!language$)[-\w]+)$/.test(name)) ||
+        attrs['data-type']?.split(/\s+/).includes('tag')) continue;
+    if (node.tagName === 'hr' || attrs['data-content']) return true;
+    if (node.tagName === 'img' && attrs.src) {
+      const address = attrs.src.replace(/[\t\r\n]/g, '').trim();
+      if (/^https?:\/\//i.test(address) && URL.canParse(address)) return true;
+      try {
+        const path = address.replace(/^\.\//, '').split(/[?#]/, 1)[0]!;
+        if (path.startsWith('assets/') && files.has(path.split('/').map(decodeURIComponent).join('/'))) return true;
+      } catch { /* 无效附件地址不会成为公开正文。 */ }
+    }
+    for (const child of node.childNodes) stack.push(child);
+  }
+  return false;
+}
 
 const maxFiles = 2000;
 const maxUpload = 256 * 1024 * 1024;

@@ -12,6 +12,8 @@ import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.
 
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
+const previewEpochSchema = z.string().regex(/^(0|[1-9]\d*)$/).transform(Number)
+  .refine(Number.isSafeInteger).optional();
 type Job = { jobId: string; state: string; digest: string | null };
 type JobStatus = Job & { publicationId: string | null; revisionId: string | null; shortId: string | null;
   resultJson: string | null; errorCode: string | null; errorMessage: string | null };
@@ -52,7 +54,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
 
   app.register(async (routes) => {
     routes.addContentTypeParser('multipart/form-data', (_request, payload, done) => done(null, payload));
-    routes.post('/api/publish/jobs', async (request, reply) => {
+    routes.post<{ Querystring: { previewEpoch?: unknown } }>('/api/publish/jobs', async (request, reply) => {
       const auth = requireDevice(request, reply);
       if (auth.error) return auth.error;
       const { deviceId } = auth;
@@ -65,6 +67,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       }
       const key = keySchema.optional().safeParse(request.headers['idempotency-key']);
       if (!key.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '幂等键格式无效。');
+      const previewEpoch = previewEpochSchema.safeParse(request.query.previewEpoch);
+      if (!previewEpoch.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '预览轮次格式无效。');
 
       // 先清理超出保留数的历史；仍不足时拒绝受理，线上版本不受影响（D66、D91）。
       if (await freeSpace(dataDir) < retention.minFreeSpace) {
@@ -92,16 +96,20 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           if (existing?.digest === digest) return { job: existing };
           const destination = join(root, jobId);
           if (existing || byId.get(jobId) || existsSync(destination)) return {};
+          const epoch = (siteEpoch.get() as number | undefined) ?? 0;
+          // 校验和入队在同一事务里，避免上传期间切换设备让旧预览以新轮次受理。
+          // 未发送预览轮次的旧客户端仍由服务端在受理时盖章（DESIGN 6.4）。
+          if (previewEpoch.data !== undefined && previewEpoch.data !== epoch) return { stale: true };
           const now = Date.now();
           // 先使完整目录可用再提交队列；事务失败由外层清除已经改名的目录。
-          // 手动发布不信任清单里的 epoch，由服务端在受理时盖当前值（DESIGN 6.4）。
-          insert.run(jobId, deviceId, (siteEpoch.get() as number | undefined) ?? 0, manifest.baseRevisionId,
+          insert.run(jobId, deviceId, epoch, manifest.baseRevisionId,
             manifest.sourceUpdatedAt, digest, `uploads/${jobId}`, now, now, key.data ?? null);
           renameSync(staging, destination);
           moved = destination;
           return { job: { jobId, state: 'queued', digest } };
         }).immediate();
         if (result.auth) return authFailure(request, reply, result.auth.status);
+        if (result.stale) return fail(request, reply, 409, 'EPOCH_STALE', '自动发布设备已切换，请重新发布。');
         if (!result.job) return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务 ID 或幂等键已用于另一条请求。');
         committed = true;
         startJobs();

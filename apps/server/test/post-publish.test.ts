@@ -52,7 +52,7 @@ function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; root
   };
 }
 
-function upload(manifestValue: ReturnType<typeof manifest>) {
+function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: number) {
   const boundary = `publish-test-${randomUUID()}`;
   const payload = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifestValue)}\r\n`),
@@ -62,7 +62,7 @@ function upload(manifestValue: ReturnType<typeof manifest>) {
     ]),
     Buffer.from(`--${boundary}--\r\n`),
   ]);
-  return app.inject({ method: 'POST', url: api, headers: {
+  return app.inject({ method: 'POST', url: previewEpoch === undefined ? api : `${api}?previewEpoch=${previewEpoch}`, headers: {
     'content-type': `multipart/form-data; boundary=${boundary}`, authorization: device.authorization,
   }, payload });
 }
@@ -151,7 +151,9 @@ async function publish(docs: readonly Doc[], treePath = `/${rootId}`, documentId
   }
   const batch = manifest(docs, { treePath, documentId });
   expect((await upload(batch)).statusCode).toBe(202);
-  expect((await finished(batch.jobId)).state).toBe('done');
+  const result = await finished(batch.jobId);
+  expect(result.state).toBe('done');
+  return result;
 }
 
 /** 按提交顺序取某篇文章的全部版本 ID。 */
@@ -179,12 +181,18 @@ it('博客首页空状态和没有内容的根目录均可打开', async () => {
 
 it('目录沿用同级次序，空父文档只作目录，文章展示子文档与前后篇', async () => {
   root('one', `/${rootId}`, '阅读目录', 0);
-  await publish([
+  const result = await publish([
     { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
     { ...docs[1]!, text: '&nbsp;', treePath: `/${rootId}/${childId}`, siblingOrder: 1 },
     { ...docs[2]!, treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 },
     { id: outsideId, title: '从这里开始', hpath: '/技术笔记/从这里开始', text: '导读',
       treePath: `/${rootId}/${outsideId}`, siblingOrder: 0 },
+  ]);
+  expect(result.posts).toEqual([
+    expect.objectContaining({ documentId: rootId, hasBody: true }),
+    expect.objectContaining({ documentId: childId, hasBody: false }),
+    expect.objectContaining({ documentId: grandId, hasBody: true }),
+    expect.objectContaining({ documentId: outsideId, hasBody: true }),
   ]);
   const directory = load((await app.inject('/blog/roots/one')).body);
   expect(directory('main li a').map((_, a) => directory(a).attr('href')).get()).toEqual([
@@ -192,6 +200,8 @@ it('目录沿用同级次序，空父文档只作目录，文章展示子文档�
   ]);
   expect(directory('main li ul li ul').text()).toContain('小节');
   expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(404);
+  const home = load((await app.inject('/')).body);
+  expect(home(`.blog-recent a[href="/blog/${childId}"]`).length).toBe(0);
   const parent = load((await app.inject(`/blog/${rootId}`)).body);
   expect(parent('nav[aria-label="子文档"]').text()).toContain('第一章');
   const next = load((await app.inject(`/blog/${outsideId}`)).body);
@@ -215,7 +225,7 @@ it('整棵子树发布后逐篇生成文章，地址暂用文档 ID', async () =
   const result = await finished(batch.jobId);
   expect(result.state).toBe('done');
   expect(result.posts).toEqual(docs.map((doc) => ({
-    documentId: doc.id, alias: doc.id, revisionId: expect.any(String), url: expect.stringMatching(new RegExp(`/blog/${doc.id}$`)),
+    documentId: doc.id, alias: doc.id, hasBody: true, revisionId: expect.any(String), url: expect.stringMatching(new RegExp(`/blog/${doc.id}$`)),
   })));
   expect(posts()).toEqual([
     { documentId: rootId, alias: rootId, status: 'active', withdrawnAt: null, title: '技术笔记', revisionState: 'active' },
@@ -235,7 +245,7 @@ it('父目录草稿后再次发布，子树文章撤下，根文档自己的文�
   expect((await upload(second)).statusCode).toBe(202);
   const result = await finished(second.jobId);
   expect(result.state).toBe('done');
-  expect(result.posts).toEqual([{ documentId: rootId, alias: rootId, revisionId: expect.any(String), url: expect.any(String) }]);
+  expect(result.posts).toEqual([{ documentId: rootId, alias: rootId, hasBody: true, revisionId: expect.any(String), url: expect.any(String) }]);
   const rows = posts();
   expect(rows.find((row) => row.documentId === childId)).toMatchObject({ status: 'withdrawn', revisionState: 'withdrawn' });
   expect(rows.find((row) => row.documentId === grandId)).toMatchObject({ status: 'withdrawn' });
@@ -571,6 +581,69 @@ function preview(docs: readonly Doc[], treePath = `/${rootId}`) {
     authorization: device.authorization, 'content-type': 'application/json',
   }, payload: JSON.stringify({ target, documents }) });
 }
+
+it('预览只读，目录首发成功后保留范围记录，整本笔记本仍需首发确认', async () => {
+  root('one', `/${rootId}`, '阅读目录', 0);
+  const articles = [
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+  ];
+  const staged = await preview(articles);
+  expect(staged.statusCode).toBe(200);
+  expect(staged.json().data).toMatchObject({ firstPublish: true, added: [
+    expect.objectContaining({ documentId: rootId }), expect.objectContaining({ documentId: childId }),
+  ] });
+  expect((await app.inject('/')).body).toContain('还没有发布文章');
+  expect((await app.inject(`/blog/${rootId}`)).statusCode).toBe(404);
+  expect((await preview(articles)).json().data.firstPublish).toBe(true);
+
+  await publish(articles);
+  for (const { id, text } of articles) {
+    expect((await app.inject('/')).body).toContain(`/blog/${id}`);
+    const reader = await app.inject(`/blog/${id}`);
+    expect(reader.statusCode).toBe(200);
+    expect(reader.body).toContain(text);
+  }
+  expect((await app.inject(`/blog/${grandId}`)).statusCode).toBe(404);
+  expect((await preview(articles)).json().data.firstPublish).toBe(false);
+  expect((await preview(articles, '/')).json().data.firstPublish).toBe(true);
+  await publish([]);
+  expect((await preview(articles)).json().data.firstPublish).toBe(false);
+});
+
+it('首发只有目录节点或部分文章写入时，重试仍需确认', async () => {
+  const folder = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0, body: '<p>&nbsp;</p>' };
+  const child = { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 };
+  await publish([folder]);
+  expect((await preview([folder])).json().data.firstPublish).toBe(true);
+
+  // 同批第二篇占用其他文章的别名时，仍保留正常写入的第一篇。
+  await publish([{ id: outsideId, title: '范围外文章', hpath: '/范围外文章', text: '正文',
+    treePath: `/${outsideId}`, siblingOrder: 0, alias: 'occupied' }], `/${outsideId}`, outsideId);
+  const article = { ...docs[2]!, treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 };
+  await publish([child, { ...article, alias: 'occupied' }]);
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(200);
+  expect((await app.inject(`/blog/${grandId}`)).statusCode).toBe(404);
+  expect((await preview([child, article])).json().data.firstPublish).toBe(true);
+});
+
+it('预览后切换设备时拒绝旧轮次，当前轮次和旧客户端仍可发布', async () => {
+  const article = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 };
+  textById.set(rootId, article.text);
+  const before = (await preview([article])).json().data.epoch as number;
+  // 模拟上传被受理前发生设备切换，原设备仍有手动发布权限。
+  db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, ?, ?)').run(before + 1, addDevice().id);
+  const rejected = await upload(manifest([article], { treePath: article.treePath }), before);
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().code).toBe('EPOCH_STALE');
+  expect((await app.inject(`/blog/${rootId}`)).statusCode).toBe(404);
+
+  const current = manifest([article], { treePath: article.treePath });
+  expect((await upload(current, before + 1)).statusCode).toBe(202);
+  expect((await finished(current.jobId)).state).toBe('done');
+  expect((await app.inject(`/blog/${rootId}`)).statusCode).toBe(200);
+  await publish([article]);
+});
 
 it('接管预览按当前版本列出新增、修改与撤下，未授权不可读取', async () => {
   const tree: Doc[] = [

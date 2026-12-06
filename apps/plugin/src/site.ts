@@ -1,4 +1,4 @@
-import type { PublishManifest } from '@siyuan-publish/shared';
+import { postAliasSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError } from './message-error.js';
 import type { PreparedShare } from './publish.js';
@@ -9,10 +9,10 @@ const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
 export type Device = { deviceId: string; deviceToken: string };
 export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number };
 export type PreviewEntry = { documentId: string; title: string; alias: string };
-export type BatchPreview = { epoch: number; added: PreviewEntry[];
+export type BatchPreview = { epoch: number; firstPublish?: boolean; added: PreviewEntry[];
   modified: (PreviewEntry & { currentTitle: string })[]; withdrawn: PreviewEntry[] };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
-export type PostResult = { documentId: string; alias: string; url: string };
+export type PostResult = { documentId: string; alias: string; url: string; hasBody?: boolean };
 export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
 export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean };
@@ -97,13 +97,15 @@ export class PublishSite {
   }
 
   async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>): Promise<BatchPreview> {
-    const { epoch, added, modified, withdrawn } = await this.request('/api/publish/preview', {
+    const { epoch, firstPublish, added, modified, withdrawn } = await this.request('/api/publish/preview', {
       method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
       body: JSON.stringify({ target, documents }),
     });
     if (!Number.isSafeInteger(epoch) || (epoch as number) < 0 ||
+      (firstPublish !== undefined && typeof firstPublish !== 'boolean') ||
       !Array.isArray(added) || !Array.isArray(modified) || !Array.isArray(withdrawn)) throw new SiteError('INVALID_RESPONSE');
-    return { epoch: epoch as number, added: added.map((entry: unknown) => this.parsePreviewEntry(entry)),
+    return { epoch: epoch as number, ...(typeof firstPublish === 'boolean' ? { firstPublish } : {}),
+      added: added.map((entry: unknown) => this.parsePreviewEntry(entry)),
       modified: modified.map((entry: unknown) => {
         const parsed = this.parsePreviewEntry(entry);
         const { currentTitle } = entry as Record<string, unknown>;
@@ -122,11 +124,12 @@ export class PublishSite {
     return { documentId, title, alias };
   }
 
-  async submitShare(device: Device, { jobId, form }: PreparedShare) {
-    // 断网或服务端暂时不可达时自动重试；同一 jobId 与幂等键保证不会产生第二个任务。
+  async submitShare(device: Device, { jobId, form }: PreparedShare, previewEpoch?: number) {
+    const path = previewEpoch === undefined ? '/api/publish/jobs' : `/api/publish/jobs?previewEpoch=${previewEpoch}`;
+    // 断网重试沿用同一任务和预览轮次，不能用新轮次重放旧清单。
     for (let attempt = 0; ; attempt++) {
       try {
-        const data = await this.request('/api/publish/jobs', { method: 'POST', body: form,
+        const data = await this.request(path, { method: 'POST', body: form,
           headers: { ...this.authorization(device), 'idempotency-key': jobId }, signal: AbortSignal.timeout(120_000) });
         if (data.jobId !== jobId) throw new SiteError('INVALID_RESPONSE');
         return;
@@ -203,12 +206,13 @@ export class PublishSite {
     if (state === 'done' && Array.isArray(posts)) {
       // 地址必须是本站 /blog/<alias>，避免把设备凭据之外的数据当成结果。
       const parsed = posts.map((entry: unknown) => {
-        const { documentId, alias, url } = (entry ?? {}) as Record<string, unknown>;
+        const { documentId, alias, url, hasBody } = (entry ?? {}) as Record<string, unknown>;
         const link = typeof url === 'string' ? URL.parse(url, this.origin) : undefined;
-        if (typeof documentId !== 'string' || typeof alias !== 'string' ||
-            link?.origin !== this.origin || link.pathname !== `/blog/${alias}` ||
+        if (typeof documentId !== 'string' || typeof alias !== 'string' || !postAliasSchema.safeParse(alias).success ||
+            (hasBody !== undefined && typeof hasBody !== 'boolean') ||
+            link?.origin !== this.origin || link.pathname !== `/blog/${encodeURIComponent(alias)}` ||
             link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
-        return { documentId, alias, url: link.href };
+        return { documentId, alias, url: link.href, ...(typeof hasBody === 'boolean' ? { hasBody } : {}) };
       });
       return { state, posts: parsed };
     }

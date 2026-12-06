@@ -23,7 +23,7 @@ export function postRevisionDigest(doc: DigestSource): string {
 }
 
 export type PostDiffItem = { documentId: string; title: string; alias: string; currentTitle?: string };
-export type PostDiff = { added: PostDiffItem[]; modified: PostDiffItem[]; withdrawn: PostDiffItem[] };
+export type PostDiff = { firstPublish: boolean; added: PostDiffItem[]; modified: PostDiffItem[]; withdrawn: PostDiffItem[] };
 type CurrentPost = { documentId: string; alias: string; hpath: string; treePath: string | null;
   title: string; revisionDigest: string };
 
@@ -66,5 +66,11 @@ export function computePostDiff(db: AppDatabase, target: PublishTarget,
   }
   const withdrawn = [...current.values()].filter((row) => !proposed.has(row.documentId))
     .map((row) => ({ documentId: row.documentId, title: row.title, alias: row.alias }));
-  return { added, modified, withdrawn };
+  // 发布历史按批次目标判定；重叠根、后来撤下的文章都不改变该范围的首发状态。
+  // 旧任务没有范围记录，升级后对该范围保守地再确认一次。
+  const published = target.treePath !== undefined && db.prepare(`SELECT 1 FROM publish_jobs
+    WHERE state = 'done' AND result_json IS NOT NULL
+      AND json_extract(result_json, '$.blogSource.notebookId') = ?
+      AND json_extract(result_json, '$.blogSource.path') = ? LIMIT 1`).get(target.notebookId, target.treePath);
+  return { firstPublish: !published, added, modified, withdrawn };
 }
