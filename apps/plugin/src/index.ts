@@ -19,6 +19,18 @@ const defaultSite = typeof __DEFAULT_SITE__ === 'string' ? __DEFAULT_SITE__ : ''
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
+// 首页只做入口目录，和发布设置面板分开渲染，避免两套界面互相遮挡。
+const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
+  <section class="syp-section" data-home aria-label="${t('publishHome')}">
+    <p class="syp-document" data-home-document></p>
+    <nav class="syp-actions" aria-label="${t('publishHome')}">
+      <button class="b3-button b3-button--outline" data-home-action="share" type="button">${t('share')}</button>
+      <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${t('blogRoot')}</button>
+      <button class="b3-button b3-button--outline" data-home-action="published" type="button">${t('published')}</button>
+    </nav>
+    <button class="b3-button b3-button--text" data-home-settings type="button">${t('publishSettings')}</button>
+  </section>
+</div>`;
 const markup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
   <form class="syp-row" data-field="settings">
     <label for="syp-site">${t('siteAddress')}</label>
@@ -59,6 +71,7 @@ const markup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
 </div>`;
 
 type DocumentTarget = { id: string; notebookId: string; title: string };
+type PublishHomeAction = 'share' | 'blog' | 'published';
 function documentTarget(editor: NonNullable<ReturnType<typeof getActiveEditor>>['protyle'] | undefined, untitledTitle: string): DocumentTarget | undefined {
   if (!editor) return;
   const { block, notebookId, title } = editor;
@@ -90,6 +103,7 @@ export default class SiyuanPublish extends Plugin {
 
   onload() {
     this.addTopBar({ id: 'siyuan-publish', title: this.t(labelKey), icon: 'iconPublish', callback: () => this.openForCurrentDocument(), position: 'right' });
+    // 首页聚合日常入口，设置仍可通过命令面板的「发布当前文档」打开。
     // 显式使用当前语言的命令名称，让宿主菜单与命令面板共用同一份文案。
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
       this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
@@ -98,15 +112,42 @@ export default class SiyuanPublish extends Plugin {
     this.eventBus.on('open-menu-doctree', (event) => {
       const target = docTreeTarget(event.detail);
       if (!target) return;
+      if (target.kind === 'doc') {
+        // 单篇入口：先带入所选笔记打开面板，确认后才上传；
+        // 旧「发布到博客（含子文档）」整树流程保留在下面，两个入口语义不同。
+        event.detail.menu.addItem({ label: this.t('share'), icon: 'iconShare',
+          click: () => this.shareFromTree(target) });
+        event.detail.menu.addItem({ label: this.t('publishToBlog'), icon: 'iconUpload',
+          click: () => this.openBlogFromTree(target) });
+      }
       event.detail.menu.addItem({ label: this.t('setBlogRoot'), icon: 'iconFile', click: () => void this.addBlogRoot(target) });
       event.detail.menu.addItem({ label: this.t('publishBlogTree'), icon: 'iconUpload',
         click: () => void this.publishTree(target) });
       if (target.kind !== 'doc') return;
-      // 菜单先出现，草稿状态异步补齐后再追加切换项。
-      void readDraft(target.id, this.transport).then((draft) => {
-        event.detail.menu.addItem({ label: this.t(draft ? 'unmarkBlogDraft' : 'markBlogDraft'), icon: 'iconEdit',
-          click: () => void this.toggleDraft(target.id, !draft) });
-      }).catch(() => undefined);
+      // 思源只在事件同步阶段生成菜单 DOM，草稿状态稍后回填到已绑定的菜单项。
+      let draft: boolean | undefined;
+      let item: HTMLElement | undefined;
+      const updateItem = (labelKey: MessageKey, disabled: boolean) => {
+        if (!item) return;
+        const label = item.querySelector('.b3-menu__label');
+        if (label) label.textContent = this.t(labelKey);
+        if (disabled) item.setAttribute('disabled', '');
+        else item.removeAttribute('disabled');
+      };
+      const read = () => void readDraft(target.id, this.transport).then((value) => {
+        draft = value;
+        updateItem(draft ? 'unmarkBlogDraft' : 'markBlogDraft', false);
+      }).catch((error) => {
+        updateItem('retryBlogDraftRead', false);
+        showMessage(this.errorText(error), 4_000, 'error');
+      });
+      event.detail.menu.addItem({ label: this.t('readingBlogDraft'), icon: 'iconEdit', disabled: true,
+        bind: (element: HTMLElement) => { item = element; },
+        click: () => {
+          if (draft !== undefined) void this.toggleDraft(target.id, !draft);
+          else read();
+        } });
+      read();
     });
   }
 
@@ -139,7 +180,155 @@ export default class SiyuanPublish extends Plugin {
   }
 
   private openForCurrentDocument() {
-    this.open(documentTarget(getActiveEditor()?.protyle, this.t('currentDocument')));
+    this.openHome(documentTarget(getActiveEditor()?.protyle, this.t('currentDocument')));
+  }
+
+  private openHome(target?: DocumentTarget) {
+    if (this.dialog) return;
+    const dialog = new Dialog({ title: this.t('publishHome'), content: homeMarkup((key) => this.t(key)), width: 'min(540px, 94vw)',
+      destroyCallback: () => { this.dialog = undefined; } });
+    this.dialog = dialog;
+    const root = dialog.element;
+    root.querySelector<HTMLElement>('[data-home-document]')!.textContent = target
+      ? this.t('currentDocumentWithTitle', { title: target.title })
+      : this.t('noCurrentDocument');
+    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-home-action]')) {
+      button.onclick = () => this.onHomeAction(button.dataset.homeAction as PublishHomeAction, target);
+    }
+    root.querySelector<HTMLButtonElement>('[data-home-settings]')!.onclick = () => this.switchDialog(() => this.open());
+  }
+
+  /** 切换面板前先销毁当前 Dialog，否则 open() 的重复打开保护会吞掉导航。 */
+  private switchDialog(open: () => void) {
+    this.dialog?.destroy();
+    // 不依赖宿主 destroyCallback 的调用时序，显式清空后再打开下一个面板。
+    this.dialog = undefined;
+    open();
+  }
+
+  private onHomeAction(action: PublishHomeAction, target?: DocumentTarget) {
+    if (action === 'share') {
+      if (!target) { this.switchDialog(() => showMessage(this.t('selectDocumentFromTree'), 4_000)); return; }
+      this.switchDialog(() => this.open(target));
+      return;
+    }
+    if (action === 'blog') {
+      // 首页的「博客目录」是管理入口，统一打开网页后台的博客目录页；
+      // 「设为博客根目录」仍留在文档树右键，避免两种语义混在一个按钮里。
+      this.switchDialog(() => {
+        const { origin } = this.session.current;
+        if (origin) this.openSitePage(origin, '/admin/blog-roots');
+        else showMessage(this.t('saveSiteAddressFirst'), 4_000, 'error');
+      });
+      return;
+    }
+    this.switchDialog(() => this.openPublished());
+  }
+
+  /** 文档树右键的分享入口：先用内核标题补齐 DocumentTarget，再打开单篇发布面板。 */
+  private shareFromTree(target: DocTreeTarget) {
+    if (target.kind !== 'doc') return;
+    void (async () => {
+      let title = this.t('unnamedDocument');
+      try {
+        const { navName } = await resolveBlogRootSource(target, this.transport, this.t('unnamedDocument'));
+        title = navName;
+      } catch {
+        // 标题读取失败不影响分享：面板仍用文档 ID 发布，标题只用于显示。
+      }
+      this.switchDialog(() => this.open({ id: target.id, notebookId: target.notebookId, title }));
+    })();
+  }
+
+  /**
+   * 右键「发到博客」：先展示带入的笔记和发布范围，确认后才进入上传流程。
+   * 手动发布设备不会走接管差异确认，这里的面板就是上传前的唯一确认。
+   */
+  private openBlogFromTree(target: DocTreeTarget) {
+    if (target.kind !== 'doc' || this.dialog) return;
+    const dialog = new Dialog({ title: this.t('publishToBlog'), width: 'min(540px, 94vw)',
+      content: `<div class="syp-dialog">
+        <p class="syp-document" data-blog-document></p>
+        <p data-blog-description>${this.t('blogPublishDescription')}</p>
+        <div class="syp-actions">
+          <button class="b3-button b3-button--outline" data-blog-cancel type="button">${this.t('cancel')}</button>
+          <button class="b3-button" data-blog-confirm type="button">${this.t('publishToBlog')}</button>
+        </div>
+      </div>`,
+      destroyCallback: () => { this.dialog = undefined; } });
+    this.dialog = dialog;
+    const root = dialog.element;
+    const documentLine = root.querySelector<HTMLElement>('[data-blog-document]')!;
+    // 先用文档 ID 兜底显示，标题从内核补齐后再替换。
+    documentLine.textContent = this.t('currentDocumentWithTitle', { title: target.id });
+    void resolveBlogRootSource(target, this.transport, this.t('unnamedDocument')).then(({ navName }) => {
+      if (this.dialog !== dialog) return;
+      documentLine.textContent = this.t('currentDocumentWithTitle', { title: navName });
+    }).catch(() => undefined);
+    root.querySelector<HTMLButtonElement>('[data-blog-cancel]')!.onclick = () => dialog.destroy();
+    root.querySelector<HTMLButtonElement>('[data-blog-confirm]')!.onclick = () => {
+      dialog.destroy();
+      void this.publishTree(target);
+    };
+  }
+
+  private openSitePage(origin: string, path: string) {
+    // 用带 target 的链接交给宿主打开，桌面端会转到系统浏览器。
+    const link = document.createElement('a');
+    link.href = new URL(path, origin).href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+  }
+
+  /**
+   * W1 只提供「本机最近一次发布」的入口，保证首页三个入口都真实可用；
+   * 完整已发布列表、筛选与管理动作属于 W6，不在这里伪造。
+   */
+  private openPublished() {
+    if (this.dialog) return;
+    const dialog = new Dialog({ title: this.t('published'), content: `<div class="syp-dialog">
+      <p class="syp-status" data-published-status role="status" aria-live="polite"></p>
+      <div class="syp-row" data-published-result hidden>
+        <input class="b3-text-field" data-published-link readonly>
+        <button class="b3-button b3-button--outline" data-published-copy type="button">${this.t('copyLink')}</button>
+      </div>
+    </div>`, width: 'min(540px, 94vw)', destroyCallback: () => { this.dialog = undefined; } });
+    this.dialog = dialog;
+    const root = dialog.element;
+    const status = root.querySelector<HTMLElement>('[data-published-status]')!;
+    const result = root.querySelector<HTMLElement>('[data-published-result]')!;
+    const link = root.querySelector<HTMLInputElement>('[data-published-link]')!;
+    const copy = root.querySelector<HTMLButtonElement>('[data-published-copy]')!;
+    const alive = () => this.dialog === dialog;
+    const say = (text: string) => { if (alive()) status.textContent = text; };
+    copy.onclick = async () => {
+      link.select();
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(link.value);
+        else if (!document.execCommand('copy')) throw new Error();
+        say(this.t('linkCopied'));
+      } catch { say(this.t('copySelectedLink')); }
+    };
+    const { origin, device, jobId } = this.session.current;
+    if (!origin || !device) { say(this.t('bindDeviceFirst')); return; }
+    if (!jobId) { say(this.t('noPublishedRecords')); return; }
+    say(this.t('checkingPreviousResult'));
+    void (async () => {
+      try {
+        const job = await new PublishSite(origin, this.transport).getJob(device, jobId);
+        if (!alive()) return;
+        if (job.state === 'failed') { say(this.errorText(new SiteError(job.errorCode))); return; }
+        if (job.state !== 'done') { say(this.t('siteProcessingDocument')); return; }
+        if ('shareUrl' in job) {
+          link.value = job.shareUrl;
+          result.hidden = false;
+          say(this.t('publishedLastShare'));
+          return;
+        }
+        say(this.t('publishedLastBatch', { count: job.posts.length }));
+      } catch (error) { say(this.errorText(error)); }
+    })();
   }
 
   private async toggleDraft(documentId: string, draft: boolean) {
