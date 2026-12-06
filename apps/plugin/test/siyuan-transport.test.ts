@@ -35,6 +35,18 @@ it('用内核明确支持的字节编码转发 JSON 请求体', async () => {
   expect(Buffer.from(proxy.payload, 'base64').toString('utf8')).toBe(body);
 });
 
+it('内核自身接口直连，避免转发丢掉会话 Cookie 被判定 401', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: 'ok' }));
+  const transport = createSiyuanTransport(send, 'http://127.0.0.1:6806');
+  const response = await transport('http://127.0.0.1:6806/api/filetree/getPathByID', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"id":"x"}',
+  });
+  expect(send).toHaveBeenCalledOnce();
+  // 直连时第一个参数是 Request，而不是内核转发路径。
+  expect(send.mock.calls[0]![0]).toBeInstanceOf(Request);
+  expect((await response.json()).code).toBe(0);
+});
+
 it('拒绝内核返回的跳转，不向跳转位置发出请求', async () => {
   const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: { status: 307, body: '' } }));
   const transport = createSiyuanTransport(send);

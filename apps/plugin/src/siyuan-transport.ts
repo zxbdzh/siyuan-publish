@@ -1,8 +1,11 @@
 // 使用思源内核的公开转发接口，让手机和桌面共用一条链路，无需发布站开放跨域授权。
 import { pluginError } from './message-error.js';
-export function createSiyuanTransport(localFetch: typeof fetch = fetch): typeof fetch {
+export function createSiyuanTransport(localFetch: typeof fetch = fetch,
+  currentOrigin: string | undefined = typeof location === 'undefined' ? undefined : location.origin): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);
+    // 内核自身接口必须直连：forwardProxy 不转发会话 Cookie，转发到 /api 会被判 401。
+    if (currentOrigin && new URL(request.url).origin === currentOrigin) return localFetch(request);
     const contentType = request.headers.get('content-type') ?? 'application/json';
     const multipart = init?.body instanceof FormData;
     let payload = '';
