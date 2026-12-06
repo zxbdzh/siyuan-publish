@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { hasBlogBody, preparePostBatch } from '../src/publish.js';
+import { hasBlogBody, preparePostBatch, selectChangedSources } from '../src/publish.js';
 import { PublishSite } from '../src/site.js';
 
 const jobId = '00000000-0000-4000-8000-000000000002';
@@ -71,4 +71,12 @@ it('轮询博客批次结果时校验每篇文章地址的同源与格式', asyn
   expect(await site.getJob(device, jobId)).toEqual({ state: 'done', posts: [
     { documentId: root, alias: '工作记录', url: `${origin}/blog/${encodeURIComponent('工作记录')}` },
   ] });
+});
+
+it('更新批次只保留站点判定为新增或修改的文档', () => {
+  const all = [source(root, '根', '/根', '<p>根</p>'), source(child, '子', '/根/子', '<p>子</p>')];
+  // 站点清单里缺席的文章不参与更新，也不会被当作撤下候选手动提交。
+  expect(selectChangedSources(all, [{ documentId: child }], []).map(({ documentId }) => documentId)).toEqual([child]);
+  expect(selectChangedSources(all, [], [{ documentId: root }]).map(({ documentId }) => documentId)).toEqual([root]);
+  expect(selectChangedSources(all, [], [])).toEqual([]);
 });

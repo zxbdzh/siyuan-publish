@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -259,7 +260,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
   type PublishedPost = Exclude<ReturnType<typeof commitPost.immediate>, string | undefined>;
   const finishPosts = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
-    posts: PublishedPost[]) => {
+    posts: PublishedPost[], keepMissing: boolean) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) {
       failed.run('DEVICE_REVOKED', '此设备的授权已撤销。', now, job.id);
@@ -272,7 +273,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     }
     const kept = new Set(manifest.documents.map((doc) => doc.documentId));
     const { notebookId } = manifest.target;
-    for (const row of activePosts.all(notebookId) as Array<{ publicationId: string; revisionId: string | null;
+    // 自动更新与「仅更新」只提交新增和修改，清单外文章保留在线上等待作者确认撤下。
+    for (const row of keepMissing ? [] : activePosts.all(notebookId) as Array<{ publicationId: string; revisionId: string | null;
       documentId: string; hpath: string; treePath: string | null }>) {
       // 与接管预览共用范围判定，避免预览和实际撤下不一致。
       if (kept.has(row.documentId) || !isPostInScope(row, manifest.target)) continue;
@@ -299,6 +301,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
 
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
     const posts: PublishedPost[] = [];
+    // 自动更新请求带此标记：只上线清单内文章，缺席文章留待作者确认。
+    const keepMissing = existsSync(join(folder, 'no-withdraw'));
     let stale = false;
     let conflict = false;
     for (const doc of manifest.documents) {
@@ -332,7 +336,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       return;
     }
     // 失败篇仍在清单内，保有旧版，不能被当作“已移出”撤下。
-    finishPosts.immediate(job, manifest, posts);
+    finishPosts.immediate(job, manifest, posts, keepMissing);
   }
 
   async function execute(job: QueuedJob) {

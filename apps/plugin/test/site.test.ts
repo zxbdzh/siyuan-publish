@@ -170,3 +170,16 @@ it('手动重试保留的上传，未找到时抛出 NOT_FOUND', async () => {
   expect(transport.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error' });
   await expect(site.retryJob(device, jobId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
+
+it('更新上传带预览轮次和不撤下标记，普通发布不带这些参数', async () => {
+  const jobId = '00000000-0000-4000-8000-000000000004';
+  const transport = vi.fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ code: 0, data: { jobId, state: 'queued' } }, { status: 202 }));
+  const site = new PublishSite('https://share.example.test', transport);
+  const form = new FormData();
+  form.set('manifest', '{}');
+  await site.submitShare(device, { jobId, form }, { previewEpoch: 4, noWithdraw: true });
+  expect(transport.mock.calls[0]?.[0]).toBe('https://share.example.test/api/publish/jobs?previewEpoch=4&withdraw=0');
+  await site.submitShare(device, { jobId, form });
+  expect(transport.mock.calls[1]?.[0]).toBe('https://share.example.test/api/publish/jobs');
+});

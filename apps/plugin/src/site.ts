@@ -124,8 +124,14 @@ export class PublishSite {
     return { documentId, title, alias };
   }
 
-  async submitShare(device: Device, { jobId, form }: PreparedShare, previewEpoch?: number) {
-    const path = previewEpoch === undefined ? '/api/publish/jobs' : `/api/publish/jobs?previewEpoch=${previewEpoch}`;
+  async submitShare(device: Device, { jobId, form }: PreparedShare,
+    options: { previewEpoch?: number; noWithdraw?: boolean } = {}) {
+    const query = new URLSearchParams();
+    if (options.previewEpoch !== undefined) query.set('previewEpoch', String(options.previewEpoch));
+    // 仅更新/自动更新不撤下清单外的旧文章，撤下仍由作者手动预览确认。
+    if (options.noWithdraw) query.set('withdraw', '0');
+    const search = query.toString();
+    const path = search ? `/api/publish/jobs?${search}` : '/api/publish/jobs';
     // 断网重试沿用同一任务和预览轮次，不能用新轮次重放旧清单。
     for (let attempt = 0; ; attempt++) {
       try {

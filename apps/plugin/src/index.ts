@@ -3,7 +3,7 @@ import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, postAliasSchema, shareAccessInputS
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
 import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
-import { hasBlogBody, preparePostBatch, prepareShareBatch, type PreparedShare } from './publish.js';
+import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
 import { PublishSite, SiteError, type DocumentShare, type Pairing } from './site.js';
 import { exportDocument, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
@@ -19,6 +19,8 @@ const defaultSite = typeof __DEFAULT_SITE__ === 'string' ? __DEFAULT_SITE__ : ''
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
+// 自动更新按「站点 + 设备 + 目录」存在本机；它只是保存后的触发器，不代表设备级接管状态。
+const autoUpdatePrefix = (origin: string, deviceId: string) => `siyuan-publish:auto-update:v1:${origin}:${deviceId}:`;
 // 首页只做入口目录，和发布设置面板分开渲染，避免两套界面互相遮挡。
 const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
   <section class="syp-section" data-home aria-label="${t('publishHome')}">
@@ -137,6 +139,9 @@ export default class SiyuanPublish extends Plugin {
   private pending: PreparedShare | undefined;
   private busy = false;
   private blogBusy = false;
+  private autoTimer: ReturnType<typeof setTimeout> | undefined;
+  // 发布期间到期的保存先记下来，结束后补跑，避免最后一次修改被静默丢弃。
+  private autoPending = false;
 
   private t(key: MessageKey, params?: Record<string, string | number>): string {
     return formatMessage(this.i18n, key, params);
@@ -153,6 +158,11 @@ export default class SiyuanPublish extends Plugin {
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
       this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
     } });
+    // 思源没有单独的保存完成事件；transactions 在每次落盘编辑后广播，去抖后合并为一次自动更新。
+    this.eventBus.on('ws-main', (event) => {
+      if ((event as { detail?: { cmd?: unknown } }).detail?.cmd !== 'transactions') return;
+      this.scheduleAutoUpdate();
+    });
     // 文档树右键是博客日常入口；事件可能由思源多次触发，回调必须可重入。
     this.eventBus.on('open-menu-doctree', (event) => {
       const target = docTreeTarget(event.detail);
@@ -173,6 +183,17 @@ export default class SiyuanPublish extends Plugin {
       event.detail.menu.addItem({ label: this.t('setBlogRoot'), icon: 'iconFile', click: () => void this.addBlogRoot(target) });
       event.detail.menu.addItem({ label: this.t('publishBlogTree'), icon: 'iconUpload',
         click: () => void this.publishTree(target) });
+      // 「更新博客」与「发布」分开：更新只上线新增和修改，清单外旧文章留待作者确认撤下。
+      event.detail.menu.addItem({ label: this.t('updateBlog'), icon: 'iconRefresh',
+        click: () => void this.publishTree(target, 'update') });
+      let autoItem: HTMLElement | undefined;
+      event.detail.menu.addItem({ label: this.t('enableAutoUpdate'), icon: 'iconClock',
+        bind: (element: HTMLElement) => { autoItem = element; },
+        click: () => void this.toggleAutoUpdate(target) });
+      void this.readAutoUpdate(target).then((enabled) => {
+        const label = autoItem?.querySelector('.b3-menu__label');
+        if (label) label.textContent = this.t(enabled ? 'disableAutoUpdate' : 'enableAutoUpdate');
+      }).catch(() => {});
       if (target.kind !== 'doc') return;
       // 思源只在事件同步阶段生成菜单 DOM，草稿状态稍后回填到已绑定的菜单项。
       let draft: boolean | undefined;
@@ -201,7 +222,12 @@ export default class SiyuanPublish extends Plugin {
     });
   }
 
-  onunload() { this.dialog?.destroy(); this.takeoverDialog?.destroy(); }
+  onunload() {
+    if (this.autoTimer !== undefined) clearTimeout(this.autoTimer);
+    this.autoPending = false;
+    this.dialog?.destroy();
+    this.takeoverDialog?.destroy();
+  }
 
   openSetting() { this.open(); }
 
@@ -227,6 +253,60 @@ export default class SiyuanPublish extends Plugin {
     } catch (error) {
       showMessage(this.errorText(error), 4_000, 'error');
     }
+  }
+
+  /** 目录自动更新的本机键；路径以内核为准，避免把标题当成目录。 */
+  private async autoUpdateKey(target: DocTreeTarget): Promise<string | undefined> {
+    const { origin, device } = this.session.current;
+    if (!origin || !device) return undefined;
+    const { path } = await resolveBlogRootSource(target, this.transport, this.t('unnamedDocument'));
+    return `${autoUpdatePrefix(origin, device.deviceId)}${target.notebookId}|${path}`;
+  }
+
+  private async readAutoUpdate(target: DocTreeTarget): Promise<boolean> {
+    const key = await this.autoUpdateKey(target);
+    return key !== undefined && localStorage.getItem(key) === '1';
+  }
+
+  private async toggleAutoUpdate(target: DocTreeTarget) {
+    try {
+      const key = await this.autoUpdateKey(target);
+      if (!key) { showMessage(this.t('bindDeviceFirst'), 4_000, 'error'); return; }
+      const enabled = localStorage.getItem(key) === '1';
+      if (enabled) localStorage.removeItem(key);
+      else localStorage.setItem(key, '1');
+      showMessage(this.t(enabled ? 'autoUpdateDisabled' : 'autoUpdateEnabled'), 4_000);
+    } catch (error) {
+      showMessage(this.errorText(error), 4_000, 'error');
+    }
+  }
+
+  /** 连续编辑只保留最后一次；落盘后稍等，避开输入过程中的中间态。 */
+  private scheduleAutoUpdate() {
+    if (this.autoTimer !== undefined) clearTimeout(this.autoTimer);
+    this.autoTimer = setTimeout(() => {
+      this.autoTimer = undefined;
+      void this.runAutoUpdates();
+    }, 5_000);
+  }
+
+  private async runAutoUpdates() {
+    const { origin, device } = this.session.current;
+    if (!origin || !device) return;
+    if (this.blogBusy) { this.autoPending = true; return; }
+    const prefix = autoUpdatePrefix(origin, device.deviceId);
+    const targets: DocTreeTarget[] = [];
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(prefix) || localStorage.getItem(key) !== '1') continue;
+      const [notebookId, path] = key.slice(prefix.length).split('|');
+      if (!notebookId || !path) continue;
+      if (path === '/') { targets.push({ kind: 'notebook', id: '', notebookId }); continue; }
+      const id = path.split('/').at(-1) ?? '';
+      if (/^\d{14}-[a-z0-9]{7}$/.test(id)) targets.push({ kind: 'doc', id, notebookId });
+    }
+    // 逐个目录执行，避免多个目录同时导出争用同一份资源。
+    for (const target of targets) await this.publishTree(target, 'auto');
   }
 
   private openForCurrentDocument() {
@@ -448,8 +528,11 @@ export default class SiyuanPublish extends Plugin {
     });
   }
 
-  /** 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。 */
-  private async publishTree(target: DocTreeTarget) {
+  /**
+   * 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。
+   * publish 全量发布并在确认后撤下缺席文章；update 只上线新增和修改；auto 在保存后静默执行同样范围。
+   */
+  private async publishTree(target: DocTreeTarget, mode: 'publish' | 'update' | 'auto' = 'publish') {
     if (this.blogBusy) return;
     const { origin, device } = this.session.current;
     if (!origin) { showMessage(this.t('saveSiteAddressFirst'), 4_000, 'error'); return; }
@@ -466,7 +549,9 @@ export default class SiyuanPublish extends Plugin {
       const order = await fetchBlogSiblingOrder(target.notebookId, docs, this.transport);
       const site = new PublishSite(origin, this.transport);
       // 先确认设备仍有效再导出：撤销后不必等整棵树导完才报错。
-      await site.getDevice(device);
+      const before = await site.getDevice(device);
+      // 目录自动更新只由站点指定的自动发布设备执行；其他设备仍可手动发布。
+      if (mode === 'auto' && !before.autoPublish) return;
       const sources = [];
       for (const [index, doc] of docs.entries()) {
         showMessage(this.t('exportProgress', { current: index + 1, total: docs.length, title: doc.title }));
@@ -480,9 +565,11 @@ export default class SiyuanPublish extends Plugin {
       if (alias && !postAliasSchema.safeParse(alias).success) {
         throw new Error(this.t('articleAddressInvalid'));
       }
-      const batch = await preparePostBatch(sources, alias ? { ...root, alias } : root, device);
+      let batch = await preparePostBatch(sources, alias ? { ...root, alias } : root, device);
       // 导出可能耗时，接管状态须以导出后的设备和站点为准。
       const me = await site.getDevice(device);
+      // 导出期间设备可能被替换；失去自动发布身份的设备不得再自动覆盖线上内容。
+      if (mode === 'auto' && !me.autoPublish) return;
       const epochKey = takeoverEpochKey(device.deviceId);
       const takeover = me.autoPublish && localStorage.getItem(epochKey) !== String(me.epoch);
       const sourceKey = `siyuan-publish:blog-published:${origin}:${device.deviceId}:${root.notebookId}:${root.path}`;
@@ -491,10 +578,13 @@ export default class SiyuanPublish extends Plugin {
       // 站点可能已恢复到首发前。本机记录只兼容未返回首发状态的旧站。
       const firstPublish = preview.firstPublish ?? !knownPublished;
       if (preview.epoch !== me.epoch) throw new Error(this.t('takeoverDeviceChanged'));
-      const groups = [];
+      // 首发与设备接管都必须让作者看到清单；自动更新无人确认时跳过这两类情况。
+      const updatesOnly = mode !== 'publish' && !firstPublish;
+      if (mode === 'auto' && (!updatesOnly || takeover)) return;
+      const groups: { label: string; titles: string[] }[] = [];
       const zh = /^zh/i.test(globalThis.window?.siyuan?.config?.lang ?? '');
-      const articles = firstPublish ? sources.filter(hasBlogBody) : [];
       if (firstPublish) {
+        const articles = sources.filter(hasBlogBody);
         const articleIds = new Set(articles.map((source) => source.documentId));
         const folders = sources.filter((source) => !articleIds.has(source.documentId));
         groups.push(
@@ -507,20 +597,32 @@ export default class SiyuanPublish extends Plugin {
             const title = doc.title || this.t('untitledDocument');
             return zh ? `${title}（${reason}）` : `${title} (${reason})`;
           }) },
+          // 重叠来源已有文章时，首发也必须明确显示会撤下的旧文。
+          ...(preview.withdrawn.length ? [{ label: this.t('withdrawn'), titles: preview.withdrawn.map((entry) => entry.title) }] : []),
         );
-      }
-      if (takeover && (preview.added.length || preview.modified.length || preview.withdrawn.length)) {
+      } else if (updatesOnly) {
+        // 只上线新增和修改；清单外的旧文章留在线上，等作者单独确认撤下。
+        if (preview.added.length) groups.push({ label: this.t('added'), titles: preview.added.map((entry) => entry.title) });
+        if (preview.modified.length) {
+          groups.push({ label: this.t('modified'), titles: preview.modified.map((entry) => `${entry.currentTitle} → ${entry.title}`) });
+        }
+        if (preview.withdrawn.length) {
+          groups.push({ label: this.t('withdrawnPending'), titles: preview.withdrawn.map((entry) => entry.title) });
+        }
+      } else if (takeover && (preview.added.length || preview.modified.length || preview.withdrawn.length)) {
         groups.push(
           { label: this.t('added'), titles: preview.added.map((entry) => entry.title) },
           { label: this.t('modified'), titles: preview.modified.map((entry) => `${entry.currentTitle} → ${entry.title}`) },
           { label: this.t('withdrawn'), titles: preview.withdrawn.map((entry) => entry.title) },
         );
-      } else if (firstPublish && preview.withdrawn.length) {
-        // 重叠来源已有文章时，首发也必须明确显示会撤下的旧文。
-        groups.push({ label: this.t('withdrawn'), titles: preview.withdrawn.map((entry) => entry.title) });
       }
-      if (groups.length) {
-        const title = firstPublish ? (zh ? '确认博客首发' : 'Review first blog publication') : this.t('confirmDeviceTakeover');
+      if (updatesOnly && !preview.added.length && !preview.modified.length) {
+        if (mode !== 'auto') showMessage(this.t('noBlogUpdates'), 4_000);
+        return;
+      }
+      if (mode !== 'auto' && groups.length) {
+        const title = firstPublish ? (zh ? '确认博客首发' : 'Review first blog publication')
+          : updatesOnly ? this.t('updateBlog') : this.t('confirmDeviceTakeover');
         if (!await this.confirmBlogPublish(title, groups)) {
           showMessage(this.t('publishCanceled'));
           return;
@@ -528,14 +630,17 @@ export default class SiyuanPublish extends Plugin {
         if ((await site.getDevice(device)).epoch !== me.epoch) {
           throw new Error(this.t('takeoverDeviceChanged'));
         }
-      } else if (takeover) {
+      } else if (takeover && mode !== 'auto') {
         showMessage(this.t('siteMatchesDevice'));
       }
+      const submittedSources = updatesOnly ? selectChangedSources(sources, preview.added, preview.modified) : sources;
+      // 更新批次只上传新增和修改的正文；清单外文章由站点侧保留。
+      if (updatesOnly) batch = await preparePostBatch(submittedSources, alias ? { ...root, alias } : root, device);
       const current = this.session.current;
       if (current.origin !== origin || current.device !== device) throw new Error(this.t('takeoverDeviceChanged'));
       this.session.track(batch.jobId);
       showMessage(this.t('uploadingContent'));
-      await site.submitShare(device, batch, preview.epoch);
+      await site.submitShare(device, batch, { previewEpoch: preview.epoch, noWithdraw: updatesOnly });
       // 站点拒绝旧轮次的任务时，不把这次预览记为已完成接管确认。
       if (takeover) localStorage.setItem(epochKey, String(me.epoch));
       const end = Date.now() + 120_000;
@@ -545,13 +650,14 @@ export default class SiyuanPublish extends Plugin {
           // 旧站不返回正文标记时，只对它确认处理成功的文档做本地判定。
           const legacyPosts = new Set(result.posts.filter((post) => post.hasBody === undefined).map((post) => post.documentId));
           const count = result.posts.filter((post) => post.hasBody).length +
-            sources.filter((source) => legacyPosts.has(source.documentId) && hasBlogBody(source)).length;
+            submittedSources.filter((source) => legacyPosts.has(source.documentId) && hasBlogBody(source)).length;
           // 不把空批次、只有目录或部分成功记成首发完成，重试仍可核对名单。
-          if (!knownPublished && (!firstPublish || (count && result.posts.length === sources.length))) {
+          if (!knownPublished && (!firstPublish || (count && result.posts.length === batch.manifest.documents.length))) {
             try { localStorage.setItem(sourceKey, '1'); } catch { /* 缓存失败不影响已上线的结果。 */ }
           }
-          showMessage(this.t(skipped ? 'publishedDocumentsWithDrafts' : 'publishedDocuments',
-            { count, skipped }), 6_000);
+          showMessage(mode === 'auto' ? this.t('autoUpdatePublished', { count })
+            : updatesOnly ? this.t('publishedDocuments', { count, skipped: 0 })
+              : this.t(skipped ? 'publishedDocumentsWithDrafts' : 'publishedDocuments', { count, skipped }), 6_000);
           return;
         }
         if (result.state === 'failed') throw new SiteError(result.errorCode);
@@ -562,6 +668,8 @@ export default class SiyuanPublish extends Plugin {
       showMessage(this.errorText(error), 5_000, 'error');
     } finally {
       this.blogBusy = false;
+      // 忙碌期间到期的保存合并为一次补跑；先清标记，补跑期间的新保存会重新标记。
+      if (this.autoPending) { this.autoPending = false; void this.runAutoUpdates(); }
     }
   }
 

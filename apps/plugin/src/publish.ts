@@ -108,6 +108,13 @@ export function hasBlogBody(source: Pick<SourceDocument, 'html' | 'assets'>): bo
 const maxFiles = 2000;
 const maxUpload = 256 * 1024 * 1024;
 
+/** 更新与自动更新只提交站点判定为新增或修改的文章，未变化的文档不必重复上传。 */
+export function selectChangedSources<T extends { documentId: string }>(sources: readonly T[],
+  added: readonly { documentId: string }[], modified: readonly { documentId: string }[]): T[] {
+  const changed = new Set([...added, ...modified].map(({ documentId }) => documentId));
+  return sources.filter(({ documentId }) => changed.has(documentId));
+}
+
 /**
  * 博客批次：每篇文档独立 HTML，同一附件在整批中只上传一份。
  * 清单里的路径必须与导出的正文引用保持一致，单篇导出已完成这一步。

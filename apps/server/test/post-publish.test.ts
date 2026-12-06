@@ -52,7 +52,7 @@ function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; root
   };
 }
 
-function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: number) {
+function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: number, noWithdraw = false) {
   const boundary = `publish-test-${randomUUID()}`;
   const payload = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifestValue)}\r\n`),
@@ -62,7 +62,11 @@ function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: numbe
     ]),
     Buffer.from(`--${boundary}--\r\n`),
   ]);
-  return app.inject({ method: 'POST', url: previewEpoch === undefined ? api : `${api}?previewEpoch=${previewEpoch}`, headers: {
+  const query = new URLSearchParams();
+  if (previewEpoch !== undefined) query.set('previewEpoch', String(previewEpoch));
+  if (noWithdraw) query.set('withdraw', '0');
+  const search = query.toString();
+  return app.inject({ method: 'POST', url: search ? `${api}?${search}` : api, headers: {
     'content-type': `multipart/form-data; boundary=${boundary}`, authorization: device.authorization,
   }, payload });
 }
@@ -250,6 +254,29 @@ it('父目录草稿后再次发布，子树文章撤下，根文档自己的文�
   expect(rows.find((row) => row.documentId === childId)).toMatchObject({ status: 'withdrawn', revisionState: 'withdrawn' });
   expect(rows.find((row) => row.documentId === grandId)).toMatchObject({ status: 'withdrawn' });
   expect(rows.find((row) => row.documentId === rootId)).toMatchObject({ status: 'active', withdrawnAt: null });
+});
+
+it('自动更新只上线新增和修改，清单外文章保留待确认', async () => {
+  const tree = [
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+    { ...docs[2]!, treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0 },
+  ];
+  await publish(tree);
+  const changed = { ...tree[1]!, text: '第一章正文（已修改）' };
+  textById.set(changed.id, changed.text);
+  const update = manifest([tree[0]!, changed], { treePath: `/${rootId}`, documentId: rootId });
+  expect((await upload(update, undefined, true)).statusCode).toBe(202);
+  const result = await finished(update.jobId);
+  expect(result.state).toBe('done');
+  expect(result.posts).toEqual([
+    expect.objectContaining({ documentId: rootId }),
+    expect.objectContaining({ documentId: childId }),
+  ]);
+  const rows = posts();
+  // 自动更新不撤下缺席文章：小节仍在线，等作者确认后再撤。
+  expect(rows.find((row) => row.documentId === grandId)).toMatchObject({ status: 'active', withdrawnAt: null });
+  expect(revisionIds(childId)).toHaveLength(2);
 });
 
 it('恢复父目录后重新发布，撤下的文章恢复且保留原地址', async () => {

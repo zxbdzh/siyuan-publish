@@ -14,6 +14,8 @@ const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
 const previewEpochSchema = z.string().regex(/^(0|[1-9]\d*)$/).transform(Number)
   .refine(Number.isSafeInteger).optional();
+// 自动更新只上线新增和修改；显式传 0 表示清单外的旧文章保留待确认。
+const withdrawSchema = z.enum(['0', '1']).optional();
 type Job = { jobId: string; state: string; digest: string | null };
 type JobStatus = Job & { publicationId: string | null; revisionId: string | null; shortId: string | null;
   resultJson: string | null; errorCode: string | null; errorMessage: string | null };
@@ -54,7 +56,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
 
   app.register(async (routes) => {
     routes.addContentTypeParser('multipart/form-data', (_request, payload, done) => done(null, payload));
-    routes.post<{ Querystring: { previewEpoch?: unknown } }>('/api/publish/jobs', async (request, reply) => {
+    routes.post<{ Querystring: { previewEpoch?: unknown; withdraw?: unknown } }>('/api/publish/jobs', async (request, reply) => {
       const auth = requireDevice(request, reply);
       if (auth.error) return auth.error;
       const { deviceId } = auth;
@@ -69,6 +71,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       if (!key.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '幂等键格式无效。');
       const previewEpoch = previewEpochSchema.safeParse(request.query.previewEpoch);
       if (!previewEpoch.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '预览轮次格式无效。');
+      const withdraw = withdrawSchema.safeParse(request.query.withdraw);
+      if (!withdraw.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '撤下选项格式无效。');
 
       // 先清理超出保留数的历史；仍不足时拒绝受理，线上版本不受影响（D66、D91）。
       if (await freeSpace(dataDir) < retention.minFreeSpace) {
@@ -88,6 +92,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
         // 清单经共享 schema 归一化，设备可用新的请求 ID 重试原内容。
         const digest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');
         await writeFile(join(staging, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
+        // 标记随上传目录一起改名；处理任务据此跳过撤下，重试沿用同一目录仍生效。
+        if (withdraw.data === '0') await writeFile(join(staging, 'no-withdraw'), '');
         const result = db.transaction(() => {
           // 上传可能耗时；受理时再次确认令牌没有在上传期间撤销。
           const auth = authenticateDevice(db, request.headers.authorization);
