@@ -14,6 +14,11 @@ export type BatchPreview = { epoch: number; firstPublish?: boolean; added: Previ
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
 export type PostResult = { documentId: string; alias: string; url: string; hasBody?: boolean };
 export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean };
+export type RecordStatus = 'active' | 'expired' | 'revoked' | 'withdrawn';
+/** 「已发布」列表的一条记录；状态由站点按期限、撤销和下线情况判定。 */
+export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; documentId: string;
+  notebookId: string; title: string; url: string; status: RecordStatus; updatedAt: number;
+  visibility?: 'link' | 'public' | 'password'; hasPassword?: boolean; expiresAt?: number | null; alias?: string };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
 export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean };
 export type JobStatus = { state: 'queued' | 'running' }
@@ -96,11 +101,14 @@ export class PublishSite {
     return { id: device.deviceId, name, platform, autoPublish, epoch: epoch as number };
   }
 
-  async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>): Promise<BatchPreview> {
-    const { epoch, firstPublish, added, modified, withdrawn } = await this.request('/api/publish/preview', {
-      method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
-      body: JSON.stringify({ target, documents }),
-    });
+  async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>,
+    options: { noWithdraw?: boolean } = {}): Promise<BatchPreview> {
+    // 与提交保持同一撤下标记：仅更新/自动更新不恢复已下线文章，预览也不把它算作新增。
+    const { epoch, firstPublish, added, modified, withdrawn } = await this.request(
+      `/api/publish/preview${options.noWithdraw ? '?withdraw=0' : ''}`, {
+        method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+        body: JSON.stringify({ target, documents }),
+      });
     if (!Number.isSafeInteger(epoch) || (epoch as number) < 0 ||
       (firstPublish !== undefined && typeof firstPublish !== 'boolean') ||
       !Array.isArray(added) || !Array.isArray(modified) || !Array.isArray(withdrawn)) throw new SiteError('INVALID_RESPONSE');
@@ -149,8 +157,7 @@ export class PublishSite {
   /** 重试服务端保留的上传内容；任务不存在或上传已被清理时抛出 NOT_FOUND。 */
   async retryJob(device: Device, jobId: string) {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
-    const data = await this.request(`/api/publish/jobs/${jobId}/retry`,
-      { method: 'POST', headers: this.authorization(device) });
+    const data = await this.postAction(`/api/publish/jobs/${jobId}/retry`, device);
     if (data.jobId !== jobId || data.state !== 'queued') throw new SiteError('INVALID_RESPONSE');
   }
 
@@ -169,8 +176,7 @@ export class PublishSite {
   /** 作者检查完源笔记后手动恢复自动更新。 */
   async resumeAutoUpdate(device: Device, documentId: string): Promise<PostState> {
     if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
-    return this.parsePostState(await this.request(`/api/device/posts/${documentId}/resume`,
-      { method: 'POST', headers: this.authorization(device) }));
+    return this.parsePostState(await this.postAction(`/api/device/posts/${documentId}/resume`, device));
   }
 
   private parsePostState(data: Record<string, unknown>): PostState {
@@ -201,6 +207,78 @@ export class PublishSite {
     return link.href;
   }
 
+  /** 读取「已发布」列表；active 只看仍可访问的记录，history 含过期、撤销和下线。 */
+  async listRecords(device: Device, filter: 'active' | 'history' = 'active'): Promise<PublishRecord[]> {
+    const { records } = await this.request(`/api/device/records?filter=${filter}`,
+      { headers: this.authorization(device) });
+    if (!Array.isArray(records)) throw new SiteError('INVALID_RESPONSE');
+    return records.map((entry) => this.parseRecord(entry));
+  }
+
+  private parseRecord(entry: unknown): PublishRecord {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
+    const { publicationId, kind, documentId, notebookId, title, path, status, updatedAt,
+      visibility, hasPassword, expiresAt, alias } = entry as Record<string, unknown>;
+    const link = typeof path === 'string' ? URL.parse(path, this.origin) : undefined;
+    // 记录地址只可能是本站分享或博客文章，避免复制到凭据之外的链接。
+    if (typeof publicationId !== 'string' || !uuidPattern.test(publicationId) ||
+      (kind !== 'share' && kind !== 'post') || typeof documentId !== 'string' || !documentIdPattern.test(documentId) ||
+      typeof notebookId !== 'string' || !notebookId || typeof title !== 'string' ||
+      !['active', 'expired', 'revoked', 'withdrawn'].includes(status as string) ||
+      !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0 ||
+      link?.origin !== this.origin || !(
+        (kind === 'share' && /^\/p\/[\w-]{22}$/.test(link.pathname)) ||
+        (kind === 'post' && /^\/blog\/[^/]+$/.test(link.pathname))) ||
+      link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
+    const record: PublishRecord = { publicationId, kind, documentId, notebookId, title,
+      url: link.href, status: status as RecordStatus, updatedAt: updatedAt as number };
+    if (kind === 'share') {
+      if (!['link', 'public', 'password'].includes(visibility as string) || typeof hasPassword !== 'boolean' ||
+        !(expiresAt === null || Number.isSafeInteger(expiresAt))) throw new SiteError('INVALID_RESPONSE');
+      record.visibility = visibility as 'link' | 'public' | 'password';
+      record.hasPassword = hasPassword;
+      record.expiresAt = expiresAt as number | null;
+    } else if (typeof alias !== 'string' || !alias) throw new SiteError('INVALID_RESPONSE');
+    else record.alias = alias;
+    return record;
+  }
+
+  /** 修改分享的可见性、密码或有效期；密码只在切换为密码分享时提交。 */
+  async updateShareSettings(device: Device, publicationId: string,
+    input: { visibility: 'link' | 'public' | 'password'; password?: string; expiresAt: number | null }) {
+    if (!uuidPattern.test(publicationId)) throw new SiteError('INVALID_RESPONSE');
+    const data = await this.request(`/api/device/shares/${publicationId}`, {
+      method: 'PATCH', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (data.publicationId !== publicationId || (data.status !== 'active' && data.status !== 'expired')) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+  }
+
+  async revokeShare(device: Device, publicationId: string) {
+    await this.shareAction(device, publicationId, 'revoke', 'revoked');
+  }
+
+  async restoreShare(device: Device, publicationId: string) {
+    await this.shareAction(device, publicationId, 'restore', 'active', 'expired');
+  }
+
+  private async shareAction(device: Device, publicationId: string, action: 'revoke' | 'restore', ...statuses: string[]) {
+    if (!uuidPattern.test(publicationId)) throw new SiteError('INVALID_RESPONSE');
+    const data = await this.postAction(`/api/device/shares/${publicationId}/${action}`, device);
+    if (data.publicationId !== publicationId || !statuses.includes(data.status as string)) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+  }
+
+  /** 下线博客文章；服务端同时撤下当前版本并清理检索索引。 */
+  async withdrawPost(device: Device, publicationId: string) {
+    if (!uuidPattern.test(publicationId)) throw new SiteError('INVALID_RESPONSE');
+    const data = await this.postAction(`/api/device/posts/${publicationId}/withdraw`, device);
+    if (data.publicationId !== publicationId || data.status !== 'withdrawn') throw new SiteError('INVALID_RESPONSE');
+  }
+
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
     const { jobId: returnedId, state, shareUrl, posts, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
@@ -227,6 +305,14 @@ export class PublishSite {
   }
 
   private authorization(device: Device) { return { authorization: `Bearer ${device.deviceToken}` }; }
+  /**
+   * 无请求体的动作用空 JSON 占位：思源转发默认声明 application/json，
+   * 空体会被站点的 JSON 解析器按 400 拒绝。
+   */
+  private postAction(path: string, device: Device) {
+    return this.request(path, { method: 'POST',
+      headers: { ...this.authorization(device), 'content-type': 'application/json' }, body: '{}' });
+  }
 
   private json(path: string, body: object) {
     return this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

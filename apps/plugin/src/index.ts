@@ -5,7 +5,7 @@ import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, scanBlogTree } from './blog-tree.js';
 import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
-import { PublishSite, SiteError, type DocumentShare, type Pairing } from './site.js';
+import { PublishSite, SiteError, type Device, type DocumentShare, type Pairing, type PublishRecord } from './site.js';
 import { exportDocument, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
@@ -416,62 +416,241 @@ export default class SiyuanPublish extends Plugin {
   }
 
   private openSitePage(origin: string, path: string) {
-    // 用带 target 的链接交给宿主打开，桌面端会转到系统浏览器。
+    this.openExternal(new URL(path, origin).href);
+  }
+
+  /** 交给宿主用系统浏览器打开；插件窗口本身不导航。 */
+  private openExternal(url: string) {
     const link = document.createElement('a');
-    link.href = new URL(path, origin).href;
+    link.href = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.click();
   }
 
   /**
-   * W1 只提供「本机最近一次发布」的入口，保证首页三个入口都真实可用；
-   * 完整已发布列表、筛选与管理动作属于 W6，不在这里伪造。
+   * W6：「已发布」是日常单条管理入口。默认只列仍可访问的记录，
+   * 历史筛选查看过期、撤销和下线项；状态全部以站点判定为准。
    */
   private openPublished() {
     if (this.dialog) return;
+    const { origin, device } = this.session.current;
     const dialog = new Dialog({ title: this.t('published'), content: `<div class="syp-dialog">
-      <p class="syp-status" data-published-status role="status" aria-live="polite"></p>
-      <div class="syp-row" data-published-result hidden>
-        <input class="b3-text-field" data-published-link readonly>
-        <button class="b3-button b3-button--outline" data-published-copy type="button">${this.t('copyLink')}</button>
+      <div class="syp-row">
+        <label for="syp-records-filter">${this.t('publishedFilter')}</label>
+        <select id="syp-records-filter" class="b3-select" data-records-filter>
+          <option value="active">${this.t('publishedFilterActive')}</option>
+          <option value="history">${this.t('publishedFilterHistory')}</option>
+        </select>
+        <button class="b3-button b3-button--outline" data-records-refresh type="button">${this.t('refreshRecords')}</button>
       </div>
-    </div>`, width: 'min(540px, 94vw)', destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
+      <p class="syp-status" data-records-status role="status" aria-live="polite"></p>
+      <ul class="syp-records" data-records></ul>
+    </div>`, width: 'min(760px, 94vw)',
+      destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
-    const status = root.querySelector<HTMLElement>('[data-published-status]')!;
-    const result = root.querySelector<HTMLElement>('[data-published-result]')!;
-    const link = root.querySelector<HTMLInputElement>('[data-published-link]')!;
-    const copy = root.querySelector<HTMLButtonElement>('[data-published-copy]')!;
+    const status = root.querySelector<HTMLElement>('[data-records-status]')!;
+    const list = root.querySelector<HTMLElement>('[data-records]')!;
+    const filter = root.querySelector<HTMLSelectElement>('[data-records-filter]')!;
+    if (!origin || !device) { status.textContent = this.t('bindDeviceFirst'); return; }
+    const site = new PublishSite(origin, this.transport);
     const alive = () => this.dialog === dialog;
-    const say = (text: string) => { if (alive()) status.textContent = text; };
-    copy.onclick = async () => {
-      link.select();
+    // 快速切换筛选时，较早发出的请求可能后返回；只认最后一次请求的结果。
+    let loadRequest = 0;
+    const load = async () => {
+      const request = ++loadRequest;
+      status.textContent = this.t('recordsLoading');
       try {
-        if (navigator.clipboard) await navigator.clipboard.writeText(link.value);
-        else if (!document.execCommand('copy')) throw new Error();
-        say(this.t('linkCopied'));
-      } catch { say(this.t('copySelectedLink')); }
+        const records = await site.listRecords(device, filter.value === 'history' ? 'history' : 'active');
+        if (!alive() || request !== loadRequest) return;
+        list.textContent = '';
+        for (const record of records) list.append(this.recordRow(record, { site, device, reload: () => void load() }));
+        status.textContent = records.length
+          ? this.t('recordsCount', { count: records.length }) : this.t('noPublishedRecords');
+      } catch (error) {
+        if (alive() && request === loadRequest) status.textContent = this.errorText(error);
+      }
     };
-    const { origin, device, jobId } = this.session.current;
-    if (!origin || !device) { say(this.t('bindDeviceFirst')); return; }
-    if (!jobId) { say(this.t('noPublishedRecords')); return; }
-    say(this.t('checkingPreviousResult'));
-    void (async () => {
+    filter.onchange = () => void load();
+    root.querySelector<HTMLButtonElement>('[data-records-refresh]')!.onclick = () => void load();
+    void load();
+  }
+
+  /** 单条记录只暴露当前状态允许的动作，避免对已撤销项再次执行撤下。 */
+  private recordRow(record: PublishRecord, action: { site: PublishSite; device: Device; reload: () => void }): HTMLElement {
+    const { site, device, reload } = action;
+    const statusKeys: Record<PublishRecord['status'], MessageKey> = {
+      active: 'recordStatusActive', expired: 'recordStatusExpired',
+      revoked: 'recordStatusRevoked', withdrawn: 'recordStatusWithdrawn',
+    };
+    const row = document.createElement('li');
+    row.className = 'syp-record';
+    const head = document.createElement('div');
+    head.className = 'syp-record-head';
+    const title = document.createElement('a');
+    title.className = 'syp-record-title';
+    title.textContent = record.title || this.t('untitledDocument');
+    // 标题即链接：剪贴板不可用时仍能在浏览器打开后手动复制。
+    title.href = record.url;
+    title.target = '_blank';
+    title.rel = 'noopener noreferrer';
+    title.onclick = (event?: Event) => { event?.preventDefault(); this.openExternal(record.url); };
+    const meta = document.createElement('span');
+    meta.className = 'syp-record-meta';
+    let metaText = `${this.t(record.kind === 'share' ? 'recordKindShare' : 'recordKindPost')} · ${this.t(statusKeys[record.status])}`;
+    if (record.kind === 'share' && record.expiresAt) {
+      metaText += ` · ${this.t('recordExpires', { time: new Date(record.expiresAt).toLocaleString() })}`;
+    }
+    meta.textContent = metaText;
+    head.append(title, meta);
+    const buttons = document.createElement('div');
+    buttons.className = 'syp-record-actions';
+    const add = (label: MessageKey, run: () => void) => {
+      const button = document.createElement('button');
+      button.className = 'b3-button b3-button--outline';
+      button.textContent = this.t(label);
+      button.onclick = run;
+      buttons.append(button);
+    };
+    add('copyLink', () => void this.copyRecordLink(record.url));
+    if (record.kind === 'share') {
+      if (record.status === 'active') {
+        add('updateContent', () => this.switchDialog(() => this.open({
+          id: record.documentId, notebookId: record.notebookId, title: record.title,
+        }, record.url)));
+        add('editShareSettings', () => this.openShareSettings(record, site, device, reload));
+        add('revokeShare', () => void this.revokeShare(record, site, device, reload));
+      } else if (record.status === 'expired') {
+        add('editShareSettings', () => this.openShareSettings(record, site, device, reload));
+      } else {
+        add('restoreShare', () => void this.restoreShare(record, site, device, reload));
+      }
+    } else if (record.status === 'active') {
+      add('updateContent', () => this.switchDialog(() => void this.publishTree(
+        { kind: 'doc', id: record.documentId, notebookId: record.notebookId }, 'update', true)));
+      add('withdrawPost', () => void this.withdrawPublishedPost(record, site, device, reload));
+    }
+    row.append(head, buttons);
+    return row;
+  }
+
+  private async copyRecordLink(url: string) {
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(url);
+      else if (!document.execCommand('copy')) throw new Error();
+      showMessage(this.t('linkCopied'));
+    } catch { showMessage(this.t('copyLinkFailed')); }
+  }
+
+  private confirmAction(message: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let confirmed = false;
+      const dialog = new Dialog({ title: this.t('confirmActionTitle'), content: `<div class="syp-dialog">
+        <p data-confirm-message></p>
+        <div class="syp-actions">
+          <button class="b3-button b3-button--outline" data-confirm-cancel type="button">${this.t('cancel')}</button>
+          <button class="b3-button" data-confirm-ok type="button">${this.t('confirmAction')}</button>
+        </div>
+      </div>`, destroyCallback: () => resolve(confirmed) });
+      const root = dialog.element;
+      root.querySelector<HTMLElement>('[data-confirm-message]')!.textContent = message;
+      root.querySelector<HTMLButtonElement>('[data-confirm-cancel]')!.onclick = () => dialog.destroy();
+      root.querySelector<HTMLButtonElement>('[data-confirm-ok]')!.onclick = () => { confirmed = true; dialog.destroy(); };
+    });
+  }
+
+  private async revokeShare(record: PublishRecord, site: PublishSite, device: Device, reload: () => void) {
+    if (!await this.confirmAction(this.t('revokeShareConfirm'))) return;
+    try {
+      await site.revokeShare(device, record.publicationId);
+      showMessage(this.t('revokeShareDone'));
+      reload();
+    } catch (error) { showMessage(this.errorText(error), 4_000, 'error'); }
+  }
+
+  private async restoreShare(record: PublishRecord, site: PublishSite, device: Device, reload: () => void) {
+    try {
+      await site.restoreShare(device, record.publicationId);
+      showMessage(this.t('restoreShareDone'));
+      reload();
+    } catch (error) { showMessage(this.errorText(error), 4_000, 'error'); }
+  }
+
+  private async withdrawPublishedPost(record: PublishRecord, site: PublishSite, device: Device, reload: () => void) {
+    if (!await this.confirmAction(this.t('withdrawPostConfirm'))) return;
+    try {
+      await site.withdrawPost(device, record.publicationId);
+      showMessage(this.t('withdrawPostDone'));
+      reload();
+    } catch (error) { showMessage(this.errorText(error), 4_000, 'error'); }
+  }
+
+  /** 分享设置独立成层叠面板，保存后刷新列表但保留当前筛选。 */
+  private openShareSettings(record: PublishRecord, site: PublishSite, device: Device, reload: () => void) {
+    const visibility = record.visibility ?? 'link';
+    const localDateTime = (value: number) => {
+      const date = new Date(value);
+      const pad = (part: number) => String(part).padStart(2, '0');
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    };
+    const expiry = record.expiresAt ? localDateTime(record.expiresAt) : '';
+    const passwordHint = record.hasPassword ? this.t('sharePasswordKeep') : '';
+    const dialog = new Dialog({ title: this.t('shareSettingsTitle'), content: `<div class="syp-dialog syp-record-settings">
+      <label for="syp-record-visibility">${this.t('shareVisibility')}</label>
+      <select id="syp-record-visibility" class="b3-select" data-record-visibility>
+        <option value="link">${this.t('shareVisibilityLink')}</option>
+        <option value="public">${this.t('shareVisibilityPublic')}</option>
+        <option value="password">${this.t('shareVisibilityPassword')}</option>
+      </select>
+      <label data-record-password-row>${this.t('sharePassword')}
+        <input class="b3-text-field" type="password" maxlength="128" autocomplete="new-password"
+          data-record-password placeholder="${passwordHint}">
+      </label>
+      <label for="syp-record-expiry">${this.t('shareExpiryLocalTime')}
+        <input id="syp-record-expiry" class="b3-text-field" type="datetime-local" data-record-expiry value="${expiry}">
+      </label>
+      <p class="syp-status" data-record-settings-status role="status" aria-live="polite"></p>
+      <div class="syp-actions">
+        <button class="b3-button b3-button--outline" data-record-settings-cancel type="button">${this.t('cancel')}</button>
+        <button class="b3-button" data-record-settings-save type="button">${this.t('save')}</button>
+      </div>
+    </div>`, width: 'min(560px, 92vw)', destroyCallback: () => undefined });
+    const root = dialog.element;
+    const select = root.querySelector<HTMLSelectElement>('[data-record-visibility]')!;
+    const password = root.querySelector<HTMLInputElement>('[data-record-password]')!;
+    const passwordRow = root.querySelector<HTMLElement>('[data-record-password-row]')!;
+    const expiryInput = root.querySelector<HTMLInputElement>('[data-record-expiry]')!;
+    const status = root.querySelector<HTMLElement>('[data-record-settings-status]')!;
+    const say = (text: string) => { status.textContent = text; };
+    select.value = visibility;
+    passwordRow.hidden = visibility !== 'password';
+    select.onchange = () => { passwordRow.hidden = select.value !== 'password'; };
+    root.querySelector<HTMLButtonElement>('[data-record-settings-cancel]')!.onclick = () => dialog.destroy();
+    root.querySelector<HTMLButtonElement>('[data-record-settings-save]')!.onclick = async () => {
+      const nextVisibility = select.value as 'link' | 'public' | 'password';
+      if (!['link', 'public', 'password'].includes(nextVisibility)) { say(this.t('shareSettingsTitle')); return; }
+      const nextPassword = password.value;
+      if (nextVisibility === 'password' && !nextPassword && !record.hasPassword) {
+        say(this.t('sharePasswordInvalid'));
+        return;
+      }
+      const expiresAt = expiryInput.value ? new Date(expiryInput.value).getTime() : null;
+      if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) {
+        say(this.t('shareExpiryInvalid'));
+        return;
+      }
       try {
-        const job = await new PublishSite(origin, this.transport).getJob(device, jobId);
-        if (!alive()) return;
-        if (job.state === 'failed') { say(this.errorText(new SiteError(job.errorCode))); return; }
-        if (job.state !== 'done') { say(this.t('siteProcessingDocument')); return; }
-        if ('shareUrl' in job) {
-          link.value = job.shareUrl;
-          result.hidden = false;
-          say(this.t('publishedLastShare'));
-          return;
-        }
-        say(this.t('publishedLastBatch', { count: job.posts.filter((post) => post.hasBody !== false).length }));
+        await site.updateShareSettings(device, record.publicationId, {
+          visibility: nextVisibility,
+          ...(nextVisibility === 'password' && nextPassword ? { password: nextPassword } : {}),
+          expiresAt,
+        });
+        showMessage(this.t('shareSettingsSaved'));
+        dialog.destroy();
+        reload();
       } catch (error) { say(this.errorText(error)); }
-    })();
+    };
   }
 
   private async toggleDraft(documentId: string, draft: boolean) {
@@ -532,7 +711,8 @@ export default class SiyuanPublish extends Plugin {
    * 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。
    * publish 全量发布并在确认后撤下缺席文章；update 只上线新增和修改；auto 在保存后静默执行同样范围。
    */
-  private async publishTree(target: DocTreeTarget, mode: 'publish' | 'update' | 'auto' = 'publish') {
+  private async publishTree(target: DocTreeTarget, mode: 'publish' | 'update' | 'auto' = 'publish',
+    single = false) {
     if (this.blogBusy) return;
     const { origin, device } = this.session.current;
     if (!origin) { showMessage(this.t('saveSiteAddressFirst'), 4_000, 'error'); return; }
@@ -543,8 +723,10 @@ export default class SiyuanPublish extends Plugin {
       showMessage(this.t('scanningDocumentTree'));
       const scanned = scanBlogTree(await fetchBlogTree(target.notebookId, this.transport), root.path);
       if (!scanned.length) throw new Error(this.t('documentRootNotConfirmed'));
-      const docs = scanned.filter((doc) => !doc.draft);
-      const drafts = scanned.filter((doc) => doc.draft);
+      // 已发布列表的单条更新只处理选中的文章，不能把未发布的子文档一起带上线。
+      const scoped = single ? scanned.filter((doc) => doc.id === target.id) : scanned;
+      const docs = scoped.filter((doc) => !doc.draft);
+      const drafts = scoped.filter((doc) => doc.draft);
       const skipped = drafts.length;
       const order = await fetchBlogSiblingOrder(target.notebookId, docs, this.transport);
       const site = new PublishSite(origin, this.transport);
@@ -574,9 +756,10 @@ export default class SiyuanPublish extends Plugin {
       const takeover = me.autoPublish && localStorage.getItem(epochKey) !== String(me.epoch);
       const sourceKey = `siyuan-publish:blog-published:${origin}:${device.deviceId}:${root.notebookId}:${root.path}`;
       const knownPublished = localStorage.getItem(sourceKey) === '1';
-      const preview = await site.previewBatch(device, batch.manifest);
+      const preview = await site.previewBatch(device, batch.manifest, { noWithdraw: mode !== 'publish' });
       // 站点可能已恢复到首发前。本机记录只兼容未返回首发状态的旧站。
-      const firstPublish = preview.firstPublish ?? !knownPublished;
+      // 已发布列表的单条更新只针对在线记录，不存在“首次发布”；否则会误弹首发确认并放开撤下。
+      const firstPublish = single ? false : (preview.firstPublish ?? !knownPublished);
       if (preview.epoch !== me.epoch) throw new Error(this.t('takeoverDeviceChanged'));
       // 首发与设备接管都必须让作者看到清单；自动更新无人确认时跳过这两类情况。
       const updatesOnly = mode !== 'publish' && !firstPublish;
@@ -673,7 +856,7 @@ export default class SiyuanPublish extends Plugin {
     }
   }
 
-  private open(target?: DocumentTarget) {
+  private open(target?: DocumentTarget, preferredShareUrl?: string) {
     if (this.dialog) return;
     let discardReview = () => {};
     const dialog = new Dialog({ title: this.t('pluginTitle'), content: markup((key, params) => this.t(key, params)), width: target ? 'min(760px, 94vw)' : 'min(540px, 94vw)',
@@ -927,8 +1110,14 @@ export default class SiyuanPublish extends Plugin {
         for (const { shareUrl } of shares) addOption(shareUrl, shareUrl);
         addOption(newLink, this.t('createSeparateShare'));
       }
+      // 从列表进入时只认用户点中的那条分享，不能因它失效而换成同文档的另一条链接。
+      const preferred = preferredShareUrl && shares.some(({ shareUrl }) => shareUrl === preferredShareUrl)
+        ? preferredShareUrl : undefined;
       const keepTarget = shares.some(({ shareUrl }) => shareUrl === previous);
-      shareTarget.value = keepTarget ? previous : shares.length === 1 ? shares[0]!.shareUrl : '';
+      // 指定了来源分享时只认那一条：它失效就留空并提示，不能退回自动选中。
+      shareTarget.value = preferredShareUrl ? (preferred ?? '')
+        : (keepTarget ? previous : shares.length === 1 ? shares[0]!.shareUrl : '');
+      if (preferredShareUrl && !preferred && shareLookup === 'ready') say(this.t('shareUpdateUnavailable'));
       if (!keepTarget) syncShareScope();
       void refreshPreview();
       render();

@@ -183,3 +183,78 @@ it('更新上传带预览轮次和不撤下标记，普通发布不带这些参�
   await site.submitShare(device, { jobId, form });
   expect(transport.mock.calls[1]?.[0]).toBe('https://share.example.test/api/publish/jobs');
 });
+
+it('读取已发布记录并按状态还原站内链接', async () => {
+  const records = [
+    { publicationId: deviceId, kind: 'share', documentId: entry.documentId, notebookId: entry.documentId,
+      title: '合成分享', path: '/p/abcdefghijklmnopqrstuv', status: 'active', updatedAt: 1,
+      visibility: 'password', hasPassword: true, expiresAt: null },
+    { publicationId: '00000000-0000-4000-8000-000000000002', kind: 'post', documentId: entry.documentId,
+      notebookId: entry.documentId, title: '合成文章', path: '/blog/post', alias: 'post',
+      status: 'withdrawn', updatedAt: 2 },
+  ];
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: { records } }));
+  const site = new PublishSite('https://share.example.test', transport);
+  const [share, post] = records;
+  const { path: sharePath, ...shareRest } = share!;
+  const { path: postPath, ...postRest } = post!;
+  await expect(site.listRecords(device, 'history')).resolves.toEqual([
+    { ...shareRest, url: `https://share.example.test${sharePath}` },
+    { ...postRest, url: `https://share.example.test${postPath}` },
+  ]);
+  expect(transport.mock.calls[0]?.[0]).toBe('https://share.example.test/api/device/records?filter=history');
+  expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+});
+
+it.each([
+  [{ publicationId: deviceId, kind: 'share', documentId: entry.documentId, notebookId: entry.documentId,
+    title: '合成分享', path: 'https://another.example.test/p/abcdefghijklmnopqrstuv', status: 'active',
+    updatedAt: 1, visibility: 'link', hasPassword: false, expiresAt: null }],
+  [{ publicationId: deviceId, kind: 'share', documentId: entry.documentId, notebookId: entry.documentId,
+    title: '合成分享', path: '/p/short', status: 'active', updatedAt: 1,
+    visibility: 'link', hasPassword: false, expiresAt: null }],
+  [{ publicationId: deviceId, kind: 'share', documentId: entry.documentId, notebookId: entry.documentId,
+    title: '合成分享', path: '/p/abcdefghijklmnopqrstuv', status: 'draft', updatedAt: 1,
+    visibility: 'link', hasPassword: 1, expiresAt: null }],
+  [{ publicationId: deviceId, kind: 'post', documentId: entry.documentId, notebookId: entry.documentId,
+    title: '合成文章', path: '/blog/post?x=1', alias: 'post', status: 'active', updatedAt: 1 }],
+  [{ publicationId: deviceId, kind: 'post', documentId: entry.documentId, notebookId: entry.documentId,
+    title: '合成文章', path: '/blog/post', alias: '', status: 'active', updatedAt: 1 }],
+])('拒绝无效的已发布记录 %#', async (records) => {
+  const site = new PublishSite('https://share.example.test',
+    async () => Response.json({ code: 0, data: { records } }));
+  await expect(site.listRecords(device)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
+it('分享设置、撤销恢复和文章下线使用设备凭据并校验响应', async () => {
+  const id = deviceId;
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { publicationId: id, status: 'active' } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { publicationId: id, status: 'revoked' } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { publicationId: id, status: 'expired' } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { publicationId: id, status: 'withdrawn' } }));
+  const site = new PublishSite('https://share.example.test', transport);
+  await site.updateShareSettings(device, id, { visibility: 'password', password: '新密码', expiresAt: null });
+  const [patchUrl, patchOptions] = transport.mock.calls[0]!;
+  expect(patchUrl).toBe(`https://share.example.test/api/device/shares/${id}`);
+  expect(patchOptions?.method).toBe('PATCH');
+  expect(new Headers(patchOptions?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+  expect(JSON.parse(String(patchOptions?.body))).toEqual({ visibility: 'password', password: '新密码', expiresAt: null });
+  await site.revokeShare(device, id);
+  await site.restoreShare(device, id);
+  await site.withdrawPost(device, id);
+  expect(transport.mock.calls.slice(1).map(([url]) => url)).toEqual([
+    `https://share.example.test/api/device/shares/${id}/revoke`,
+    `https://share.example.test/api/device/shares/${id}/restore`,
+    `https://share.example.test/api/device/posts/${id}/withdraw`,
+  ]);
+  // 思源转发按 JSON 声明内容类型，动作请求必须带空 JSON，否则站点解析空体会 400。
+  for (const [, options] of transport.mock.calls.slice(1)) {
+    expect(options?.method).toBe('POST');
+    expect(new Headers(options?.headers).get('content-type')).toBe('application/json');
+    expect(options?.body).toBe('{}');
+  }
+  transport.mockResolvedValueOnce(Response.json({ code: 'SHARE_REVOKED' }, { status: 409 }));
+  await expect(site.updateShareSettings(device, id, { visibility: 'link', expiresAt: null }))
+    .rejects.toMatchObject({ code: 'SHARE_REVOKED' });
+});

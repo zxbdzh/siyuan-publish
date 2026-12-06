@@ -7,7 +7,10 @@ import type { DocTreeTarget } from '../src/blog-root.js';
 const host = vi.hoisted(() => {
   class Element extends EventTarget {
     children: Element[] = [];
-    textContent = '';
+    private text = '';
+    // 与真实 DOM 一致：清空文本时同时移除子节点，列表刷新才能被观察到。
+    get textContent() { return this.text; }
+    set textContent(value: string) { this.text = value; if (value === '') this.children.length = 0; }
     className = '';
     value = '';
     hidden = false;
@@ -109,6 +112,9 @@ let preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '
 let previewFails = false;
 let firstPublish: boolean | undefined = false;
 let publishedPosts: { documentId: string; alias: string; url: string; hasBody?: boolean }[] = [];
+let publishedRecords: unknown[] = [];
+let documentShares: unknown[] = [];
+let recordsHistoryGate: Promise<void> | undefined;
 let scannedDrafts: { id: string; title: string; path: string; draft: boolean; ownDraft: boolean }[] = [];
 let storage: Map<string, string>;
 let plugin: { publishTree(target: DocTreeTarget): Promise<void>; blogBusy: boolean; onunload(): void;
@@ -125,11 +131,17 @@ beforeEach(() => {
   firstPublish = false;
   onExport = undefined;
   publishedPosts = [];
+  publishedRecords = [];
+  documentShares = [];
+  recordsHistoryGate = undefined;
   scannedDrafts = [];
   openedLinks = [];
   storage = new Map([['siyuan-publish:device:v1', JSON.stringify({ origin: 'https://share.example.test', device })]]);
   vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => { storage.set(key, value); } });
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+    get length() { return storage.size; },
+    key: (index: number) => [...storage.keys()][index] ?? null });
   vi.stubGlobal('window', { siyuan: { config: { lang: 'zh_CN' } } });
   vi.stubGlobal('document', { createElement: () => {
     const link = new host.Element();
@@ -138,7 +150,26 @@ beforeEach(() => {
   } });
   host.request.mockImplementation(async (url, options) => {
     if (String(url).endsWith('/api/device/me')) return Response.json({ code: 0, data: me });
-    if (String(url).endsWith('/api/publish/preview')) {
+    if (String(url).split('?')[0]!.endsWith('/api/device/records')) {
+      const filter = new URL(String(url)).searchParams.get('filter') ?? 'active';
+      if (filter === 'history' && recordsHistoryGate) await recordsHistoryGate;
+      const records = (publishedRecords as { status: string }[])
+        .filter((record) => (filter === 'active') === (record.status === 'active'));
+      return Response.json({ code: 0, data: { records } });
+    }
+    if (String(url).includes('/api/device/shares/') && (options?.method ?? 'GET') === 'GET') {
+      return Response.json({ code: 0, data: { shares: documentShares } });
+    }
+    if (String(url).includes('/api/device/shares/')) {
+      const status = String(url).endsWith('/restore') ? 'active' : 'revoked';
+      return Response.json({ code: 0, data: { publicationId: new URL(String(url)).pathname.split('/')[4], status } });
+    }
+    if (String(url).includes('/api/device/posts/')) {
+      return Response.json({ code: 0, data: {
+        publicationId: new URL(String(url)).pathname.split('/')[4], status: 'withdrawn',
+      } });
+    }
+    if (String(url).split('?')[0]!.endsWith('/api/publish/preview')) {
       return previewFails ? Response.json({ code: 'INVALID_MANIFEST' }, { status: 400 })
         : Response.json({ code: 0, data: { ...preview, firstPublish } });
     }
@@ -243,8 +274,162 @@ it('顶栏发布打开首页并可进入分享、博客目录和已发布', asyn
   home = host.dialogs.at(-1)!;
   home.homeButtons()[2]!.click();
   expect(host.dialogs.at(-1)?.options.title).toBe('已发布');
-  expect(host.dialogs.at(-1)?.element.querySelector('[data-published-status]').textContent)
-    .toBe('本机还没有发布记录。发布后这里会显示最近一次结果。');
+  // W6：列表默认只拉「可访问」记录，空列表给出明确的下一步提示。
+  await vi.waitFor(() => expect(host.dialogs.at(-1)?.element.querySelector('[data-records-status]').textContent)
+    .toBe('还没有发布记录。'));
+  expect(host.request.mock.calls.some(([url]) => String(url).endsWith('/api/device/records?filter=active'))).toBe(true);
+});
+
+it('已发布列表默认只列可访问记录，切换历史后标明状态并按状态给出动作', async () => {
+  const share = (id: string, status: string) => ({
+    publicationId: id, kind: 'share', documentId: target.id, notebookId: target.notebookId,
+    title: '合成分享', path: '/p/abcdefghijklmnopqrstuv', status, updatedAt: 1,
+    visibility: 'link', hasPassword: false, expiresAt: null,
+  });
+  const post = (id: string, status: string) => ({
+    publicationId: id, kind: 'post', documentId: target.id, notebookId: target.notebookId,
+    title: '合成文章', path: '/blog/post', alias: 'post', status, updatedAt: 2,
+  });
+  publishedRecords = [
+    share('00000000-0000-4000-8000-000000000011', 'active'),
+    post('00000000-0000-4000-8000-000000000012', 'active'),
+    share('00000000-0000-4000-8000-000000000013', 'expired'),
+    share('00000000-0000-4000-8000-000000000014', 'revoked'),
+    post('00000000-0000-4000-8000-000000000015', 'withdrawn'),
+  ];
+  host.getTopBar()!.callback();
+  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  const dialog = host.dialogs.at(-1)!;
+  const list = dialog.element.querySelector('[data-records]');
+  type Row = InstanceType<typeof host.Element>;
+  const labels = (row: Row) => row.children[1]!.children.map((button) => button.textContent);
+  const meta = (row: Row) => row.children[0]!.children[1]!.textContent;
+
+  // 默认「可访问」只显示有效分享和在线文章。
+  await vi.waitFor(() => expect(list.children).toHaveLength(2));
+  expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 2 条');
+  expect(labels(list.children[0]!)).toEqual(['复制链接', '更新内容', '改分享设置', '撤销分享']);
+  expect(meta(list.children[0]!)).toBe('分享 · 有效');
+  expect(labels(list.children[1]!)).toEqual(['复制链接', '更新内容', '下线文章']);
+  expect(meta(list.children[1]!)).toBe('博客 · 有效');
+
+  // 标题即链接；剪贴板不可用时可以从打开的页面手动复制。
+  expect(list.children[0]!.children[0]!.children[0]!.href)
+    .toBe('https://share.example.test/p/abcdefghijklmnopqrstuv');
+  list.children[0]!.children[0]!.children[0]!.click();
+  expect(openedLinks.at(-1)?.href).toBe('https://share.example.test/p/abcdefghijklmnopqrstuv');
+  expect(openedLinks.at(-1)?.clicked).toBe(true);
+  list.children[0]!.children[1]!.children[0]!.click();
+  await vi.waitFor(() => expect(host.showMessage)
+    .toHaveBeenCalledWith('复制失败，请点击标题打开链接后手动复制。'));
+
+  // 历史筛选显示过期、撤销和下线项，并只保留各自可用的动作。
+  const filter = dialog.element.querySelector('[data-records-filter]');
+  filter.value = 'history';
+  filter.onchange!();
+  await vi.waitFor(() => expect(list.children).toHaveLength(3));
+  expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 3 条');
+  expect(list.children.map(meta)).toEqual(['分享 · 已过期', '分享 · 已撤销', '博客 · 已下线']);
+  expect(labels(list.children[0]!)).toEqual(['复制链接', '改分享设置']);
+  expect(labels(list.children[1]!)).toEqual(['复制链接', '恢复分享']);
+  expect(labels(list.children[2]!)).toEqual(['复制链接']);
+
+  // 恢复分享直接调用接口并刷新列表。
+  list.children[1]!.children[1]!.children[1]!.click();
+  await vi.waitFor(() => expect(callsTo('/api/device/shares/00000000-0000-4000-8000-000000000014/restore'))
+    .toHaveLength(1));
+  await vi.waitFor(() => expect(host.showMessage).toHaveBeenCalledWith('分享已恢复。'));
+
+  // 撤销分享与下线文章都必须先经过确认层。
+  filter.value = 'active';
+  filter.onchange!();
+  await vi.waitFor(() => expect(list.children).toHaveLength(2));
+  list.children[0]!.children[1]!.children[3]!.click();
+  expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-message]').textContent)
+    .toBe('撤销后链接将无法访问，可从历史记录恢复。确定撤销这个分享？');
+  host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').click();
+  await vi.waitFor(() => expect(callsTo('/api/device/shares/00000000-0000-4000-8000-000000000011/revoke'))
+    .toHaveLength(1));
+  await vi.waitFor(() => expect(host.showMessage).toHaveBeenCalledWith('分享已撤销。'));
+
+  list.children[1]!.children[1]!.children[2]!.click();
+  expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-message]').textContent)
+    .toBe('下线后访客将无法打开这篇文章。确定下线？');
+  host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').click();
+  await vi.waitFor(() => expect(callsTo('/api/device/posts/00000000-0000-4000-8000-000000000012/withdraw'))
+    .toHaveLength(1));
+  await vi.waitFor(() => expect(host.showMessage).toHaveBeenCalledWith('文章已下线。'));
+});
+
+it('快速切回可访问时，较慢的历史请求不会覆盖当前列表', async () => {
+  const share = (id: string, status: string, updatedAt: number) => ({ publicationId: id, kind: 'share',
+    documentId: target.id, notebookId: target.notebookId, title: '合成分享', path: `/p/${'C'.repeat(22)}`,
+    status, updatedAt, visibility: 'link', hasPassword: false, expiresAt: null });
+  publishedRecords = [share('00000000-0000-4000-8000-000000000021', 'active', 1),
+    share('00000000-0000-4000-8000-000000000022', 'revoked', 2),
+    share('00000000-0000-4000-8000-000000000023', 'revoked', 3)];
+  host.getTopBar()!.callback();
+  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  const dialog = host.dialogs.at(-1)!;
+  const list = dialog.element.querySelector('[data-records]') as InstanceType<typeof host.Element>;
+  const filter = dialog.element.querySelector('[data-records-filter]');
+  await vi.waitFor(() => expect(list.children).toHaveLength(1));
+
+  let release!: () => void;
+  recordsHistoryGate = new Promise<void>((resolve) => { release = resolve; });
+  filter.value = 'history';
+  filter.onchange!();
+  filter.value = 'active';
+  filter.onchange!();
+  await vi.waitFor(() => expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 1 条'));
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(list.children).toHaveLength(1);
+  expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 1 条');
+});
+
+it('从已发布列表更新博客只导出选中的文章', async () => {
+  publishedRecords = [{ publicationId: '00000000-0000-4000-8000-000000000012', kind: 'post',
+    documentId: target.id, notebookId: target.notebookId, title: '合成文章', path: '/blog/post', alias: 'post',
+    status: 'active', updatedAt: 2 }];
+  // 扫描结果里还有一篇未发布、非草稿的子文档：单条更新不能把它一起带上线。
+  scannedDrafts = [{ id: '20261204120000-child01', title: '子篇', path: `/${target.id}/child.sy`,
+    draft: false, ownDraft: false }];
+  // 线上误报首发时，单条记录更新仍须走“仅新增和修改”，不能弹首发确认并放开撤下。
+  firstPublish = true;
+  host.getTopBar()!.callback();
+  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  const list = host.dialogs.at(-1)!.element.querySelector('[data-records]') as InstanceType<typeof host.Element>;
+  await vi.waitFor(() => expect(list.children).toHaveLength(1));
+  list.children[0]!.children[1]!.children[1]!.click();
+  await vi.waitFor(() => expect(host.dialogs.at(-1)?.options.title).toBe('更新博客（仅新增和修改）'));
+  host.dialogs.at(-1)!.click('[data-confirm]');
+  await vi.waitFor(() => expect(callsTo('/api/publish/jobs')).toHaveLength(1));
+  const [url, request] = callsTo('/api/publish/jobs')[0]!;
+  const manifest = JSON.parse((request!.body as FormData).get('manifest') as string);
+  expect(manifest.documents.map((doc: { documentId: string }) => doc.documentId)).toEqual([target.id]);
+  expect(new URL(String(url)).searchParams.get('withdraw')).toBe('0');
+  // 预览与提交使用同一撤下标记，避免把不会恢复的文章算作新增。
+  expect(new URL(String(callsTo('/api/publish/preview')[0]![0])).searchParams.get('withdraw')).toBe('0');
+});
+
+it('从分享记录更新只认所选链接，不替换成同文档的其他分享', async () => {
+  publishedRecords = [{ publicationId: '00000000-0000-4000-8000-000000000011', kind: 'share',
+    documentId: target.id, notebookId: target.notebookId, title: '合成分享', path: `/p/${'A'.repeat(22)}`,
+    status: 'active', updatedAt: 1, visibility: 'link', hasPassword: false, expiresAt: null }];
+  // 所选链接已在站点失效，查询只剩同文档的另一条分享；面板不得自动改选它。
+  documentShares = [{ revisionId: '00000000-0000-4000-8000-000000000099',
+    shareUrl: `https://share.example.test/p/${'B'.repeat(22)}`, hasDirectory: false }];
+  host.getTopBar()!.callback();
+  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  const records = host.dialogs.at(-1)!.element.querySelector('[data-records]') as InstanceType<typeof host.Element>;
+  await vi.waitFor(() => expect(records.children).toHaveLength(1));
+  records.children[0]!.children[1]!.children[1]!.click();
+  const panel = host.dialogs.at(-1)!;
+  await vi.waitFor(() => expect(callsTo(`/api/device/shares/${target.id}`).length).toBeGreaterThan(0));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-status]').textContent)
+    .toBe('这条分享已不可更新，请重新选择链接。'));
+  expect(panel.element.querySelector('#syp-share-target').value).toBe('');
 });
 
 it('打开文档时首页显示标题，分享入口带入该文档', () => {
@@ -476,4 +661,41 @@ it.each(['request-failure', 'epoch-changed'])('%s 时显示错误并中止，不
   expect(host.dialogs).toHaveLength(0);
   expect(host.showMessage).toHaveBeenLastCalledWith(expect.any(String), 5_000, 'error');
   expect(plugin.blogBusy).toBe(false);
+});
+
+const autoKey = `siyuan-publish:auto-update:v1:https://share.example.test:${device.deviceId}:${target.notebookId}|/${target.id}`;
+const runAutoUpdates = () => (plugin as unknown as { runAutoUpdates(): Promise<void> }).runAutoUpdates();
+
+it('失去自动发布身份的旧设备不会再自动上传', async () => {
+  me.autoPublish = false;
+  storage.set(epochKey, '3');
+  storage.set(autoKey, '1');
+  await runAutoUpdates();
+  // 目录开关仍在，但设备已被站点替换；自动流程必须停在导出之前。
+  expect(callsTo('/api/publish/preview')).toHaveLength(0);
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
+
+it('发布忙碌时到期的保存在结束后补跑', async () => {
+  storage.set(epochKey, '3');
+  storage.set(autoKey, '1');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const implementation = host.request.getMockImplementation()!;
+  let previews = 0;
+  host.request.mockImplementation(async (url, options) => {
+    // 首轮预览卡住，模拟仍在导出/上传时又保存了一次。
+    if (String(url).split('?')[0]!.endsWith('/api/publish/preview') && ++previews === 1) await gate;
+    return implementation(url, options);
+  });
+
+  const first = runAutoUpdates();
+  await vi.waitFor(() => expect(previews).toBe(1));
+  expect(plugin.blogBusy).toBe(true);
+  await runAutoUpdates();
+  release();
+  await first;
+
+  await vi.waitFor(() => expect(callsTo('/api/publish/jobs')).toHaveLength(2));
+  expect(callsTo('/api/publish/preview')).toHaveLength(2);
 });

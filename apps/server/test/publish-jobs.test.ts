@@ -735,3 +735,112 @@ it('博客文章的附件可以匿名读取，文章撤下后立即失效', asyn
   db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = ?").run(alias);
   expect((await app.inject(imageUrl)).statusCode).toBe(404);
 });
+
+it('已发布列表按状态筛选，分享改密、撤销与恢复同步到阅读页', async () => {
+  const password = '合成访问密码-旧';
+  const nextPassword = '合成访问密码-新';
+  const firstManifest = { ...fixture(), protocol: 2, access: { visibility: 'password', password } };
+  expect((await upload(firstManifest)).statusCode).toBe(202);
+  const first = await finished(firstManifest.jobId);
+  const firstPath = new URL(first.shareUrl).pathname;
+
+  const records = (filter?: string) => app.inject({ url: `/api/device/records${filter ? `?filter=${filter}` : ''}`,
+    headers: { authorization: authorDevice.authorization } });
+  const list = async (filter: 'active' | 'history') =>
+    (await records(filter)).json().data.records as Array<Record<string, unknown>>;
+
+  expect((await app.inject('/api/device/records')).statusCode).toBe(401);
+  expect((await records('nope')).statusCode).toBe(400);
+  expect(await list('active')).toContainEqual(expect.objectContaining({
+    publicationId: first.publicationId, kind: 'share', documentId, notebookId: documentId,
+    title: '合成文档', path: firstPath, status: 'active', visibility: 'password', hasPassword: true,
+  }));
+
+  // 从列表改密码：旧密码立即失效，新密码可解锁原链接。
+  const patch = (publicationId: string, payload: object) => app.inject({ method: 'PATCH',
+    url: `/api/device/shares/${publicationId}`,
+    headers: { authorization: authorDevice.authorization, 'content-type': 'application/json' }, payload });
+  const unlock = (value: string) => app.inject({ method: 'POST', url: `${firstPath}/unlock`,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ password: value }).toString() });
+  expect((await unlock(password)).statusCode).toBe(303);
+  expect((await patch(first.publicationId, { visibility: 'password', password: nextPassword })).statusCode).toBe(200);
+  expect((await unlock(password)).statusCode).toBe(401);
+  expect((await unlock(nextPassword)).statusCode).toBe(303);
+
+  // 改成普通链接后阅读页不再要求密码，列表同步去掉密码标记。
+  expect((await patch(first.publicationId, { visibility: 'link' })).json().data)
+    .toEqual({ publicationId: first.publicationId, status: 'active' });
+  expect((await app.inject(firstPath)).statusCode).toBe(200);
+  expect((await list('active')).find((row) => row.publicationId === first.publicationId))
+    .toMatchObject({ visibility: 'link', hasPassword: false });
+
+  // 过期记录默认不出现；历史筛选可见，延长有效期后回到可访问列表。
+  const secondManifest = fixture();
+  expect((await upload(secondManifest)).statusCode).toBe(202);
+  const second = await finished(secondManifest.jobId);
+  db.prepare('UPDATE shares SET expires_at = ? WHERE publication_id = ?').run(Date.now() - 1, second.publicationId);
+  expect(await list('active')).not.toContainEqual(expect.objectContaining({ publicationId: second.publicationId }));
+  expect(await list('history')).toContainEqual(expect.objectContaining({
+    publicationId: second.publicationId, status: 'expired',
+  }));
+  const extended = await patch(second.publicationId, { visibility: 'link', expiresAt: Date.now() + 60_000 });
+  expect(extended.json().data).toEqual({ publicationId: second.publicationId, status: 'active' });
+  expect(await list('active')).toContainEqual(expect.objectContaining({
+    publicationId: second.publicationId, status: 'active',
+  }));
+
+  // 撤销后原链接立即不可访问；撤销项只能从历史查看，改设置前须先恢复。
+  const revoke = await app.inject({ method: 'POST', url: `/api/device/shares/${first.publicationId}/revoke`,
+    headers: { authorization: authorDevice.authorization } });
+  expect(revoke.json().data).toEqual({ publicationId: first.publicationId, status: 'revoked' });
+  expect((await app.inject(firstPath)).statusCode).toBe(404);
+  expect(await list('active')).not.toContainEqual(expect.objectContaining({ publicationId: first.publicationId }));
+  expect(await list('history')).toContainEqual(expect.objectContaining({
+    publicationId: first.publicationId, status: 'revoked',
+  }));
+  const rejected = await patch(first.publicationId, { visibility: 'link' });
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().code).toBe('SHARE_REVOKED');
+
+  // 恢复沿用原地址，且不会隐式续期。
+  const restored = await app.inject({ method: 'POST', url: `/api/device/shares/${first.publicationId}/restore`,
+    headers: { authorization: authorDevice.authorization } });
+  expect(restored.json().data).toEqual({ publicationId: first.publicationId, status: 'active' });
+  // 恢复后保留恢复时间，记录才能区分「从未撤销」与「撤销后恢复」。
+  expect(db.prepare('SELECT restored_at FROM shares WHERE publication_id = ?').pluck()
+    .get(first.publicationId)).toEqual(expect.any(Number));
+  expect((await app.inject(firstPath)).statusCode).toBe(200);
+  expect(await list('active')).toContainEqual(expect.objectContaining({
+    publicationId: first.publicationId, status: 'active',
+  }));
+  expect((await app.inject({ method: 'POST', url: `/api/device/shares/${randomUUID()}/revoke`,
+    headers: { authorization: authorDevice.authorization } })).statusCode).toBe(404);
+});
+
+it('历史筛选能看到最新 200 条有效记录之前的撤销分享', async () => {
+  const now = Date.now();
+  const insertDocument = db.prepare(`INSERT INTO documents (id, notebook_id, title, hpath, created_at, updated_at)
+    VALUES (?, ?, '合成分享', ?, ?, ?)`);
+  const insertPublication = db.prepare(`INSERT INTO publications (id, kind, document_id, created_at, updated_at)
+    VALUES (?, 'share', ?, ?, ?)`);
+  const insertShare = db.prepare(`INSERT INTO shares (publication_id, short_id, visibility, revoked_at, created_at)
+    VALUES (?, ?, 'link', ?, ?)`);
+  db.transaction(() => {
+    for (let index = 0; index <= 200; index += 1) {
+      const docId = `20261203120000-s${String(index).padStart(5, '0')}`;
+      const publicationId = randomUUID();
+      const at = now - 10_000 + index;
+      insertDocument.run(docId, documentId, `/分享/${index}`, at, at);
+      insertPublication.run(publicationId, docId, at, at);
+      // 最早的一条已撤销，其余 200 条有效且更新时间更晚。
+      insertShare.run(publicationId, `short${String(index).padStart(18, '0')}`, index === 0 ? at : null, at);
+    }
+  })();
+  const records = await app.inject({ url: '/api/device/records?filter=history',
+    headers: { authorization: authorDevice.authorization } });
+  const shares = (records.json().data.records as Array<Record<string, unknown>>)
+    .filter((row) => row.kind === 'share');
+  expect(shares).toHaveLength(1);
+  expect(shares[0]).toMatchObject({ status: 'revoked', title: '合成分享' });
+});

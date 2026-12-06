@@ -39,9 +39,10 @@ export function isPostInScope(row: Pick<CurrentPost, 'documentId' | 'hpath' | 't
 /**
  * 对比“设备将要发布的清单”和“网站当前文章”（D24）。
  * 范围判定与批次提交的撤下逻辑保持一致，否则预览会承诺撤下实际不会动的文章。
+ * restoreWithdrawn 与提交侧的 no-withdraw 相反：两者必须同源，预览才不会多报或少报恢复。
  */
 export function computePostDiff(db: AppDatabase, target: PublishTarget,
-  documents: PublishPreview['documents']): PostDiff {
+  documents: PublishPreview['documents'], restoreWithdrawn = true): PostDiff {
   const rows = db.prepare(`SELECT d.id AS documentId, po.alias, COALESCE(po.hpath, d.hpath) AS hpath,
       po.tree_path AS treePath, r.title, r.digest AS revisionDigest
     FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
@@ -51,10 +52,19 @@ export function computePostDiff(db: AppDatabase, target: PublishTarget,
     ORDER BY hpath`).all(target.notebookId) as CurrentPost[];
 
   const current = new Map(rows.filter((row) => isPostInScope(row, target)).map((row) => [row.documentId, row]));
-  const proposed = new Set(documents.map((doc) => doc.documentId));
+  // 已下线的文章不会被「仅更新」和自动更新静默恢复；完整发布确认后会重新上线。
+  const withdrawnRows = db.prepare(`SELECT d.id AS documentId, COALESCE(po.hpath, d.hpath) AS hpath,
+      po.tree_path AS treePath
+    FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
+    JOIN documents d ON d.id = p.document_id
+    WHERE po.status = 'withdrawn' AND COALESCE(po.notebook_id, d.notebook_id) = ?`).all(target.notebookId) as
+    Array<Pick<CurrentPost, 'documentId' | 'hpath' | 'treePath'>>;
+  const withdrawnIds = new Set(withdrawnRows.filter((row) => isPostInScope(row, target)).map((row) => row.documentId));
+  const proposedDocuments = restoreWithdrawn ? documents : documents.filter((doc) => !withdrawnIds.has(doc.documentId));
+  const proposed = new Set(proposedDocuments.map((doc) => doc.documentId));
   const added: PostDiffItem[] = [];
   const modified: PostDiffItem[] = [];
-  for (const doc of documents) {
+  for (const doc of proposedDocuments) {
     const row = current.get(doc.documentId);
     // 未指定地址时提交会沿用原地址；首次发布退回文档 ID。
     const alias = doc.alias ?? row?.alias ?? doc.documentId;

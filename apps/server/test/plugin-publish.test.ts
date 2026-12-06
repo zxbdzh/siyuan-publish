@@ -256,4 +256,5 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
     db?.close();
     await rm(dataDir, { recursive: true, force: true });
   }
-});
+  // 整本 2,000 篇的端到端发布接近默认 5 秒上限，避免机器负载导致偶发超时。
+}, 30_000);

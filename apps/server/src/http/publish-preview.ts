@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { publishPreviewSchema } from '@siyuan-publish/shared';
 import type { AppDatabase } from '../db.js';
 import { computePostDiff } from '../publish/post-diff.js';
@@ -18,23 +19,29 @@ function ok(request: FastifyRequest, data: unknown) {
  */
 export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDatabase): void {
   const currentEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
+  // 与上传接口的 withdraw 同义：0 表示这次提交不会撤下缺席文章，也不恢复已下线文章。
+  const withdrawSchema = z.enum(['0', '1']).optional();
 
-  app.post('/api/publish/preview', { bodyLimit: 1_048_576 }, async (request, reply) => {
-    reply.header('cache-control', 'no-store');
-    const auth = authenticateDevice(db, request.headers.authorization);
-    if (auth.status === 'revoked') return fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。');
-    if (auth.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。');
-    const input = publishPreviewSchema.safeParse(request.body);
-    if (!input.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档清单格式无效。');
-    const { target, documents } = input.data;
-    // 与发布提交使用相同的范围规则；越界清单会让“撤下”清单失真，直接拒绝。
-    const outOfScope = documents.some((doc) => {
-      if (target.treePath === undefined) return doc.treePath !== undefined;
-      if (!doc.treePath || !doc.treePath.endsWith(`/${doc.documentId}`)) return true;
-      return !(target.treePath === '/' || target.treePath === doc.treePath ||
-        doc.treePath.startsWith(`${target.treePath}/`));
+  app.post<{ Querystring: { withdraw?: unknown } }>('/api/publish/preview', { bodyLimit: 1_048_576 },
+    async (request, reply) => {
+      reply.header('cache-control', 'no-store');
+      const auth = authenticateDevice(db, request.headers.authorization);
+      if (auth.status === 'revoked') return fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。');
+      if (auth.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请提供有效的设备令牌。');
+      const withdraw = withdrawSchema.safeParse(request.query.withdraw);
+      if (!withdraw.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '撤下选项格式无效。');
+      const input = publishPreviewSchema.safeParse(request.body);
+      if (!input.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档清单格式无效。');
+      const { target, documents } = input.data;
+      // 与发布提交使用相同的范围规则；越界清单会让“撤下”清单失真，直接拒绝。
+      const outOfScope = documents.some((doc) => {
+        if (target.treePath === undefined) return doc.treePath !== undefined;
+        if (!doc.treePath || !doc.treePath.endsWith(`/${doc.documentId}`)) return true;
+        return !(target.treePath === '/' || target.treePath === doc.treePath ||
+          doc.treePath.startsWith(`${target.treePath}/`));
+      });
+      if (outOfScope) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档不在本次发布范围内。');
+      return ok(request, { epoch: Number(currentEpoch.get() ?? 0),
+        ...computePostDiff(db, target, documents, withdraw.data !== '0') });
     });
-    if (outOfScope) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档不在本次发布范围内。');
-    return ok(request, { epoch: Number(currentEpoch.get() ?? 0), ...computePostDiff(db, target, documents) });
-  });
 }

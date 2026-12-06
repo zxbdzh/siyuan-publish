@@ -2,11 +2,13 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
-import { documentIdSchema, publishManifestSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { authenticateDevice } from '../http/device-auth.js';
+import { hashSharePassword } from '../http/publish-upload.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
 import { isPostInScope, postRevisionDigest } from './post-diff.js';
@@ -114,6 +116,180 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     FROM posts po JOIN publications p ON p.id = po.publication_id JOIN documents d ON d.id = p.document_id
     WHERE p.kind = 'post' AND COALESCE(po.notebook_id, d.notebook_id) = ? AND po.status = 'active'`);
 
+  // ---- W6：插件「已发布」列表与单条管理 ----
+  // 列表状态以服务端权限、期限和撤销记录为准，插件不自行推断。
+  type ShareRecordRow = { publicationId: string; documentId: string; notebookId: string; title: string;
+    path: string; visibility: 'link' | 'public' | 'password'; hasPassword: number;
+    expiresAt: number | null; revokedAt: number | null; updatedAt: number };
+  type PostRecordRow = { publicationId: string; documentId: string; notebookId: string; title: string;
+    path: string; alias: string; postStatus: string; hasBody: number; updatedAt: number };
+  // 先筛状态再截断：先取最新 200 条会让更早的撤销、过期记录永远查不到。
+  // shortcut: 个人站点记录量小，全量读入内存筛选；记录上万时再改为分页查询。
+  const allShareRecords = db.prepare(`SELECT p.id AS publicationId, p.document_id AS documentId,
+      d.notebook_id AS notebookId, COALESCE(r.title, d.title) AS title, '/p/' || s.short_id AS path,
+      s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.expires_at AS expiresAt,
+      s.revoked_at AS revokedAt, COALESCE(r.created_at, s.created_at) AS updatedAt
+    FROM publications p JOIN shares s ON s.publication_id = p.id JOIN documents d ON d.id = p.document_id
+    LEFT JOIN revisions r ON r.id = p.current_revision_id
+    WHERE p.kind = 'share' ORDER BY updatedAt DESC`);
+  const allPostRecords = db.prepare(`SELECT p.id AS publicationId, p.document_id AS documentId,
+      COALESCE(po.notebook_id, d.notebook_id) AS notebookId, COALESCE(r.title, d.title) AS title,
+      '/blog/' || po.alias AS path, po.alias, po.status AS postStatus, COALESCE(r.has_body, 0) AS hasBody,
+      COALESCE(po.updated_at, r.created_at, p.updated_at) AS updatedAt
+    FROM publications p JOIN posts po ON po.publication_id = p.id JOIN documents d ON d.id = p.document_id
+    LEFT JOIN revisions r ON r.id = p.current_revision_id
+    WHERE p.kind = 'post' ORDER BY updatedAt DESC`);
+  const shareTarget = db.prepare(`SELECT s.visibility, s.password_hash AS passwordHash,
+      s.expires_at AS expiresAt, s.revoked_at AS revokedAt, r.id AS revisionId
+    FROM publications p JOIN shares s ON s.publication_id = p.id
+    LEFT JOIN revisions r ON r.id = p.current_revision_id AND r.state = 'active'
+    WHERE p.id = ? AND p.kind = 'share'`);
+  const updateShareSettings = db.prepare(`UPDATE shares SET visibility = ?, password_hash = ?, expires_at = ?
+    WHERE publication_id = ? AND revoked_at IS NULL`);
+  const shareState = db.prepare(`SELECT s.expires_at AS expiresAt, s.revoked_at AS revokedAt
+    FROM publications p JOIN shares s ON s.publication_id = p.id WHERE p.id = ? AND p.kind = 'share'`);
+  const revokeShareNow = db.prepare('UPDATE shares SET revoked_at = COALESCE(revoked_at, ?) WHERE publication_id = ?');
+  const restoreShareNow = db.prepare('UPDATE shares SET revoked_at = NULL, restored_at = ? WHERE publication_id = ?');
+  const postTarget = db.prepare(`SELECT po.status, p.current_revision_id AS revisionId
+    FROM publications p JOIN posts po ON po.publication_id = p.id WHERE p.id = ? AND p.kind = 'post'`);
+  const publicationIdSchema = z.string().uuid().transform((value) => value.toLowerCase());
+  const recordFilterSchema = z.enum(['active', 'history', 'all']);
+  // 密码分享才带密码；切换成其它可见性时服务端清空旧摘要。
+  const shareSettingsSchema = z.object({
+    visibility: z.enum(['link', 'public', 'password']),
+    password: sharePasswordSchema.optional(),
+    expiresAt: z.number().int().positive().safe().nullable().optional(),
+  }).strict().refine((value) => value.visibility === 'password' || value.password === undefined, {
+    message: '只有密码分享可以设置密码。',
+  });
+
+  type RecordStatus = 'active' | 'expired' | 'revoked' | 'withdrawn';
+  const shareStatus = (row: { expiresAt: number | null; revokedAt: number | null }, now: number): RecordStatus =>
+    row.revokedAt !== null ? 'revoked' : row.expiresAt !== null && row.expiresAt <= now ? 'expired' : 'active';
+
+  /** 设备管理接口统一返回 JSON 错误；调用方已发送响应时返回 undefined。 */
+  function requireDevice(request: FastifyRequest, reply: FastifyReply): string | undefined {
+    reply.header('cache-control', 'no-store');
+    const auth = authenticateDevice(db, request.headers.authorization);
+    if (auth.status === 'authenticated') return auth.device.id;
+    const revoked = auth.status === 'revoked';
+    reply.code(401).send({ code: revoked ? 'DEVICE_REVOKED' : 'AUTH_REQUIRED',
+      message: revoked ? '设备授权已撤销。' : '请提供有效的设备令牌。', data: null, requestId: request.id });
+    return undefined;
+  }
+
+  function badRequest(request: FastifyRequest, reply: FastifyReply, message: string) {
+    return reply.code(400).send({ code: 'BAD_REQUEST', message, data: null, requestId: request.id });
+  }
+
+  function notFound(request: FastifyRequest, reply: FastifyReply, message: string) {
+    return reply.code(404).send({ code: 'NOT_FOUND', message, data: null, requestId: request.id });
+  }
+
+  app.get<{ Querystring: { filter?: unknown } }>('/api/device/records', async (request, reply) => {
+    if (!requireDevice(request, reply)) return;
+    const filter = recordFilterSchema.safeParse(request.query.filter ?? 'active');
+    if (!filter.success) return badRequest(request, reply, '筛选方式无效。');
+    const now = Date.now();
+    const records = [
+      ...(allShareRecords.all() as ShareRecordRow[]).map((row) => ({
+        publicationId: row.publicationId, kind: 'share' as const, documentId: row.documentId,
+        notebookId: row.notebookId, title: row.title, path: row.path, status: shareStatus(row, now),
+        updatedAt: row.updatedAt, visibility: row.visibility, hasPassword: row.hasPassword === 1,
+        expiresAt: row.expiresAt,
+      })),
+      ...(allPostRecords.all() as PostRecordRow[]).map((row) => ({
+        publicationId: row.publicationId, kind: 'post' as const, documentId: row.documentId,
+        notebookId: row.notebookId, title: row.title, path: row.path, alias: row.alias,
+        // 空父文档只是目录节点，阅读页按 has_body 返回 404，不能算可访问记录。
+        status: (row.postStatus === 'active' && row.hasBody === 1 ? 'active' : 'withdrawn') as RecordStatus,
+        updatedAt: row.updatedAt,
+      })),
+    ].filter((row) => filter.data === 'all' || (filter.data === 'active') === (row.status === 'active'))
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200);
+    return { code: 0, message: '', data: { records }, requestId: request.id };
+  });
+
+  /** 改分享的可见性、密码或有效期；撤销后的记录须先恢复。 */
+  app.patch<{ Params: { id: string } }>('/api/device/shares/:id', { bodyLimit: 4096 }, async (request, reply) => {
+    if (!requireDevice(request, reply)) return;
+    const id = publicationIdSchema.safeParse(request.params.id);
+    const input = shareSettingsSchema.safeParse(request.body);
+    if (!id.success) return notFound(request, reply, '找不到该分享。');
+    if (!input.success) return badRequest(request, reply, '分享设置格式无效。');
+    const row = shareTarget.get(id.data) as { passwordHash: string | null; expiresAt: number | null;
+      revokedAt: number | null; revisionId: string | null } | undefined;
+    if (!row) return notFound(request, reply, '找不到该分享。');
+    if (row.revokedAt !== null) {
+      return reply.code(409).send({ code: 'SHARE_REVOKED', message: '分享已撤销，请先恢复。', data: null, requestId: request.id });
+    }
+    if (!row.revisionId) return notFound(request, reply, '分享内容不可用。');
+    if (input.data.expiresAt !== undefined && input.data.expiresAt !== null && input.data.expiresAt <= Date.now()) {
+      return badRequest(request, reply, '有效期必须晚于当前时间。');
+    }
+    let passwordHash = row.passwordHash;
+    if (input.data.visibility !== 'password') passwordHash = null;
+    else if (input.data.password !== undefined) passwordHash = await hashSharePassword(input.data.password);
+    else if (!passwordHash) return badRequest(request, reply, '密码分享需要设置密码。');
+    const expiresAt = input.data.expiresAt === undefined ? row.expiresAt : input.data.expiresAt;
+    // 异步校验密码期间可能刚被撤销；更新条件再次限制 revoked_at IS NULL。
+    if (!updateShareSettings.run(input.data.visibility, passwordHash, expiresAt, id.data).changes) {
+      return reply.code(409).send({ code: 'SHARE_REVOKED', message: '分享已撤销，请先恢复。', data: null, requestId: request.id });
+    }
+    const status = expiresAt !== null && expiresAt <= Date.now() ? 'expired' : 'active';
+    return { code: 0, message: '', data: { publicationId: id.data, status }, requestId: request.id };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/device/shares/:id/revoke', { bodyLimit: 4096 }, async (request, reply) => {
+    if (!requireDevice(request, reply)) return;
+    const id = publicationIdSchema.safeParse(request.params.id);
+    if (!id.success) return notFound(request, reply, '找不到该分享。');
+    const row = shareState.get(id.data) as { expiresAt: number | null; revokedAt: number | null } | undefined;
+    if (!row) return notFound(request, reply, '找不到该分享。');
+    revokeShareNow.run(Date.now(), id.data);
+    return { code: 0, message: '', data: { publicationId: id.data, status: 'revoked' }, requestId: request.id };
+  });
+
+  /** 从历史记录恢复已撤销分享；到期时间仍按原值判断，不隐式续期。 */
+  app.post<{ Params: { id: string } }>('/api/device/shares/:id/restore', { bodyLimit: 4096 }, async (request, reply) => {
+    if (!requireDevice(request, reply)) return;
+    const id = publicationIdSchema.safeParse(request.params.id);
+    if (!id.success) return notFound(request, reply, '找不到该分享。');
+    const row = shareState.get(id.data) as { expiresAt: number | null; revokedAt: number | null } | undefined;
+    if (!row) return notFound(request, reply, '找不到该分享。');
+    restoreShareNow.run(Date.now(), id.data);
+    // 恢复后的状态只看期限：row 是更新前读到的，revokedAt 仍是撤销标记，不能直接复用 shareStatus。
+    const status = row.expiresAt !== null && row.expiresAt <= Date.now() ? 'expired' : 'active';
+    return { code: 0, message: '', data: { publicationId: id.data, status }, requestId: request.id };
+  });
+
+  /** 下线博客文章；与批量发布撤下保持一致，同时撤下当前版本并清理索引。 */
+  const withdrawPostNow = db.transaction((publicationId: string) => {
+    const row = postTarget.get(publicationId) as { status: string; revisionId: string | null } | undefined;
+    if (!row) return 'missing' as const;
+    if (row.status === 'withdrawn') return 'withdrawn' as const;
+    if (row.status !== 'active') return 'inactive' as const;
+    const now = Date.now();
+    withdrawPost.run(now, publicationId);
+    if (row.revisionId) withdrawRevision.run(row.revisionId);
+    removeSearchIndex(db, publicationId);
+    removeInteractions(db, publicationId);
+    return 'withdrawn' as const;
+  });
+
+  app.post<{ Params: { id: string } }>('/api/device/posts/:id/withdraw', { bodyLimit: 4096 }, async (request, reply) => {
+    if (!requireDevice(request, reply)) return;
+    const id = publicationIdSchema.safeParse(request.params.id);
+    if (!id.success) return notFound(request, reply, '找不到这篇文章。');
+    const result = withdrawPostNow.immediate(id.data);
+    if (result === 'missing') return notFound(request, reply, '找不到这篇文章。');
+    if (result === 'inactive') {
+      return reply.code(409).send({ code: 'POST_NOT_ACTIVE', message: '这篇文章当前不可下线。', data: null, requestId: request.id });
+    }
+    return { code: 0, message: '', data: { publicationId: id.data, status: 'withdrawn' }, requestId: request.id };
+  });
+
+
   const commit = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, htmls: string[]) => {
     const now = Date.now();
     // 上传受理与提交之间可能撤销设备；最后一次检查必须和版本切换处于同一事务。
@@ -186,7 +362,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
    */
   const commitPost = db.transaction((job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>,
     doc: ReturnType<typeof publishManifestSchema.parse>['documents'][number], html: string,
-    { hasBody, autoSummary, text }: ReturnType<typeof blogBodyMetadata>) => {
+    { hasBody, autoSummary, text }: ReturnType<typeof blogBodyMetadata>, restoreWithdrawn: boolean) => {
     const now = Date.now();
     if (!enabledDevice.get(job.deviceId)) return undefined;
     // 每篇都在自己的事务里再校验一次：接管发生在批次中途时，后续篇不得继续覆盖。
@@ -209,6 +385,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const publicationId = current?.publicationId ?? randomUUID();
     // 未指定地址时沿用原地址；首次发布退回文档 ID，改标题或移动目录都不变（D26）。
     const alias = doc.alias ?? current?.alias ?? doc.documentId;
+    // 已下线文章只能经作者确认的完整发布恢复；自动更新和「仅更新」都带 no-withdraw，不得把它重新公开。
+    if (current?.status === 'withdrawn' && !restoreWithdrawn) {
+      return { documentId: doc.documentId, alias, revisionId: current.revisionId, hasBody: Boolean(hasBody) };
+    }
 
     saveDocument.run(doc.documentId, manifest.target.notebookId, doc.title, doc.hpath, doc.sourceUpdatedAt, now, now);
     if (!current) {
@@ -309,7 +489,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       try {
         const html = await preparePost(job, manifest, folder, doc);
         const metadata = blogBodyMetadata(html);
-        const result = commitPost.immediate(job, manifest, doc, html, metadata);
+        const result = commitPost.immediate(job, manifest, doc, html, metadata, !keepMissing);
         if (result === 'stale') { stale = true; break; }
         if (result === 'conflict') { conflict = true; break; }
         // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。

@@ -796,3 +796,68 @@ it('基线之后线上已更新时返回 BASE_CONFLICT，未更新的基线可�
   expect(states.find((row) => row.id === conflictPost.jobId)).toMatchObject({ state: 'failed', errorCode: 'BASE_CONFLICT' });
   expect(states.find((row) => row.id === allowedPost.jobId)).toMatchObject({ state: 'done' });
 });
+
+it('设备下线文章后阅读页返回 410，已发布列表在历史筛选中标记已下线', async () => {
+  const batch = [
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+  ];
+  const result = await publish(batch, `/${rootId}`, rootId);
+  const alias = result.posts.find((entry) => entry.documentId === childId)!.alias;
+
+  const records = (filter: 'active' | 'history') => app.inject({ url: `/api/device/records?filter=${filter}`,
+    headers: { authorization: device.authorization } });
+  const list = async (filter: 'active' | 'history') =>
+    (await records(filter)).json().data.records as Array<Record<string, unknown>>;
+
+  const record = (await list('active')).find((row) => row.kind === 'post' && row.documentId === childId)!;
+  expect(record).toMatchObject({ status: 'active', alias, path: `/blog/${alias}`, title: '第一章' });
+
+  expect((await app.inject({ method: 'POST', url: `/api/device/posts/${record.publicationId}/withdraw` })).statusCode).toBe(401);
+  const withdraw = await app.inject({ method: 'POST', url: `/api/device/posts/${record.publicationId}/withdraw`,
+    headers: { authorization: device.authorization } });
+  expect(withdraw.statusCode).toBe(200);
+  expect(withdraw.json().data).toEqual({ publicationId: record.publicationId, status: 'withdrawn' });
+  expect((await app.inject(`/blog/${alias}`)).statusCode).toBe(410);
+  expect(await list('active')).not.toContainEqual(expect.objectContaining({ documentId: childId }));
+  expect(await list('history')).toContainEqual(expect.objectContaining({
+    publicationId: record.publicationId, documentId: childId, alias, status: 'withdrawn',
+  }));
+
+  // 自动更新与「仅更新」都带 no-withdraw：后台扫描不得把作者下线的文章重新公开。
+  for (const doc of batch) textById.set(doc.id, doc.text);
+  const silent = manifest(batch, { treePath: `/${rootId}` });
+  // 预览与提交同源：带 withdraw=0 时不能把已下线文章算作将要新增。
+  const previewOf = (query = '') => app.inject({ method: 'POST', url: `/api/publish/preview${query}`,
+    headers: { authorization: device.authorization }, payload: { target: silent.target, documents: silent.documents } });
+  const addedIds = async (query?: string) => ((await previewOf(query)).json().data.added as { documentId: string }[])
+    .map((item) => item.documentId);
+  expect(await addedIds()).toContain(childId);
+  expect(await addedIds('?withdraw=0')).not.toContain(childId);
+  expect((await upload(silent, undefined, true)).statusCode).toBe(202);
+  expect((await finished(silent.jobId)).state).toBe('done');
+  expect((await app.inject(`/blog/${alias}`)).statusCode).toBe(410);
+  expect(await list('active')).not.toContainEqual(expect.objectContaining({ documentId: childId }));
+
+  // 下线只撤下线上版本；作者确认的完整发布仍会恢复原地址。
+  await publish(batch, `/${rootId}`, rootId);
+  expect((await app.inject(`/blog/${alias}`)).statusCode).toBe(200);
+  expect(await list('active')).toContainEqual(expect.objectContaining({
+    publicationId: record.publicationId, documentId: childId, status: 'active',
+  }));
+});
+
+it('已发布列表不把没有正文的父文档算作可访问记录', async () => {
+  // 父文档正文为空时只作目录节点，阅读页按 has_body 返回 404。
+  const result = await publish([
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, text: '&nbsp;', treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+  ], `/${rootId}`, rootId);
+  const alias = result.posts.find((entry) => entry.documentId === childId)!.alias;
+  expect((await app.inject(`/blog/${alias}`)).statusCode).toBe(404);
+
+  const list = async (filter: 'active' | 'history') => (await app.inject({ url: `/api/device/records?filter=${filter}`,
+    headers: { authorization: device.authorization } })).json().data.records as Array<Record<string, unknown>>;
+  expect(await list('active')).not.toContainEqual(expect.objectContaining({ documentId: childId }));
+  expect(await list('history')).toContainEqual(expect.objectContaining({ documentId: childId, status: 'withdrawn' }));
+});
