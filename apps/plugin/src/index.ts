@@ -168,8 +168,6 @@ export default class SiyuanPublish extends Plugin {
       const target = docTreeTarget(event.detail);
       if (!target) return;
       if (target.kind === 'doc') {
-        // 单篇入口：先带入所选笔记打开面板，确认后才上传；
-        // 旧「发布到博客（含子文档）」整树流程保留在下面，两个入口语义不同。
         let shareItem: HTMLElement | undefined;
         event.detail.menu.addItem({ label: this.t('share'), icon: 'iconShare',
           bind: (element: HTMLElement) => { shareItem = element; }, click: () => this.shareFromTree(target) });
@@ -177,12 +175,10 @@ export default class SiyuanPublish extends Plugin {
           const label = shareItem?.querySelector('.b3-menu__label');
           if (shares.length && label) label.textContent = this.t('shareUpdate');
         }).catch(() => {});
-        event.detail.menu.addItem({ label: this.t('publishToBlog'), icon: 'iconUpload',
-          click: () => this.openBlogFromTree(target) });
       }
       event.detail.menu.addItem({ label: this.t('setBlogRoot'), icon: 'iconFile', click: () => void this.addBlogRoot(target) });
       event.detail.menu.addItem({ label: this.t('publishBlogTree'), icon: 'iconUpload',
-        click: () => void this.publishTree(target) });
+        click: () => this.openBlogFromTree(target) });
       // 「更新博客」与「发布」分开：更新只上线新增和修改，清单外旧文章留待作者确认撤下。
       event.detail.menu.addItem({ label: this.t('updateBlog'), icon: 'iconRefresh',
         click: () => void this.publishTree(target, 'update') });
@@ -384,29 +380,31 @@ export default class SiyuanPublish extends Plugin {
   }
 
   /**
-   * 右键「发到博客」：先展示带入的笔记和发布范围，确认后才进入上传流程。
-   * 首发和接管仍由批次流程展示实际清单后确认。
+   * 右键发布先确认范围。首发和接管仍由批次流程展示实际清单后确认。
    */
   private openBlogFromTree(target: DocTreeTarget) {
-    if (target.kind !== 'doc' || this.dialog) return;
-    const dialog = new Dialog({ title: this.t('publishToBlog'), width: 'min(540px, 94vw)',
+    if (this.dialog || this.blogBusy) return;
+    const isNotebook = target.kind === 'notebook';
+    const titleKey = isNotebook ? 'blogPublishNotebookTitle' : 'currentDocumentWithTitle';
+    const descriptionKey = isNotebook ? 'blogPublishNotebookDescription' : 'blogPublishDescription';
+    const dialog = new Dialog({ title: this.t('publishBlogTree'), width: 'min(540px, 94vw)',
       content: `<div class="syp-dialog">
         <p class="syp-document" data-blog-document></p>
-        <p data-blog-description>${this.t('blogPublishDescription')}</p>
+        <p data-blog-description>${this.t(descriptionKey)}</p>
         <div class="syp-actions">
           <button class="b3-button b3-button--outline" data-blog-cancel type="button">${this.t('cancel')}</button>
-          <button class="b3-button" data-blog-confirm type="button">${this.t('publishToBlog')}</button>
+          <button class="b3-button" data-blog-confirm type="button">${this.t('confirmAndPublish')}</button>
         </div>
       </div>`,
       destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
     const documentLine = root.querySelector<HTMLElement>('[data-blog-document]')!;
-    // 先用文档 ID 兜底显示，标题从内核补齐后再替换。
-    documentLine.textContent = this.t('currentDocumentWithTitle', { title: target.id });
+    // 标题读取失败时仍显示所选范围的 ID，避免在确认框里留下空白。
+    documentLine.textContent = this.t(titleKey, { title: isNotebook ? target.notebookId : target.id });
     void resolveBlogRootSource(target, this.transport, this.t('unnamedDocument')).then(({ navName }) => {
       if (this.dialog !== dialog) return;
-      documentLine.textContent = this.t('currentDocumentWithTitle', { title: navName });
+      documentLine.textContent = this.t(titleKey, { title: navName });
     }).catch(() => undefined);
     root.querySelector<HTMLButtonElement>('[data-blog-cancel]')!.onclick = () => dialog.destroy();
     root.querySelector<HTMLButtonElement>('[data-blog-confirm]')!.onclick = () => {
