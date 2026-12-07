@@ -107,12 +107,20 @@ it('导入 Neo 新粗野主义附加样式与纹理，写入清单', async () =>
   const extraDir = path.join(root, 'neo-brutalism');
   await fixture(path.join(extraDir, 'theme.css'), '[data-theme-mode="light"]{--_brutalism-ink: #4e4e4e}');
   await fixture(path.join(extraDir, 'noise.png'), 'png');
+  await fixture(path.join(extraDir, 'COPYING'), 'fixture GPL license');
+  await fixture(path.join(extraDir, 'NOTICE.md'), 'fixture source notice');
   const manifest = await importStaticAssets({ siyuanDir, dataDir, extraCssDir: extraDir });
 
   expect(manifest.extraCss).toMatch(/^extra-css\/neo-brutalism\/[a-f0-9]{8}\/theme\.css$/);
   expect(await readFile(path.join(dataDir, 'static', manifest.extraCss!), 'utf8')).toContain('--_brutalism-ink');
   const noise = manifest.extraCss!.replace('theme.css', 'noise.png');
   expect((await app.inject(`/static/${noise}`)).statusCode).toBe(200);
+  // 读者获取样式时也应能获取随附许可，不能只在源码仓库留下声明。
+  for (const [file, content] of [['COPYING', 'fixture GPL license'], ['NOTICE.md', 'fixture source notice']] as const) {
+    const response = await app.inject(`/static/${manifest.extraCss!.replace('theme.css', file)}`);
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe(content);
+  }
 });
 
 it('未指定 Neo 附加样式时清单保持旧格式，不产生空字段', async () => {

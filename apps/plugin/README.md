@@ -47,4 +47,4 @@ The install script reads the API token from the workspace configuration, copies 
 
 ## License
 
-This repository does not currently declare a license. Check the repository owner’s licensing decision before redistributing this plugin.
+SiYuan Publish plugin source and installable package are licensed under the MIT License; see the included `LICENSE` file. This applies to the plugin only, not to separate server assets. The server-side Neo / Neo-Plus style snapshot is licensed under GPL-3.0 and is not included in this plugin package.

@@ -16,6 +16,7 @@ await build({ entryPoints: ['src/index.ts'], outfile: 'dist/index.js', bundle: t
 for (const file of ['plugin.json', 'README.md', 'README_zh_CN.md', 'icon.png', 'preview.png']) {
   await copyFile(new URL(file, pluginDir), new URL(file, dist));
 }
+await copyFile(new URL('../../LICENSE', pluginDir), new URL('LICENSE', dist));
 await copyFile(new URL('./src/index.css', pluginDir), new URL('./index.css', dist));
 const i18nSource = new URL('./src/i18n/', pluginDir);
 await mkdir(new URL('./i18n/', dist), { recursive: true });

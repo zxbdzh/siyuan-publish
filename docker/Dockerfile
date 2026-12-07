@@ -11,6 +11,8 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/plugin/package.json apps/plugin/package.json
 RUN pnpm install --frozen-lockfile
 
+# 插件构建会将根许可证随安装包分发。
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY packages ./packages
 COPY apps ./apps
 RUN pnpm -r build
@@ -24,6 +26,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 COPY --from=build /out ./
+COPY --from=build /repo/LICENSE /repo/THIRD_PARTY_NOTICES.md ./
 COPY --from=build /repo/apps/server/migrations ./migrations
 
 # 具名卷首次挂载时会继承镜像目录权限；bind mount 需部署者自行 chown。

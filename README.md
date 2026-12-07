@@ -99,3 +99,9 @@ pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan"
 如果使用反向代理，请在 `/auth/github/callback` 的访问日志中省略查询参数，避免记录 GitHub 授权码。
 
 已完成的主要能力：单篇分享与设备授权、博客根目录、文档树发布与草稿继承、复用思源主题与渲染资源的阅读页、博客首页与目录导航、稳定地址与搜索、评论与邮件通知、聚合统计、加密备份与隔离恢复、发布历史与性能基准。部署、备份恢复与升级步骤见 [部署与运维手册](./docs/deployment.md)。
+
+## 许可证
+
+本仓库原创代码采用 [MIT 许可证](./LICENSE)。第三方依赖保留各自的许可证，见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
+
+服务端的 Neo / Neo-Plus 阅读样式快照采用 GPL-3.0，完整许可与来源说明随素材保留；Git 历史及 `v0.0.1` 标签中的同一快照也遵循该许可，不受根 MIT 许可证覆盖。插件安装包不包含这部分服务端素材。

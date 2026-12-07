@@ -179,6 +179,9 @@ export async function importStaticAssets(options: ImportStaticOptions): Promise<
     // 纹理缺失时页面只少一层质感，不影响阅读，所以不阻断导入。
     const noise = await readFile(path.join(options.extraCssDir, 'noise.png')).catch(() => null);
     if (noise) await writeFile(path.join(targetDir, 'noise.png'), noise);
+    // 随样式提供许可及来源；自定义快照未附声明时仍兼容原有导入。
+    const notices = (await readdir(options.extraCssDir)).filter((name) => name === 'COPYING' || name === 'NOTICE.md');
+    for (const name of notices) await cp(path.join(options.extraCssDir, name), path.join(targetDir, name));
     manifest.extraCss = `extra-css/neo-brutalism/${version}/theme.css`;
   }
 
