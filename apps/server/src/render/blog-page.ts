@@ -6,10 +6,15 @@ export const rootUrl = (id: string) => `/blog/roots/${encodeURIComponent(id)}`;
 const tagUrl = (name: string) => `/tags/${encodeURIComponent(name)}`;
 const articleLink = ({ alias, title }: BlogArticle) => `<a href="${blogUrl(alias)}">${escapeHtml(title)}</a>`;
 
-export function rootLinks(roots: readonly BlogRoot[]) {
-  return roots.length ? `<nav class="blog-section" aria-labelledby="blog-roots-heading">
+export const categoryUrl = (rootId: string, documentId: string) =>
+  `${rootUrl(rootId)}?category=${encodeURIComponent(documentId)}`;
+
+type DirectoryLink = { href: string; title: string };
+
+function directoryLinks(links: readonly DirectoryLink[]) {
+  return links.length ? `<nav class="blog-section" aria-labelledby="blog-roots-heading">
   <h2 id="blog-roots-heading">博客目录</h2>
-  <ul class="blog-roots">${roots.map(({ id, navName }) => `<li><a href="${rootUrl(id)}">${escapeHtml(navName)}</a></li>`).join('')}</ul>
+  <ul class="blog-roots">${links.map(({ href, title }) => `<li><a href="${escapeHtml(href)}">${escapeHtml(title)}</a></li>`).join('')}</ul>
 </nav>` : '';
 }
 
@@ -51,10 +56,10 @@ export function searchResults(posts: readonly (BlogPost & { snippet: string })[]
   <h2>${articleLink(post)}</h2><p>${escapeHtml(post.snippet)}</p>${postMeta(post)}</li>`).join('')}</ol>`;
 }
 
-export function homeListing(roots: readonly BlogRoot[], posts: readonly BlogPost[]) {
+export function homeListing(links: readonly DirectoryLink[], posts: readonly BlogPost[]) {
   return `<div class="blog-home-grid"><section class="blog-section" aria-labelledby="blog-recent-heading">
   <h2 id="blog-recent-heading">最近更新</h2>${postListing(posts, '还没有发布文章。', 'h3')}</section>
-  <aside class="blog-shelf">${rootLinks(roots)}<nav class="blog-section" aria-labelledby="browse-heading">
+  <aside class="blog-shelf">${directoryLinks(links)}<nav class="blog-section" aria-labelledby="browse-heading">
   <h2 id="browse-heading">换个方式读</h2><ul class="blog-roots"><li><a href="/tags">按标签浏览</a></li><li><a href="/archive">按年份归档</a></li></ul>
   </nav></aside></div>`;
 }

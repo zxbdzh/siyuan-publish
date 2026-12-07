@@ -2,10 +2,10 @@ import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
-import { blogTree, createBlogDiscovery, liveBlogPost, walkBlogTree } from '../publish/blog-discovery.js';
+import { blogTree, createBlogDiscovery, liveBlogPost, notebookCategories, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
-import { archiveIndex, articleNavigation, backlinkSection, blogUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
+import { archiveIndex, articleNavigation, backlinkSection, blogUrl, categoryUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
 import { searchPosts } from '../search/query.js';
@@ -58,7 +58,14 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const visibleFeatured = featured && featured.hasBody && roots.some((root) => discovery.coveredBy(featured, root))
       ? featured : undefined;
     const html = visibleFeatured ? findBody.get(visibleFeatured.publicationId) as string | undefined : undefined;
-    const listing = homeListing(roots, withTags(discovery.recent(recentLimit)));
+    const [onlyRoot] = roots;
+    const categories = roots.length === 1 && onlyRoot?.path === '/'
+      ? discovery.notebookCategories(onlyRoot.notebookId).map(({ documentId, title }) => ({
+        href: categoryUrl(onlyRoot.id, documentId), title,
+      })) : [];
+    // 只有整本笔记本才省掉外层链接。有多个根或没有可读分类时，保留目录入口。
+    const links = categories.length ? categories : roots.map(({ id, navName }) => ({ href: rootUrl(id), title: navName }));
+    const listing = homeListing(links, withTags(discovery.recent(recentLimit)));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
     return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
@@ -179,14 +186,28 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }));
   });
 
-  app.get<{ Params: { id: string } }>('/blog/roots/:id', async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { category?: unknown } }>('/blog/roots/:id', async (request, reply) => {
     const nonce = publicPage(reply);
-    const root = discovery.roots().find((entry) => entry.id === request.params.id);
-    if (!root) return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '目录不可用', html: null,
+    const unavailable = () => reply.code(404).send(renderArticlePage({ ...page, nonce, title: '目录不可用', html: null,
       unavailableText: '这个目录尚未启用或已停用。', showSiteName: true,
     }));
-    const tree = blogTree(discovery.entries().filter((entry) => discovery.coveredBy(entry, root)));
-    return reply.send(renderArticlePage({ ...page, nonce, title: root.navName, html: null, showSiteName: true,
+    const root = discovery.roots().find((entry) => entry.id === request.params.id);
+    if (!root) return unavailable();
+    let entries = discovery.entries().filter((entry) => discovery.coveredBy(entry, root));
+    let title = root.navName;
+    const { category } = request.query;
+    if (category !== undefined) {
+      if (root.path !== '/' || typeof category !== 'string') return unavailable();
+      const selected = notebookCategories(entries).find((entry) => entry.documentId === category);
+      if (!selected) return unavailable();
+      title = selected.title;
+      const prefix = `${selected.treePath ?? selected.hpath}/`;
+      // 只在该根的公开目录里查找，且以路径分段隔开同名前缀的分类。
+      entries = entries.filter((entry) => entry.documentId === selected.documentId ||
+        (Boolean(entry.treePath) === Boolean(selected.treePath) && (entry.treePath ?? entry.hpath).startsWith(prefix)));
+    }
+    const tree = blogTree(entries);
+    return reply.send(renderArticlePage({ ...page, nonce, title, html: null, showSiteName: true,
       blog: { section: 'directory', note: '依照笔记目录，逐篇阅读。' },
       listing: `<nav aria-label="目录">${renderBlogTree(tree) || '<p class="blog-empty">这个目录还没有文章。</p>'}</nav>`,
     }));

@@ -153,7 +153,7 @@ async function publish(docs: readonly Doc[], treePath = `/${rootId}`, documentId
     textById.set(doc.id, doc.text);
     if (doc.body) bodyById.set(doc.id, Buffer.from(doc.body));
   }
-  const batch = manifest(docs, { treePath, documentId });
+  const batch = manifest(docs, { treePath, documentId, ...(treePath === '/' ? { rootPath: '/' } : {}) });
   expect((await upload(batch)).statusCode).toBe(202);
   const result = await finished(batch.jobId);
   expect(result.state).toBe('done');
@@ -181,6 +181,40 @@ it('博客首页空状态和没有内容的根目录均可打开', async () => {
   const directory = await app.inject(href);
   expect(directory.statusCode).toBe(200);
   expect(directory.body).toContain('这个目录还没有文章');
+});
+
+it('仅有一个启用的笔记本根目录时，首页直达可读的一级分类', async () => {
+  const maintenanceId = '20261203120000-ops0001';
+  const maintenancePostId = '20261203120000-ops0002';
+  const emptyId = '20261203120000-empty01';
+  root('one', '/', '技术笔记', 0);
+  root('disabled', `/${emptyId}`, '已关闭目录', 1, 0);
+  await publish([
+    { ...docs[0]!, title: '后端', text: '&nbsp;', treePath: `/${rootId}`, siblingOrder: 1 },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+    { id: maintenanceId, title: '运维', hpath: '/运维', text: '&nbsp;', treePath: `/${maintenanceId}`, siblingOrder: 0 },
+    { id: maintenancePostId, title: '备份指南', hpath: '/运维/备份指南', text: '备份正文',
+      treePath: `/${maintenanceId}/${maintenancePostId}`, siblingOrder: 0 },
+    { id: emptyId, title: '空分类', hpath: '/空分类', text: '&nbsp;', treePath: `/${emptyId}`, siblingOrder: 2 },
+    { id: outsideId, title: '独立文章', hpath: '/独立文章', text: '独立正文', treePath: `/${outsideId}`, siblingOrder: 3 },
+  ], '/', notebookId);
+
+  const home = load((await app.inject('/')).body);
+  const links = home('nav[aria-labelledby="blog-roots-heading"] a');
+  expect(links.map((_, link) => home(link).text()).get()).toEqual(['运维', '后端']);
+  const categoryUrl = links.first().attr('href')!;
+  const response = await app.inject(categoryUrl);
+  expect(response.statusCode).toBe(200);
+  const category = load(response.body);
+  expect(category('main h1').text()).toBe('运维');
+  expect(category('main ul.blog-tree a').map((_, link) => category(link).text()).get()).toEqual(['备份指南']);
+  expect((await app.inject(`/blog/roots/one?category=${outsideId}`)).statusCode).toBe(404);
+  expect((await app.inject('/blog/roots/one')).body).toContain('独立文章');
+
+  root('two', `/${rootId}`, '后端目录', 1);
+  const multi = load((await app.inject('/')).body);
+  expect(multi('nav[aria-labelledby="blog-roots-heading"] a').map((_, link) => multi(link).text()).get())
+    .toEqual(['技术笔记', '后端目录']);
 });
 
 it('目录沿用同级次序，空父文档只作目录，文章展示子文档与前后篇', async () => {
