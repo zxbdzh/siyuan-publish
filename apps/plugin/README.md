@@ -1,28 +1,30 @@
 # SiYuan Publish
 
-Publish a SiYuan document as a shareable web page, or publish a document tree to your personal blog. The plugin requires SiYuan 3.8.11 or later.
+Publish a SiYuan document as a shareable web page, or publish a document tree to your personal blog. The plugin requires SiYuan 3.8.11 or later and a separately deployed SiYuan Publish server; it does not provide public hosting. See the [server deployment guide](https://github.com/zxbdzh/siyuan-publish/blob/main/docs/deployment.md).
 
 ## Install
 
-Build the plugin from source using the commands below, then copy the contents of `dist/` to `data/plugins/siyuan-publish/` in your workspace and enable the plugin in SiYuan. The build also creates `package.zip` with the same installable files.
+Download `package.zip` from [GitHub Releases](https://github.com/zxbdzh/siyuan-publish/releases), extract it into `data/plugins/siyuan-publish/` in your workspace, and enable the plugin in SiYuan's plugin settings. Ensure `plugin.json` and `index.js` are directly inside that directory.
+
+To build from source, use the commands below. The build creates both `dist/` and the installable `package.zip`.
 
 ## First use
 
 1. Open the plugin from the top bar or the command panel. On mobile, run **Publish current document** from the command panel.
 2. Enter and save the address of your publishing site.
 3. Request a device code. Sign in to the site as its author and confirm the device on the verification page. Each SiYuan client needs its own authorization.
-4. Open a document and choose **Publish current document**, then choose **Publish and create a link**. Copy the link when publishing finishes. Anyone with the link can read the document and its attached files.
+4. Open a document and choose **Publish current document**. Choose the share scope and click **Review documents**, then check the final list and click **Confirm upload and create link**. Copy the link when publishing finishes; anyone with the link can read the document and its attached files.
 
 Reopen the panel to check the previous publishing task after closing it or losing the connection. Each new share gets a separate link. Revoke a device from the site's device management page.
 
 ## Publish a blog
 
-Right-click a notebook or document in the document tree and choose **Set as blog root**. Sign in to the site as its author and confirm the source on the page that opens.
+Right-click a notebook or document and choose **Publish to blog (including subdocuments)**. Confirm the publishing scope before uploading; canceling uploads nothing. The first publication and device takeover also show content differences for confirmation before replacing website content.
 
-- A notebook adds the notebook as a source. A document adds its containing subdirectory. The navigation label defaults to the notebook or document title and can be changed on the confirmation page.
-- The menu is hidden when multiple items are selected. Duplicate sources are reported and can be renamed, reordered, or disabled on the site.
-- Adding a source does not grant write access. The author must confirm access on the site.
-- **Publish to blog (including subdocuments)** publishes the selected document tree. Documents marked as drafts are skipped.
+- Publish an entire notebook, or the selected document and its descendants. Draft documents and their subtrees are skipped.
+- **Update blog (new and modified only)** updates previously published content. Automatic updates can be enabled or disabled for each directory.
+- **Set as blog root** opens an author confirmation page to add the selected notebook or subdirectory as a public source; it does not upload documents. Manage labels, ordering and disabled sources in **Admin → Blog directories** on the site.
+- The per-document blog export limit is 100 MiB. Separate limits still apply to document structures, attachments, ordinary shares and whole uploads; follow the error message to reduce the scope or attachments.
 
 The document-tree menu also lets you mark or unmark a document as a blog draft. A draft pauses publishing for its whole subtree.
 
@@ -47,4 +49,4 @@ The install script reads the API token from the workspace configuration, copies 
 
 ## License
 
-SiYuan Publish plugin source and installable package are licensed under the MIT License; see the included `LICENSE` file. This applies to the plugin only, not to separate server assets. The server-side Neo / Neo-Plus style snapshot is licensed under GPL-3.0 and is not included in this plugin package.
+SiYuan Publish plugin source and installable package are licensed under the MIT License; see the included `LICENSE` file. This applies to the plugin only, not to separate server assets. Bundled dependencies retain their original licenses; see `THIRD_PARTY_LICENSES.txt`. The server-side Neo / Neo-Plus style snapshot is licensed under GPL-3.0 and is not included in this plugin package.

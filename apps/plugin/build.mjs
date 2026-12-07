@@ -13,7 +13,7 @@ await build({ entryPoints: ['src/index.ts'], outfile: 'dist/index.js', bundle: t
   format: 'cjs', target: 'es2020', platform: 'browser', external: ['siyuan'],
   define: { __DEFAULT_SITE__: JSON.stringify(defaultSite) } });
 
-for (const file of ['plugin.json', 'README.md', 'README_zh_CN.md', 'icon.png', 'preview.png']) {
+for (const file of ['plugin.json', 'README.md', 'README_zh_CN.md', 'icon.png', 'preview.png', 'THIRD_PARTY_LICENSES.txt']) {
   await copyFile(new URL(file, pluginDir), new URL(file, dist));
 }
 await copyFile(new URL('../../LICENSE', pluginDir), new URL('LICENSE', dist));
