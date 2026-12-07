@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Fastify, {
   LogController,
@@ -79,9 +80,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   const app = Fastify(fastifyOptions);
 
+  // 随应用打包，首次部署时也可读取，不依赖已导入的思源主题资源。
+  const favicon = readFileSync(new URL('../assets/favicon.ico', import.meta.url));
+  app.get('/favicon.ico', async (_request, reply) => reply.type('image/x-icon')
+    .header('cache-control', 'public, max-age=3600').send(favicon));
+
   app.addHook('onRequest', async (request, reply) => {
     const pathname = request.url.split('?')[0] ?? '';
-    if (['/setup', '/setup/complete', '/api/setup', '/healthz'].includes(pathname)) return;
+    if (['/setup', '/setup/complete', '/api/setup', '/healthz', '/favicon.ico'].includes(pathname)) return;
     if (!isSetupComplete(options.db)) return reply.redirect('/setup');
   });
 
