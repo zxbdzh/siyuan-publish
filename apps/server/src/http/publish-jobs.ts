@@ -9,6 +9,7 @@ import type { AppDatabase } from '../db.js';
 import { authenticateDevice } from './device-auth.js';
 import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
+import { shareLink, shareOriginOf } from '../share-links.js';
 
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -26,7 +27,8 @@ function fail(request: FastifyRequest, reply: FastifyReply, status: number, code
 }
 
 export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string,
-  siteUrl: string | undefined, startJobs: () => void, retention: RetentionOptions): void {
+  siteUrl: string | undefined, shareUrl: string | undefined, startJobs: () => void,
+  retention: RetentionOptions): void {
   const root = join(dataDir, 'uploads');
   const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
   const byOwner = db.prepare(`SELECT j.id AS jobId, j.state, j.digest, j.publication_id AS publicationId,
@@ -146,9 +148,9 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           posts: posts.map((post) => ({ ...post, url: `${prefix}/blog/${post.alias}` })) } };
       }
       if (job.state === 'done' && job.shortId) {
-        const path = `/p/${job.shortId}`;
+        // 普通分享按独立分享域名生成；博客文章仍使用站点主地址。
         return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,
-          shareUrl: siteUrl ? new URL(path, siteUrl).href : path } };
+          shareUrl: shareLink(shareUrl, job.shortId), shareOrigin: shareOriginOf(shareUrl) } };
       }
       if (job.errorCode) {
         return { ...response, data: { ...response.data, errorCode: job.errorCode, errorMessage: job.errorMessage } };

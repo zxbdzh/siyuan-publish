@@ -258,3 +258,43 @@ it('分享设置、撤销恢复和文章下线使用设备凭据并校验响应'
   await expect(site.updateShareSettings(device, id, { visibility: 'link', expiresAt: null }))
     .rejects.toMatchObject({ code: 'SHARE_REVOKED' });
 });
+
+it('按服务端告知的分享域名还原分享链接，博客主域保持不变', async () => {
+  const shareOrigin = 'https://share.example.test';
+  const share = { revisionId: deviceId, shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: false };
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: {
+    shares: [share], shareOrigin } }));
+  const site = new PublishSite('https://publish.example.test', transport);
+  await expect(site.listDocumentShares(device, entry.documentId)).resolves.toEqual([
+    { ...share, shareUrl: `${shareOrigin}${share.shareUrl}` }]);
+});
+
+it.each([
+  { shareOrigin: 'https://share.example.test/path' },
+  { shareOrigin: 'http://share.example.test' },
+  { shareOrigin: 1 },
+])('拒绝格式非法的分享域名 %#', async (extra) => {
+  const site = new PublishSite('https://publish.example.test', async () => Response.json({ code: 0, data: {
+    shares: [], ...extra } }));
+  await expect(site.listDocumentShares(device, entry.documentId)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
+it('已发布列表只放行分享域名的分享链接，博客链接仍限博客主域', async () => {
+  const shareOrigin = 'https://share.example.test';
+  const base = { documentId: entry.documentId, notebookId: 'notebook', title: '合成内容', status: 'active', updatedAt: 1 };
+  const rows = [
+    { ...base, publicationId: deviceId, kind: 'share', path: '/p/abcdefghijklmnopqrstuv',
+      visibility: 'link', hasPassword: false, expiresAt: null },
+    { ...base, publicationId: deviceId, kind: 'post', path: '/blog/hello', alias: 'hello' },
+  ];
+  const list = (records: object[]) => new PublishSite('https://publish.example.test',
+    async () => Response.json({ code: 0, data: { records, shareOrigin } })).listRecords(device);
+
+  await expect(list(rows)).resolves.toMatchObject([
+    { url: `${shareOrigin}/p/abcdefghijklmnopqrstuv` },
+    { url: 'https://publish.example.test/blog/hello' },
+  ]);
+  // 博客记录不能借用分享域名，否则插件会把不可信来源当成站内链接。
+  await expect(list([{ ...rows[1]!, path: `${shareOrigin}/blog/hello` }]))
+    .rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});

@@ -6,6 +6,13 @@ import type { PreparedShare } from './publish.js';
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
+// 站点与分享域名都必须是无路径、无查询的 origin；本机测试允许 HTTP。
+const localHosts = ['localhost', '127.0.0.1', '[::1]'];
+function isSiteOrigin(value: string): boolean {
+  const url = URL.parse(value);
+  return !!url && url.origin === value && !url.username && !url.password &&
+    (url.protocol === 'https:' || (url.protocol === 'http:' && localHosts.includes(url.hostname)));
+}
 export type Device = { deviceId: string; deviceToken: string };
 export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number };
 export type PreviewEntry = { documentId: string; title: string; alias: string };
@@ -188,45 +195,62 @@ export class PublishSite {
 
   async listDocumentShares(device: Device, documentId: string): Promise<DocumentShare[]> {
     if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
-    const { shares } = await this.request(`/api/device/shares/${documentId}`, { headers: this.authorization(device) });
+    const { shares, shareOrigin } = await this.request(`/api/device/shares/${documentId}`,
+      { headers: this.authorization(device) });
     if (!Array.isArray(shares)) throw new SiteError('INVALID_RESPONSE');
+    const origins = this.shareOrigins(shareOrigin);
+    // 服务端返回站内相对路径；分域时按分享域名还原完整地址。
+    const base = origins[1] ?? this.origin;
     return shares.map((entry: unknown) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
       const { revisionId, shareUrl, hasDirectory } = entry as Record<string, unknown>;
       if (typeof revisionId !== 'string' || !uuidPattern.test(revisionId) || typeof hasDirectory !== 'boolean') {
         throw new SiteError('INVALID_RESPONSE');
       }
-      return { revisionId, shareUrl: this.parseShareUrl(shareUrl), hasDirectory };
+      return { revisionId, shareUrl: this.parseShareUrl(shareUrl, origins, base), hasDirectory };
     });
   }
 
-  private parseShareUrl(value: unknown): string {
-    const link = typeof value === 'string' ? URL.parse(value, this.origin) : undefined;
-    if (link?.origin !== this.origin || !/^\/p\/[\w-]{22}$/.test(link.pathname) ||
+  /**
+   * 服务端在分享相关响应里告知独立的分享域名；只额外放行这个来源。
+   * 未提供时沿用站点来源，兼容单域名部署。
+   */
+  private shareOrigins(value: unknown): string[] {
+    if (value === undefined) return [this.origin];
+    if (typeof value !== 'string' || !isSiteOrigin(value)) throw new SiteError('INVALID_RESPONSE');
+    return value === this.origin ? [this.origin] : [this.origin, value];
+  }
+
+  private parseShareUrl(value: unknown, origins: string[] = [this.origin], base = this.origin): string {
+    const link = typeof value === 'string' ? URL.parse(value, base) : undefined;
+    if (!link || !origins.includes(link.origin) || !/^\/p\/[\w-]{22}$/.test(link.pathname) ||
         link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
     return link.href;
   }
 
   /** 读取「已发布」列表；active 只看仍可访问的记录，history 含过期、撤销和下线。 */
   async listRecords(device: Device, filter: 'active' | 'history' = 'active'): Promise<PublishRecord[]> {
-    const { records } = await this.request(`/api/device/records?filter=${filter}`,
+    const { records, shareOrigin } = await this.request(`/api/device/records?filter=${filter}`,
       { headers: this.authorization(device) });
     if (!Array.isArray(records)) throw new SiteError('INVALID_RESPONSE');
-    return records.map((entry) => this.parseRecord(entry));
+    const origins = this.shareOrigins(shareOrigin);
+    return records.map((entry) => this.parseRecord(entry, origins));
   }
 
-  private parseRecord(entry: unknown): PublishRecord {
+  private parseRecord(entry: unknown, shareOrigins: string[]): PublishRecord {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
     const { publicationId, kind, documentId, notebookId, title, path, status, updatedAt,
       visibility, hasPassword, expiresAt, alias } = entry as Record<string, unknown>;
-    const link = typeof path === 'string' ? URL.parse(path, this.origin) : undefined;
-    // 记录地址只可能是本站分享或博客文章，避免复制到凭据之外的链接。
+    const link = typeof path === 'string'
+      ? URL.parse(path, kind === 'share' ? shareOrigins[1] ?? this.origin : this.origin) : undefined;
+    // 记录地址只可能是本站分享或博客文章；分享域名可以不同于博客主域，博客地址仍只认主域。
+    const allowedOrigins = kind === 'share' ? shareOrigins : [this.origin];
     if (typeof publicationId !== 'string' || !uuidPattern.test(publicationId) ||
       (kind !== 'share' && kind !== 'post') || typeof documentId !== 'string' || !documentIdPattern.test(documentId) ||
       typeof notebookId !== 'string' || !notebookId || typeof title !== 'string' ||
       !['active', 'expired', 'revoked', 'withdrawn'].includes(status as string) ||
       !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0 ||
-      link?.origin !== this.origin || !(
+      !link || !allowedOrigins.includes(link.origin) || !(
         (kind === 'share' && /^\/p\/[\w-]{22}$/.test(link.pathname)) ||
         (kind === 'post' && /^\/blog\/[^/]+$/.test(link.pathname))) ||
       link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
@@ -281,7 +305,7 @@ export class PublishSite {
 
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
-    const { jobId: returnedId, state, shareUrl, posts, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
+    const { jobId: returnedId, state, shareUrl, shareOrigin, posts, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
       headers: this.authorization(device),
     });
     if (returnedId !== jobId) throw new SiteError('INVALID_RESPONSE');
@@ -300,7 +324,10 @@ export class PublishSite {
       });
       return { state, posts: parsed };
     }
-    if (state === 'done') return { state, shareUrl: this.parseShareUrl(shareUrl) };
+    if (state === 'done') {
+      const origins = this.shareOrigins(shareOrigin);
+      return { state, shareUrl: this.parseShareUrl(shareUrl, origins, origins[1] ?? this.origin) };
+    }
     throw new SiteError('INVALID_RESPONSE');
   }
 

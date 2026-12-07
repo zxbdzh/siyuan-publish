@@ -8,6 +8,8 @@ const envSchema = z.object({
   DATA_DIR: z.string().min(1).default('./data'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   SITE_URL: z.string().url().optional(),
+  // 普通分享的独立访问域名；不配置时沿用 SITE_URL，博客、作者登录和管理入口始终使用 SITE_URL。
+  SHARE_URL: z.string().url().optional(),
   SITE_NAME: z.string().min(1).optional(),
   SITE_DESCRIPTION: z.string().trim().max(2_000).optional(),
   BLOG_HOME_DOCUMENT_ID: z.string().regex(/^\d{14}-[a-z0-9]{7}$/).optional(),
@@ -58,6 +60,8 @@ export type Config = {
   dataDir: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   siteUrl: string | undefined;
+  /** 普通分享的外部根地址；未配置独立分享域名时等于 siteUrl。 */
+  shareUrl?: string | undefined;
   /** 阅读页主题；测试可以省略，app 会回退到默认主题。 */
   theme?: string | undefined;
   darkTheme?: string | undefined;
@@ -110,6 +114,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const details = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
     throw new Error(`环境变量配置无效：${details}`);
   }
+  // 分享域名也会进入公开链接；生产环境必须 HTTPS，避免生成明文分享地址。
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.SHARE_URL
+      && new URL(parsed.data.SHARE_URL).protocol !== 'https:') {
+    throw new Error('环境变量配置无效：SHARE_URL 在生产环境必须使用 HTTPS。');
+  }
 
   return {
     nodeEnv: parsed.data.NODE_ENV,
@@ -119,6 +128,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: path.resolve(parsed.data.DATA_DIR),
     logLevel: parsed.data.LOG_LEVEL,
     siteUrl: parsed.data.SITE_URL,
+    shareUrl: parsed.data.SHARE_URL ?? parsed.data.SITE_URL,
     theme: parsed.data.THEME,
     darkTheme: parsed.data.DARK_THEME,
     codeTheme: parsed.data.CODE_THEME,

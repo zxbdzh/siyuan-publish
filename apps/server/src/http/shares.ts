@@ -39,7 +39,7 @@ function privateResponse(reply: FastifyReply) {
 }
 
 export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string,
-  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext) {
+  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext, homeHref = '/') {
   const active = db.prepare(`SELECT r.id AS revisionId, p.document_id AS documentId, s.visibility,
     s.password_hash AS passwordHash ${shareRevisions} WHERE ${canReadShare}`);
   const mainDocument = db.prepare('SELECT title, html FROM revisions WHERE id = ?');
@@ -91,7 +91,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     privateResponse(reply).type('text/html; charset=utf-8')
       .header('content-security-policy', contentSecurityPolicy(nonce).replace("form-action 'none'", "form-action 'self'"));
     return reply.code(status).send(renderArticlePage({ ...page, title: '此分享需要密码', html: null, nonce,
-      trackVisits: false, shareUnlock: `<form method="post" action="${sharePath(shortId)}/unlock">
+      trackVisits: false, homeHref, shareUnlock: `<form method="post" action="${sharePath(shortId)}/unlock">
       <p id="share-password-message"${status === 401 && message === '请输入分享者提供的密码。' ? '' : ' role="alert"'}>${escapeHtml(message)}</p>
       <label for="share-password">分享密码</label>
       <input id="share-password" name="password" type="password" autocomplete="current-password"
@@ -113,7 +113,8 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     privateResponse(reply).type('text/html; charset=utf-8').header('content-security-policy', contentSecurityPolicy(nonce));
     if (!share || !document) {
       return reply.code(404).send(renderArticlePage({
-        title: '分享不可用', html: null, nonce, ...page, unavailableText: '请向分享者获取有效链接。',
+        title: '分享不可用', html: null, nonce, ...page, homeHref,
+        unavailableText: '请向分享者获取有效链接。',
       }));
     }
     const entries = directory.all(share.revisionId) as Array<{ documentId: string; title: string; treePath: string }>;
@@ -132,7 +133,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       }).join('')}</ul></details></nav>` : '';
     const body = prepareArticleHtml(document.html, { share: shortId });
     return reply.send(renderArticlePage({
-      title: document.title, html: body.html, features: body.features, nonce, ...page,
+      title: document.title, html: body.html, features: body.features, nonce, ...page, homeHref,
       ...(navigation ? { shareDirectory: navigation } : {}),
     }));
   });

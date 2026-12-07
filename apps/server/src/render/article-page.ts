@@ -24,6 +24,8 @@ export type ArticlePageOptions = {
   unavailableText?: string;
   shareDirectory?: string;
   shareUnlock?: string;
+  /** 分享页「返回首页」的目标；独立分享域名下指向博客主域，缺省为站内根路径。 */
+  homeHref?: string;
   afterArticle?: string;
   /** 正文标题锚点；博客文章用它生成目录。 */
   headings?: ArticleHeading[];
@@ -790,7 +792,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
     <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['search', '/search', '搜索']] as const)
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
-    : `<header class="site-bar"><a class="site-name" href="/">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
+    : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
   const body = `${options.html === null ? '' : articleBody(merged?.html ?? options.html)}
   ${options.listing ?? ''}
@@ -800,7 +802,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   <section class="unavailable-panel">
     <h1 class="article-title" id="unavailable-title">${title}</h1>
     <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
-    <a class="unavailable-home" href="/">返回首页</a>
+    <a class="unavailable-home" href="${options.homeHref ?? '/'}">返回首页</a>
   </section>
 </main>`
     : options.shareUnlock ? `<main class="share-unlock" aria-labelledby="share-unlock-title">

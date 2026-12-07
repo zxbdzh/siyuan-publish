@@ -105,8 +105,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerCommentRoutes(app, options.db, authorAuth, {
     ...(emailCrypto ? { emailCrypto } : {}), ...(notifier ? { notifier } : {}),
   });
+  // 分享域名未配置时沿用站点主地址；测试可直接构造 Config 而无需补齐该字段。
+  const shareUrl = options.config.shareUrl ?? options.config.siteUrl;
   registerVisitRoutes(app, options.db, authorAuth, {
-    retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl,
+    retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl, shareUrl,
   });
   // 未配置 BACKUP_KEY 时备份不可用，但站点其他功能照常（D93、D125）。
   const backupServices: Partial<Record<'local' | 's3', ReturnType<typeof createBackupService>>> = {};
@@ -139,8 +141,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     minFreeSpace: options.config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE,
   };
   if (!options.config.restoreMode) {
-    const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir, retention);
-    registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl, startShareJobs, retention);
+    const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir, shareUrl, retention);
+    registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl,
+      shareUrl, startShareJobs, retention);
   }
   registerPublishPreviewRoutes(app, options.db);
   // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。
@@ -152,7 +155,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     codeDarkTheme: options.config.codeDarkTheme ?? 'base16/dracula',
     siteName: options.config.siteName,
   };
-  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page);
+  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page,
+    // 分域时分享页的「返回首页」指向博客主域；单域名时保持相对路径。
+    options.config.siteUrl ? new URL('/', options.config.siteUrl).href : '/');
   registerPostRoutes(app, options.db, page, options.config);
   registerHistoryRoutes(app, options.db, authorAuth, page);
   registerStaticRoutes(app, options.config.dataDir);

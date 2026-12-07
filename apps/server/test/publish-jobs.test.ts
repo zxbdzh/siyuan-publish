@@ -844,3 +844,61 @@ it('历史筛选能看到最新 200 条有效记录之前的撤销分享', async
   expect(shares).toHaveLength(1);
   expect(shares[0]).toMatchObject({ status: 'revoked', title: '合成分享' });
 });
+
+it('配置独立分享域名时，分享链接使用分享域，阅读页返回入口指回博客主域', async () => {
+  // 复用同一数据目录重建应用，只改变分享域名配置。
+  await app.close();
+  db.close();
+  db = await openDatabase(dataDir);
+  config = { ...config, shareUrl: 'https://share.example.test' };
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  authorDevice = addDevice();
+
+  const manifest = fixture();
+  expect((await upload(manifest)).statusCode).toBe(202);
+  const result = await finished(manifest.jobId);
+  expect(result).toMatchObject({ state: 'done', shareOrigin: 'https://share.example.test' });
+  expect(new URL(result.shareUrl).origin).toBe('https://share.example.test');
+
+  // 分享页在分享域上，「返回首页」必须回到博客主域，不能落到分享域的博客首页。
+  const page = await app.inject(new URL(result.shareUrl).pathname);
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('href="https://publish.example.test/"');
+  // 密码页在分享域提交同源解锁，确认 CSP 与表单仍允许当前域完成解锁。
+  const passwordManifest = { ...fixture(), protocol: 2,
+    access: { visibility: 'password' as const, password: '合成分享密码' } };
+  expect((await upload(passwordManifest)).statusCode).toBe(202);
+  const passwordResult = await finished(passwordManifest.jobId);
+  const passwordPath = new URL(passwordResult.shareUrl).pathname;
+  const passwordPage = await app.inject({ url: passwordPath, headers: { host: 'share.example.test' } });
+  expect(passwordPage.statusCode).toBe(401);
+  expect(passwordPage.headers['content-security-policy']).toContain("form-action 'self'");
+  expect(passwordPage.body).toContain(`action="${passwordPath}/unlock"`);
+  const unlocked = await app.inject({ method: 'POST', url: `${passwordPath}/unlock`,
+    headers: { host: 'share.example.test', 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ password: '合成分享密码' }).toString() });
+  expect(unlocked.statusCode).toBe(303);
+  const readCookie = unlocked.headers['set-cookie']?.split(';', 1)[0];
+  expect(readCookie).toMatch(/^__Host-siyuan-read-[\w-]+=\d+\.[\w-]+$/);
+  const unlockedPage = await app.inject({ url: passwordPath,
+    headers: { host: 'share.example.test', cookie: readCookie } });
+  expect(unlockedPage.statusCode).toBe(200);
+
+  // 分享域不是作者后台的可信来源，不能借独立访问域绕过 CSRF Origin 校验。
+  const forbiddenWrite = await app.inject({ method: 'POST', url: '/api/auth/logout',
+    headers: { origin: 'https://share.example.test', 'content-type': 'application/json' }, payload: '{}' });
+  expect(forbiddenWrite.statusCode).toBe(403);
+
+  // 设备分享列表保持站内相对路径，同时告知可信分享来源，由插件还原完整链接。
+  const listed = await app.inject({ url: `/api/device/shares/${documentId}`,
+    headers: { authorization: authorDevice.authorization } });
+  expect(listed.json().data).toMatchObject({ shareOrigin: 'https://share.example.test' });
+  expect(listed.json().data.shares).toContainEqual(expect.objectContaining({
+    shareUrl: `/p/${new URL(result.shareUrl).pathname.split('/').at(-1)}` }));
+
+  // 已发布列表同样用相对路径，分享来源单独提供。
+  const records = await app.inject({ url: '/api/device/records',
+    headers: { authorization: authorDevice.authorization } });
+  expect(records.json().data.shareOrigin).toBe('https://share.example.test');
+  expect(records.json().data.records[0].path).toMatch(/^\/p\//);
+});

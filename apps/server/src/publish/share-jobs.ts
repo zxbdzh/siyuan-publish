@@ -15,6 +15,7 @@ import { isPostInScope, postRevisionDigest } from './post-diff.js';
 import { freeSpace, pruneFailedUploads, pruneHistory, type RetentionOptions } from './retention.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
+import { shareOriginOf } from '../share-links.js';
 
 type QueuedJob = { id: string; deviceId: string; deviceEpoch: number; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
@@ -22,7 +23,7 @@ type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'w
   revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null };
 
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string,
-  retention: RetentionOptions) {
+  shareUrl: string | undefined, retention: RetentionOptions) {
   const store = createAssetStore(db, dataDir);
   const next = db.prepare(`SELECT id, device_id AS deviceId, device_epoch AS deviceEpoch, digest, payload_path AS payloadPath
     FROM publish_jobs WHERE state = 'queued' ORDER BY created_at, rowid LIMIT 1`);
@@ -56,8 +57,12 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const parsed = documentIdSchema.safeParse(request.params.documentId);
     if (!parsed.success) return reply.code(400).send({ code: 'INVALID_MANIFEST', message: '文档 ID 无效。', data: null, requestId: request.id });
     // 与手动更新权限一致，同一作者授权的设备可更新同一篇文档的分享。
+    // 路径保持站内相对地址；独立分享域名由 shareOrigin 告知，插件据此还原完整链接。
     const rows = documentShares.all(parsed.data, Date.now()) as Array<{ shareUrl: string; revisionId: string; hasDirectory: number }>;
-    return { code: 0, message: '', data: { shares: rows.map((row) => ({ ...row, hasDirectory: row.hasDirectory === 1 })) }, requestId: request.id };
+    return { code: 0, message: '', data: {
+      shares: rows.map((row) => ({ ...row, hasDirectory: row.hasDirectory === 1 })),
+      shareOrigin: shareOriginOf(shareUrl),
+    }, requestId: request.id };
   });
 
   const saveDocument = db.prepare(`INSERT INTO documents (id, notebook_id, title, hpath, source_updated_at, created_at, updated_at)
@@ -207,7 +212,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       })),
     ].filter((row) => filter.data === 'all' || (filter.data === 'active') === (row.status === 'active'))
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200);
-    return { code: 0, message: '', data: { records }, requestId: request.id };
+    // shareOrigin 供插件区分分享域名与博客域名，未配置独立域名时等于站点来源。
+    return { code: 0, message: '', data: { records, shareOrigin: shareOriginOf(shareUrl) }, requestId: request.id };
   });
 
   /** 改分享的可见性、密码或有效期；撤销后的记录须先恢复。 */

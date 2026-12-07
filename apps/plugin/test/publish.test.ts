@@ -87,3 +87,11 @@ it('查询时拒绝异站分享地址，任务失败时使用本地文案', asyn
   const result = await site.getJob(device, jobId);
   expect(result).toEqual({ state: 'failed', errorCode: 'EXPORT_FAILED' });
 });
+
+it('任务结果按服务端告知的分享域名返回完整分享链接', async () => {
+  const shareOrigin = 'https://share.example.test';
+  const site = new PublishSite(origin, vi.fn<typeof fetch>().mockResolvedValue(
+    response({ jobId, state: 'done', shareUrl: `${shareOrigin}/p/abcdefghijklmnopqrstuv`, shareOrigin })));
+  expect(await site.getJob(device, jobId)).toEqual({
+    state: 'done', shareUrl: `${shareOrigin}/p/abcdefghijklmnopqrstuv` });
+});

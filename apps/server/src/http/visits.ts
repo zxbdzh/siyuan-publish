@@ -36,13 +36,13 @@ function normalizePath(value: string): string | undefined {
 }
 
 /** 只保存来源域名；站内跳转不算来源，原始 URL 不落库（D42）。 */
-function referrerHost(value: string | undefined, siteHost: string | undefined): string {
+function referrerHost(value: string | undefined, siteHosts: readonly string[]): string {
   if (!value) return '';
   try {
     const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
     const host = url.hostname.toLowerCase();
-    return siteHost && host === siteHost ? '' : host.slice(0, 255);
+    return siteHosts.includes(host) ? '' : host.slice(0, 255);
   } catch {
     return '';
   }
@@ -54,12 +54,14 @@ export function pruneVisits(db: AppDatabase, retentionDays: number, now = Date.n
   return db.prepare('DELETE FROM visits_daily WHERE day < ?').run(cutoff).changes;
 }
 
-export type VisitOptions = { retentionDays?: number | undefined; siteUrl?: string | undefined };
+export type VisitOptions = { retentionDays?: number | undefined; siteUrl?: string | undefined; shareUrl?: string | undefined };
 
 export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
   authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, options: VisitOptions = {}): void {
   const retentionDays = options.retentionDays ?? DEFAULT_VISIT_RETENTION_DAYS;
-  const siteHost = options.siteUrl ? new URL(options.siteUrl).hostname.toLowerCase() : undefined;
+  // 博客域与独立分享域之间的跳转仍算站内来源。
+  const siteHosts = [options.siteUrl, options.shareUrl]
+    .flatMap((value) => value ? [new URL(value).hostname.toLowerCase()] : []);
   const record = db.prepare(`INSERT INTO visits_daily (day, path, referrer_host, device_class, count)
     VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (day, path, referrer_host, device_class) DO UPDATE SET count = count + 1`);
@@ -105,7 +107,7 @@ export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
       for (const [entry, until] of seen) if (until <= now) seen.delete(entry);
     }
     seen.set(key, new Date(now).setUTCHours(24, 0, 0, 0));
-    record.run(day, path, referrerHost(input.data.referrer, siteHost), device);
+    record.run(day, path, referrerHost(input.data.referrer, siteHosts), device);
     return reply.code(204).send();
   });
 
