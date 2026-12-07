@@ -1,6 +1,49 @@
 import { expect, it, vi } from 'vitest';
 import { PublishSite } from '../src/site.js';
 import { preparePostBatch } from '../src/publish.js';
+import { createSiyuanTransport } from '../src/siyuan-transport.js';
+import { errorText } from '../src/message-error.js';
+import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
+
+it('预览保留思源转发错误，不能再统一改成无法连接发布站', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 8, msg: 'connection refused', data: null }));
+  const site = new PublishSite('https://share.example.test', createSiyuanTransport(send));
+  const failure = await site.previewBatch(device, (await emptyBatch()).manifest).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ key: 'errorSiyuanProxyConnection', params: { code: 8 } });
+  expect(errorText(failure, zh_CN)).toContain('拒绝');
+});
+
+it('具体转发错误仍按原策略重试同一上传，不把 HTTP 4xx 当断网重试', async () => {
+  vi.useFakeTimers();
+  try {
+    const jobId = '00000000-0000-4000-8000-000000000002';
+    const send = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 8, msg: 'connection reset', data: null }))
+      .mockResolvedValueOnce(Response.json({ code: 0, data: { status: 202,
+        body: JSON.stringify({ code: 0, data: { jobId } }) } }));
+    const site = new PublishSite('https://share.example.test', createSiyuanTransport(send));
+    const form = new FormData();
+    form.set('manifest', '{}');
+    const uploading = site.submitShare(device, { jobId, form });
+    await vi.runAllTimersAsync();
+    await uploading;
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[0]![1]!.body as string).headers)
+      .toEqual(JSON.parse(send.mock.calls[1]![1]!.body as string).headers);
+
+    const denied = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }));
+    await expect(new PublishSite('https://share.example.test', denied).submitShare(device, { jobId, form }))
+      .rejects.toMatchObject({ code: 'AUTH_REQUIRED', status: 401 });
+    expect(denied).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it('站点非 JSON 响应仍显示 HTTP 状态，不暴露响应正文', async () => {
+  const site = new PublishSite('https://share.example.test', async () => new Response('private response', { status: 502 }));
+  const failure = await site.getDevice(device).catch((error: unknown) => error);
+  expect(errorText(failure, zh_CN)).toContain('HTTP 502');
+  expect(errorText(failure, zh_CN)).not.toContain('private response');
+});
 
 const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';

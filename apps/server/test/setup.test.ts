@@ -44,6 +44,32 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
+it('两个域名都能取得站点图标，初始化完成后阅读页明确引用它', async () => {
+  const blog = 'blog.example.test';
+  const share = 'share.example.test';
+  await app.close();
+  await startApp({ ...testConfig, siteUrl: `https://${blog}`, shareUrl: `https://${share}` });
+
+  for (const host of [blog, share]) {
+    const icon = await app.inject({ method: 'GET', url: '/favicon.ico', headers: { host } });
+    expect(icon.statusCode).toBe(200);
+    expect(icon.headers['content-type']).toBe('image/x-icon');
+    expect(icon.rawPayload.subarray(0, 4)).toEqual(Buffer.from([0, 0, 1, 0]));
+  }
+
+  const setup = await app.inject({ method: 'POST', url: '/api/setup', payload: { setupToken: SETUP_TOKEN, githubLogin: 'alice' } });
+  expect(setup.statusCode).toBe(303);
+  for (const [host, url, status] of [[blog, '/tags', 200], [share, '/p/invalid', 404]] as const) {
+    const page = await app.inject({ method: 'GET', url, headers: { host } });
+    expect(page.statusCode).toBe(status);
+    const href = /<link rel="icon" href="([^\"]+)"/.exec(page.body)?.[1];
+    expect(href).toMatch(/^\/favicon\.ico\?v=.+/);
+    const icon = await app.inject({ method: 'GET', url: href!, headers: { host } });
+    expect(icon.statusCode).toBe(200);
+    expect(icon.headers['content-type']).toBe('image/x-icon');
+  }
+});
+
 describe('setup 初始化', () => {
   it('未初始化时提供不含令牌的表单并将首页引导到 setup', async () => {
     const page = await app.inject({ method: 'GET', url: '/setup' });

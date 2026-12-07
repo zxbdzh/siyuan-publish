@@ -3,9 +3,11 @@ import { isCoveredByBlogRoots } from './blog-coverage.js';
 
 export type BlogRoot = { id: string; notebookId: string; path: string; navName: string };
 export type BlogArticle = { alias: string; title: string };
-type BlogEntry = BlogArticle & {
-  publicationId: string; documentId: string; notebookId: string; treePath: string | null; hpath: string;
-  siblingOrder: number | null; hasBody: number; indexable: number; publishedAt: number | null; updatedAt: number | null;
+type DirectoryEntry = {
+  documentId: string; title: string; treePath: string | null; hpath: string; siblingOrder: number | null; hasBody: number;
+};
+type BlogEntry = BlogArticle & DirectoryEntry & {
+  publicationId: string; notebookId: string; indexable: number; publishedAt: number | null; updatedAt: number | null;
   summary: string;
 };
 export type BlogNode = { entry: BlogEntry; children: BlogNode[] };
@@ -15,8 +17,24 @@ export const liveBlogPost = `FROM posts po JOIN publications p ON p.id = po.publ
   JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
   WHERE po.status = 'active' AND r.state = 'active'`;
 
-const pathOf = (entry: BlogEntry) => entry.treePath ?? entry.hpath;
+const pathOf = (entry: DirectoryEntry) => entry.treePath ?? entry.hpath;
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
+
+// 旧文章可能只有标题路径。分开匹配两种路径，避免把不同来源的分类和文章串在一起。
+const directoryPathKey = (entry: DirectoryEntry, path: string) => `${entry.treePath ? 'id' : 'title'}:${path}`;
+
+export function notebookCategories(entries: readonly DirectoryEntry[]) {
+  const readableParents = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.hasBody) continue;
+    const path = pathOf(entry);
+    const firstChild = path.indexOf('/', 1);
+    if (firstChild !== -1) readableParents.add(directoryPathKey(entry, path.slice(0, firstChild)));
+  }
+  return entries.filter((entry) => readableParents.has(directoryPathKey(entry, pathOf(entry))))
+    .sort((a, b) => (a.siblingOrder ?? Infinity) - (b.siblingOrder ?? Infinity) ||
+      a.hpath.localeCompare(b.hpath, 'zh-CN') || a.documentId.localeCompare(b.documentId));
+}
 
 export function blogTree(entries: readonly BlogEntry[]): BlogNode[] {
   const roots: BlogNode[] = [];
@@ -55,6 +73,10 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
       COALESCE(po.hpath, d.hpath) AS hpath, po.sibling_order AS siblingOrder, r.has_body AS hasBody,
       po.indexable, po.first_published_at AS publishedAt, po.updated_at AS updatedAt,
       COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary`;
+  // 首页目录只需路径和标题，不查询摘要或为整本笔记本构建目录树。
+  const listDirectory = db.prepare(`SELECT d.id AS documentId, r.title, po.tree_path AS treePath,
+      COALESCE(po.hpath, d.hpath) AS hpath, po.sibling_order AS siblingOrder, r.has_body AS hasBody
+    ${liveBlogPost} AND po.discoverable = 1 AND COALESCE(po.notebook_id, d.notebook_id) = ?`);
   const entryOrder = 'ORDER BY po.first_published_at DESC, po.alias ASC';
   const listEntries = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1 ${entryOrder}`);
   // 无正文节点仍参与目录树，但最近更新只取可打开的文章；先过滤再限量。
@@ -79,6 +101,7 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
   return {
     roots: () => listRoots.all() as BlogRoot[],
     entries: () => listEntries.all() as BlogEntry[],
+    notebookCategories: (notebookId: string) => notebookCategories(listDirectory.all(notebookId) as DirectoryEntry[]),
     recent: (limit: number) => listRecent.all(limit) as BlogEntry[],
     entryByPublication: (id: string) => entryByPublication.get(id) as BlogEntry | undefined,
     entryByDocument: (id: string) => entryByDocument.get(id) as BlogEntry | undefined,

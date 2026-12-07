@@ -1,6 +1,6 @@
 import { postAliasSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
-import { PluginMessageError } from './message-error.js';
+import { PluginMessageError, pluginError } from './message-error.js';
 import type { PreparedShare } from './publish.js';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -51,10 +51,11 @@ const siteMessages: Record<string, { key: MessageKey; fallback: string }> = {
 };
 
 export class SiteError extends PluginMessageError {
-  constructor(readonly code: string) {
+  constructor(readonly code: string, status?: number, detail?: PluginMessageError) {
     const message = siteMessages[code];
-    super(message?.key ?? 'errorSiteRequestFailed', undefined,
-      message?.fallback ?? '发布站未能完成请求，请稍后重试。');
+    // 转发失败仍沿用原重试码，只保留更具体的安全提示，不改变上传重试策略。
+    super(detail?.key ?? message?.key ?? 'errorSiteRequestFailed', detail?.params,
+      detail?.message ?? message?.fallback ?? '发布站未能完成请求，请稍后重试。', status);
     this.name = 'SiteError';
   }
 }
@@ -352,13 +353,28 @@ export class PublishSite {
       response = await this.transport(this.origin + path, {
         ...options, credentials: 'omit', redirect: 'error', signal: options.signal ?? AbortSignal.timeout(30_000),
       });
-    } catch {
+    } catch (error) {
+      // 内核已给出的安全分类不能被改写成“站点不可达”；未知异常也不回显原文。
+      if (error instanceof PluginMessageError) {
+        if (error instanceof SiteError) throw error;
+        // 本机已知超限和安全拒绝不会因重传变好，不把它们归入断网重试。
+        const terminal = ['errorSiyuanProxyUploadTooLarge', 'errorDesktopUploadInvalid', 'errorDesktopUploadRedirect',
+          'errorDesktopUploadResponseTooLarge', 'errorDesktopUploadTls'].includes(error.key);
+        throw new SiteError(terminal ? 'INVALID_RESPONSE' : 'UNREACHABLE', error.status, error);
+      }
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new SiteError('UNREACHABLE', undefined, pluginError('errorSiteTimeout', '等待发布站响应超时。'));
+      }
       throw new SiteError('UNREACHABLE');
     }
     const envelope = await response.json().catch(() => null) as { code?: unknown; data?: unknown } | null;
-    if (!response.ok && typeof envelope?.code === 'string') throw new SiteError(envelope.code);
+    if (!response.ok && typeof envelope?.code === 'string') {
+      throw new SiteError(envelope.code, response.status);
+    }
+    // 反代返回的 413 也代表上传超限，即使它的响应不含站点 JSON。
+    if (response.status === 413) throw new SiteError('UPLOAD_TOO_LARGE', response.status);
     if (!response.ok || envelope?.code !== 0 || !envelope.data || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
-      throw new SiteError('INVALID_RESPONSE');
+      throw new SiteError('INVALID_RESPONSE', response.status);
     }
     return envelope.data as Record<string, unknown>;
   }

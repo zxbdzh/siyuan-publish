@@ -85,7 +85,8 @@ vi.mock('../src/blog-root.js', async (importOriginal) => {
     resolvePublishRoot: async () => ({ documentId: '20261204120000-doc0001', notebookId: 'notebook',
       hpath: '/笔记', path: '/20261204120000-doc0001' }),
     // 菜单与首页入口只关心标题，标题读取走替身，避免额外模拟内核请求。
-    resolveBlogRootSource: async () => ({ notebookId: 'notebook', path: '/', navName: '笔记' }),
+    resolveBlogRootSource: async (source: DocTreeTarget) => ({ notebookId: source.notebookId, path: '/',
+      navName: source.kind === 'notebook' ? '博客笔记本' : '笔记' }),
   };
 });
 vi.mock('../src/blog-tree.js', () => ({
@@ -464,46 +465,61 @@ it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博�
   expect(shareDialog.element.querySelector('[data-title]').textContent).toBe('笔记');
   expect(shareDialog.element.querySelector('[data-title]').hidden).toBe(false);
 
-  expect(menuItems.some((item) => item.label === '发到博客')).toBe(true);
-  expect(menuItems.some((item) => item.label === '发布到博客（含子文档）')).toBe(true);
+  expect(menuItems.filter((item) => ['发到博客', '发布到博客（含子文档）'].includes(item.label))
+    .map((item) => item.label)).toEqual(['发布到博客（含子文档）']);
   expect(menuItems.some((item) => item.label === '设为博客根目录')).toBe(true);
   await vi.waitFor(() => expect(menuItems.some((item) => item.label === '标记为博客草稿')).toBe(true));
 
   // 分享面板已占住 Dialog，先关闭再验证另一个入口。
   shareDialog.destroy();
 
-  const blog = menuItems.find((item) => item.label === '发布到博客（含子文档）');
-  expect(blog).toBeDefined();
-  blog!.click();
-  await vi.waitFor(() => expect(callsTo('/api/publish/preview')).toHaveLength(1));
-  expect(host.dialogs.at(-1)?.nodes.get('[data-preview]')?.children).toHaveLength(3);
+  const blog = menuItems.find((item) => item.label === '发布到博客（含子文档）')!;
+  blog.click();
+  const canceled = host.dialogs.at(-1)!;
+  expect(canceled.options.title).toBe('发布到博客（含子文档）');
+  expect(canceled.options.content).toContain(zh_CN.blogPublishDescription);
+  canceled.element.querySelector('[data-blog-cancel]').click();
+  expect(canceled.destroyed).toBe(true);
+  expect(callsTo('/api/publish/preview')).toHaveLength(0);
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+
+  blog.click();
+  const blogDialog = host.dialogs.at(-1)!;
+  await vi.waitFor(() => expect(blogDialog.element.querySelector('[data-blog-document]').textContent)
+    .toBe('当前文档：笔记'));
+  expect(callsTo('/api/publish/preview')).toHaveLength(0);
+  blogDialog.element.querySelector('[data-blog-confirm]').click();
+  await vi.waitFor(() => expect(host.dialogs.at(-1)?.nodes.get('[data-preview]')?.children).toHaveLength(3));
+  expect(callsTo('/api/publish/preview')).toHaveLength(1);
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
   host.dialogs.at(-1)!.click('[data-cancel]');
   await vi.waitFor(() => expect(plugin.blogBusy).toBe(false));
 
-  // 已首发的目录仍可在「发到博客」面板里确认后直接发布。
+  // 已首发的手动设备只查询范围状态，确认发布后不再弹接管确认。
   me.autoPublish = false;
-  const blogEntry = menuItems.find((item) => item.label === '发到博客');
-  expect(blogEntry).toBeDefined();
-  blogEntry!.click();
-  await vi.waitFor(() => expect(host.dialogs.at(-1)?.options.title).toBe('发到博客'));
-  const blogDialog = host.dialogs.at(-1)!;
-  await vi.waitFor(() => expect(blogDialog.element.querySelector('[data-blog-document]').textContent)
-    .toBe('当前文档：笔记'));
-  expect(callsTo('/api/publish/preview')).toHaveLength(1);
-  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
-  blogDialog.element.querySelector('[data-blog-confirm]')!.click();
+  blog.click();
+  const manualDialog = host.dialogs.at(-1)!;
+  manualDialog.element.querySelector('[data-blog-confirm]').click();
   await vi.waitFor(() => expect(callsTo('/api/publish/jobs')).toHaveLength(1));
-  // 已首发的手动设备只查询范围状态，不再弹出接管确认。
   expect(callsTo('/api/publish/preview')).toHaveLength(2);
-  expect(host.dialogs.at(-1)).toBe(blogDialog);
+  expect(host.dialogs.at(-1)).toBe(manualDialog);
   await vi.waitFor(() => expect(plugin.blogBusy).toBe(false));
 
   const notebookItems: { label: string; click: () => void }[] = [];
   handler({ detail: { type: 'notebook', items: [{ id: notebookId, notebookId }],
     menu: { addItem: (item: { label: string; click: () => void }) => notebookItems.push(item) } } });
   expect(notebookItems.some((item) => item.label === '分享')).toBe(false);
-  expect(notebookItems.some((item) => item.label === '发布到博客（含子文档）')).toBe(true);
+  const publishNotebook = notebookItems.find((item) => item.label === '发布到博客（含子文档）')!;
+  expect(publishNotebook).toBeDefined();
+  publishNotebook.click();
+  const notebookDialog = host.dialogs.at(-1)!;
+  await vi.waitFor(() => expect(notebookDialog.element.querySelector('[data-blog-document]').textContent)
+    .toContain('博客笔记本'));
+  expect(notebookDialog.options.content).toContain('将发布整个笔记本');
+  notebookDialog.element.querySelector('[data-blog-cancel]').click();
+  expect(notebookDialog.destroyed).toBe(true);
+  expect(callsTo('/api/publish/preview')).toHaveLength(2);
+  expect(callsTo('/api/publish/jobs')).toHaveLength(1);
 });
 
 it('确认前保持忙碌并阻止重复发布，逐组展示标题，确认后记住轮次并上传同一清单', async () => {
@@ -659,9 +675,27 @@ it.each(['request-failure', 'epoch-changed'])('%s 时显示错误并中止，不
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
   expect(storage.has(epochKey)).toBe(false);
   expect(host.dialogs).toHaveLength(0);
-  expect(host.showMessage).toHaveBeenLastCalledWith(expect.any(String), 5_000, 'error');
+  expect(host.showMessage).toHaveBeenLastCalledWith(expect.any(String), 15_000, 'error');
   expect(plugin.blogBusy).toBe(false);
 });
+
+it('预览连接失败提示具体发布阶段，保留绑定且不上传', async () => {
+  const normal = host.request.getMockImplementation()!;
+  host.request.mockImplementation(async (url, options) => {
+    if (String(url).split('?')[0]!.endsWith('/api/publish/preview')) throw new TypeError('network secret');
+    return normal(url, options);
+  });
+  await plugin.publishTree(target);
+  const [message, duration, type] = host.showMessage.mock.lastCall!;
+  expect(message).toContain('发布预览');
+  expect(message).toContain('耗时');
+  expect(message).not.toContain('secret');
+  expect(duration).toBe(15_000);
+  expect(type).toBe('error');
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+  expect(JSON.parse(storage.get('siyuan-publish:device:v1')!).device).toEqual(device);
+});
+
 
 const autoKey = `siyuan-publish:auto-update:v1:https://share.example.test:${device.deviceId}:${target.notebookId}|/${target.id}`;
 const runAutoUpdates = () => (plugin as unknown as { runAutoUpdates(): Promise<void> }).runAutoUpdates();

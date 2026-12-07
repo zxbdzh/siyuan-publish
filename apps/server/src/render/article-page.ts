@@ -828,6 +828,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
+<link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32">
 ${head}
 <style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
