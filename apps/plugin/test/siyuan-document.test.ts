@@ -111,6 +111,24 @@ it('累计超限后停止读取后续附件', async () => {
   expect(read).toHaveBeenCalledTimes(3);
 });
 
+it('博客单篇允许超过 48 MiB，并按 100 MiB 限制正文与附件总量', async () => {
+  const chunk = new Uint8Array(17 * mib);
+  const withAssets = (count: number) => kernel(
+    Array.from({ length: count }, (_, index) => `<img src="assets/${index}.png">`).join(''),
+    {},
+    vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(chunk); controller.close(); },
+    }))),
+  );
+  await expect(exportDocument(documentId, notebookId, withAssets(3), true)).resolves.toMatchObject({
+    assets: [0, 1, 2].map((index) => ({ path: `assets/${index}.png`, blob: expect.objectContaining({ size: 17 * mib }) })),
+  });
+  await expect(exportDocument(documentId, notebookId, withAssets(6), true)).rejects.toMatchObject({
+    message: '思源正文与附件总大小超过 100 MiB。',
+    params: { limit: 100 },
+  });
+});
+
 it('解析正文前拒绝过大的思源预览响应', async () => {
   const cancel = vi.fn();
   const response = new Response(new ReadableStream({ cancel }), { headers: { 'content-length': String(21 * mib) } });

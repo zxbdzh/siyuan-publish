@@ -188,7 +188,7 @@
   "errorSiyuanDocumentStructureTooLarge": "思源正文结构超过大小上限。",
   "errorSiyuanAssetPathAmbiguous": "思源附件路径有歧义，无法安全导出。",
   "errorSiyuanAssetTooLarge": "思源附件大小超过 20 MiB。",
-  "errorSiyuanDocumentTotalTooLarge": "思源正文与附件总大小超过 48 MiB。",
+  "errorSiyuanDocumentTotalTooLarge": "思源正文与附件总大小超过 {limit} MiB。",
   "errorSiyuanPreviewTooLarge": "思源预览响应超过大小上限。",
   "errorSiyuanMetadataTooLarge": "思源文档元数据超过大小上限。",
   "errorSiyuanAssetReadFailed": "思源附件读取失败（{status}）。",

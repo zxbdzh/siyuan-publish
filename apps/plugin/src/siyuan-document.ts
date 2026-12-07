@@ -1,5 +1,5 @@
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
-import { pluginError } from './message-error.js';
+import { pluginError, type MessageParams } from './message-error.js';
 import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type PublishManifest } from '@siyuan-publish/shared';
 import { fetchBlogSiblingOrder, type BlogTreeRow } from './blog-tree.js';
 
@@ -20,11 +20,12 @@ export type SourceDocument = {
 const siyuanId = /^\d{14}-[a-z0-9]{7}$/;
 const sameOrigin = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } as const;
 const mib = 1024 * 1024;
-// 正文解析比纯字节占用更多内存；总量也为服务端 50 MiB 上限留出清单和 multipart 开销。
+// 正文解析比纯字节占用更多内存，单独限制 HTML 和预览体积。
 const maxHtml = 4 * mib;
 const maxPreview = 20 * mib;
 const maxAsset = 20 * mib;
-const maxSource = SHARE_SOURCE_MIB * mib;
+// 博客有独立的批次上传空间；普通分享继续为 50 MiB 的打包限制预留开销。
+const blogSourceMib = 100;
 const maxAssets = 99; // 保留单篇导出的附件数量限制，不用于限制整本的文档篇数。
 const nonBodyTags = new Set(['script', 'style', 'textarea', 'option', 'xmp', 'noscript', 'iframe',
   'object', 'embed', 'form', 'input', 'button', 'select', 'svg', 'math', 'template']);
@@ -111,11 +112,12 @@ function cancelBody(body: ReadableStream | null) {
   void body?.cancel().catch(() => undefined);
 }
 
-async function readChunks(response: Response, limit: number, key: Parameters<typeof pluginError>[0], message: string): Promise<ArrayBuffer[]> {
+async function readChunks(response: Response, limit: number, key: Parameters<typeof pluginError>[0], message: string,
+  params?: MessageParams): Promise<ArrayBuffer[]> {
   const chunks: ArrayBuffer[] = [];
   if (Number(response.headers.get('content-length')) > limit) {
     cancelBody(response.body);
-    throw pluginError(key, message);
+    throw pluginError(key, message, params);
   }
   const reader = response.body?.getReader();
   if (!reader) return chunks;
@@ -128,7 +130,7 @@ async function readChunks(response: Response, limit: number, key: Parameters<typ
       if (size > limit) {
         // 缺少长度、压缩传输或长度不准时，实际读到的字节仍不能超过上限。
         void reader.cancel().catch(() => undefined);
-        throw pluginError(key, message);
+        throw pluginError(key, message, params);
       }
       // 传输可返回带偏移的视图，不能把整个底层缓冲区写进附件。
       chunks.push(new Uint8Array(chunk.value).buffer);
@@ -140,7 +142,8 @@ async function readChunks(response: Response, limit: number, key: Parameters<typ
 
 const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
 
-async function readAsset(transport: typeof fetch, path: string, link: AssetLink, notebookId: string, directory: string, remaining: number) {
+async function readAsset(transport: typeof fetch, path: string, link: AssetLink, notebookId: string, directory: string,
+  remaining: number, sourceLimitMib: number) {
   // 普通附件走 dataPath 精确读取，避免无作用域的 /assets 从其他笔记本命中同名文件。
   // 带 box 的是内核的笔记本作用域（含加密附件），不能降级到普通目录。
   const locations = link.boxScoped ? [{ box: notebookId }] : [path, `${directory}/${path}`, `${notebookId}/${path}`]
@@ -156,10 +159,10 @@ async function readAsset(transport: typeof fetch, path: string, link: AssetLink,
       if (response.status === 404) continue;
       throw pluginError('errorSiyuanAssetReadFailed', `思源附件读取失败（${response.status}）。`, { status: response.status });
     }
-    const limit = Math.min(maxAsset, remaining);
-    const chunks = await readChunks(response, limit,
-      limit === maxAsset ? 'errorSiyuanAssetTooLarge' : 'errorSiyuanDocumentTotalTooLarge',
-      limit === maxAsset ? '思源附件大小超过 20 MiB。' : '思源正文与附件总大小超过 48 MiB。');
+    const chunks = remaining >= maxAsset
+      ? await readChunks(response, maxAsset, 'errorSiyuanAssetTooLarge', '思源附件大小超过 20 MiB。')
+      : await readChunks(response, remaining, 'errorSiyuanDocumentTotalTooLarge',
+        `思源正文与附件总大小超过 ${sourceLimitMib} MiB。`, { limit: sourceLimitMib });
     // 清单与 multipart 都只接收媒体类型的主体，不包含 charset 等参数。
     const type = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
     return new Blob(chunks, { type: type.length <= 255 && mimePattern.test(type) ? type : 'application/octet-stream' });
@@ -247,9 +250,10 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (budget && htmlBytes > budget.bytes) throw shareTooLarge();
   const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
   const assets: SourceDocument['assets'] = [];
-  let remaining = Math.min(maxSource, budget?.bytes ?? maxSource) - htmlBytes;
+  const sourceLimitMib = blog ? blogSourceMib : SHARE_SOURCE_MIB;
+  let remaining = Math.min(sourceLimitMib * mib, budget?.bytes ?? Infinity) - htmlBytes;
   for (const [path, link] of paths) {
-    const blob = await readAsset(transport, path, link, notebookId, directory, remaining);
+    const blob = await readAsset(transport, path, link, notebookId, directory, remaining, sourceLimitMib);
     remaining -= blob.size;
     assets.push({ path, blob });
   }
@@ -312,7 +316,7 @@ export async function previewShareDocuments(documentId: string, notebookId: stri
 export async function exportShareDocuments(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
   transport: typeof fetch, untitledTitle: string, progress: (current: number, total: number) => void):
   Promise<{ sources: SourceDocument[]; target: PublishManifest['target'] }> {
-  const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: maxSource };
+  const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: SHARE_SOURCE_MIB * mib };
   if (scope === 'doc') {
     progress(1, 1);
     const { treePath: _treePath, ...source } = await exportDocument(documentId, notebookId, transport, false, untitledTitle, budget);

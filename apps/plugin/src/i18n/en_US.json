@@ -188,7 +188,7 @@
   "errorSiyuanDocumentStructureTooLarge": "The SiYuan document structure exceeds the size limit.",
   "errorSiyuanAssetPathAmbiguous": "A SiYuan attachment path is ambiguous and cannot be exported safely.",
   "errorSiyuanAssetTooLarge": "A SiYuan attachment exceeds 20 MiB.",
-  "errorSiyuanDocumentTotalTooLarge": "The SiYuan document and attachments exceed 48 MiB.",
+  "errorSiyuanDocumentTotalTooLarge": "The SiYuan document and attachments exceed {limit} MiB.",
   "errorSiyuanPreviewTooLarge": "The SiYuan preview response exceeds the size limit.",
   "errorSiyuanMetadataTooLarge": "The SiYuan document metadata exceeds the size limit.",
   "errorSiyuanAssetReadFailed": "Could not read the SiYuan attachment (HTTP {status}).",
