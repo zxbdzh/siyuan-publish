@@ -101,6 +101,8 @@ curl -fsS https://你的域名/robots.txt
 
 在思源中：插件设置里填站点地址 → 按提示完成设备授权 → 发布一篇合成文档 → 打开生成的链接；再从文档树右键「发布到博客（含子文档）」，确认首页、目录和文章可读。
 
+启用 `SHARE_URL` 时，两个域名都指向同一实例（同一 Node.js 进程与数据目录），反向代理分别终结 HTTPS。从插件发布普通分享，确认链接使用分享域名；分享页「返回首页」回到博客域名；博客、GitHub 登录和设备授权仍在 `SITE_URL`。
+
 ## 3. 反向代理
 
 应用只信任显式配置的代理来源。代理与容器同机时：
@@ -108,6 +110,8 @@ curl -fsS https://你的域名/robots.txt
 ```dotenv
 TRUST_PROXY_CIDRS=127.0.0.1/32,::1/128
 ```
+
+启用 `SHARE_URL` 时，为两个域名各配一个 HTTPS 站点，都反代到同一个应用端口；不要为分享域名再启动第二个进程或第二份数据目录。两个域名的证书与转发头要求相同。
 
 代理在另一个容器/网段时，填该网段的 CIDR（例如 Docker 默认桥接的 `172.16.0.0/12`，生产环境应收窄到实际网段）。**不要**在应用直接暴露公网时配置信任，否则客户端可伪造 `X-Forwarded-For` 绕过限流。
 
@@ -124,7 +128,8 @@ Nginx 与 Caddy 示例见 `deploy/nginx.conf.example`、`deploy/Caddyfile.exampl
 | `NODE_ENV` | 是 | 生产环境固定 `production`；此时 `SITE_URL` 必须是 HTTPS |
 | `HOST` / `PORT` | 否 | 默认 `0.0.0.0:8080`；容器内保持默认 |
 | `DATA_DIR` | 否 | 默认 `/data`（镜像内） |
-| `SITE_URL` | 是 | 外部根地址，参与 OAuth 回调、绝对链接与 CSRF 校验 |
+| `SITE_URL` | 是 | 博客、作者登录与管理入口的外部根地址，参与 OAuth 回调、博客链接与 CSRF 校验 |
+| `SHARE_URL` | 否 | 普通分享的独立外部根地址；留空时沿用 `SITE_URL`。只影响分享链接和分享页返回入口，作者入口仍在 `SITE_URL` |
 | `SITE_NAME` / `SITE_DESCRIPTION` | 否 | 站点标题与首页介绍 |
 | `BLOG_HOME_DOCUMENT_ID` | 否 | 指定首页正文文章，须为已公开文档 |
 | `BLOG_PUBLIC_TAGS` | 否 | 首页允许展示的标签，逗号分隔，支持 `笔记/*` |

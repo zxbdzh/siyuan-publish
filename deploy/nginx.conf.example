@@ -3,6 +3,9 @@
 # 应用侧配合设置：
 #   TRUST_PROXY_CIDRS=127.0.0.1/32,::1/128
 #   SITE_URL=https://publish.example.com
+#   SHARE_URL=https://share.example.com   # 可选；留空时分享沿用 SITE_URL
+#
+# 启用 SHARE_URL 时，为分享域名再加一个 server，反代到同一应用端口。
 #
 # 查询串里有凭据（/unsubscribe?token=、/auth/github/callback?code=、/p/<id>），
 # 因此访问日志只记录 $uri（不含参数）。

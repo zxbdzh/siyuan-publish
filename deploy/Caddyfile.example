@@ -3,11 +3,23 @@
 # 应用侧配合设置：
 #   TRUST_PROXY_CIDRS=127.0.0.1/32,::1/128
 #   SITE_URL=https://publish.example.com
+#   SHARE_URL=https://share.example.com   # 可选；留空时分享沿用 SITE_URL
+#
+# 启用 SHARE_URL 时，两个站点都反代到同一个应用端口。
 #
 # Caddy 默认不写访问日志；如需开启，请确认日志不包含查询串
 # （/unsubscribe?token=、/auth/github/callback?code= 等是凭据）。
 
 publish.example.com {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+
+# 普通分享域名；不需要独立域名时整段删除。
+share.example.com {
     encode zstd gzip
 
     reverse_proxy 127.0.0.1:8080 {
