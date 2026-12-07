@@ -42,7 +42,7 @@ function assetPath(encoded: string): string | undefined {
   } catch { /* 畸形的百分号转义不作为附件。 */ }
 }
 
-function collectAssets(html: string, notebookId: string) {
+function collectAssets(html: string, notebookId: string, blog: boolean) {
   let elements = 0;
   const root = parseFragment(html, {
     sourceCodeLocationInfo: true,
@@ -69,6 +69,19 @@ function collectAssets(html: string, notebookId: string) {
       (name === 'class' && /(?:^|\s)protyle-(?:attr|action|icons)(?:__[-\w]+)?(?=\s|$)/.test(value)) ||
       (name === 'data-type' && /(?:^|\s)(?:tag|block-ref)(?=\s|$)/.test(value)))) continue;
     visitChildren(node);
+    if (blog) {
+      const locations = node.sourceCodeLocation?.attrs;
+      const id = locations?.id;
+      const updated = locations?.updated;
+      // 思源 3.8.12 会交换块属性 id 和 updated 的顺序。只交换这对相邻属性，保留正文、属性值和附件引用原样。
+      if (id && updated && updated.endOffset < id.startOffset &&
+          node.attrs.some(({ name, value }) => name === 'data-type' && value.startsWith('Node')) &&
+          node.attrs.find(({ name }) => name === 'id')?.value === node.attrs.find(({ name }) => name === 'data-node-id')?.value) {
+        const space = html.slice(updated.endOffset, id.startOffset);
+        if (/^\s+$/.test(space)) edits.push({ start: updated.startOffset, end: id.endOffset,
+          value: html.slice(id.startOffset, id.endOffset) + space + html.slice(updated.startOffset, updated.endOffset) });
+      }
+    }
     const attribute = node.tagName === 'img' ? 'src' : node.tagName === 'a' ? 'href' : undefined;
     if (!attribute) continue;
     const address = node.attrs.find(({ name }) => name === attribute)?.value.replace(/[\t\r\n]/g, '').trim();
@@ -96,7 +109,7 @@ function collectAssets(html: string, notebookId: string) {
     paths.set(path, { encoded, boxScoped });
     edits.push({ start: source.startOffset, end: source.endOffset, value: `${attribute}="${encoded}"` });
   }
-  // 只替换引用属性，保持思源导出的其余 HTML 和实体原样交给服务端清洗。
+  // 只应用已定位的改动，其余 HTML 和实体原样交给服务端清洗。
   const parts: string[] = [];
   let offset = 0;
   for (const { start, end, value } of edits.sort((a, b) => a.start - b.start)) {
@@ -239,7 +252,7 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   }
   const encoder = new TextEncoder();
   if (encoder.encode(preview.content).byteLength > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
-  const { html, paths } = collectAssets(preview.content, notebookId);
+  const { html, paths } = collectAssets(preview.content, notebookId, blog);
   const htmlBytes = encoder.encode(html).byteLength;
   if (htmlBytes > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
   if (paths.size > maxAssets) {

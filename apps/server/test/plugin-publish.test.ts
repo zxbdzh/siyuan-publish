@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -6,11 +7,12 @@ import Fastify from 'fastify';
 import { load } from 'cheerio';
 import { expect, it, vi } from 'vitest';
 import { PublishSite } from '../../plugin/src/site.js';
-import { prepareShare, prepareShareBatch } from '../../plugin/src/publish.js';
+import { preparePostBatch, prepareShare, prepareShareBatch, selectChangedSources } from '../../plugin/src/publish.js';
 import { exportDocument } from '../../plugin/src/siyuan-document.js';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
+import { hashToken, randomToken } from '../src/http/auth-tokens.js';
 
 const setupToken = 'fixture-setup-token';
 const githubFetch = vi.fn<typeof fetch>();
@@ -258,3 +260,103 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
   }
   // 整本 2,000 篇的端到端发布接近默认 5 秒上限，避免机器负载导致偶发超时。
 }, 30_000);
+
+it('父子文档首发后仅思源块属性顺序变化时不误报，实际正文和标题修改仍能依次发布', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-blog-diff-'));
+  const db = await openDatabase(dataDir);
+  const port = await availablePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const config: Config = {
+    nodeEnv: 'test', host: '127.0.0.1', port, dataDir, logLevel: 'silent',
+    siteUrl: origin, githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+  };
+  const app = buildApp({ config, db, setupToken, logger: false });
+  app.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('connection', 'close');
+    return payload;
+  });
+  try {
+    await app.listen({ host: '127.0.0.1', port });
+    expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
+      setupToken, githubLogin: 'author',
+    } })).statusCode).toBe(303);
+    // 本用例关注导出、发布和预览，设备绑定由上方真实 HTTP 用例独立验证。
+    const device = { deviceId: randomUUID(), deviceToken: randomToken() };
+    db.prepare('INSERT INTO devices (id, name, platform, token_hash, authorized_at) VALUES (?, ?, ?, ?, ?)')
+      .run(device.deviceId, '增量测试设备', 'test', hashToken(device.deviceToken), Date.now());
+    const site = new PublishSite(origin);
+    const notebookId = '20261203110000-hijklmn';
+    const parentId = '20261203120000-parent1';
+    const childId = '20261203120001-child01';
+    const parent = { id: parentId, title: '城市散步', path: `/${parentId}.sy`, hpath: '/城市散步', text: '合成路线', reversed: false };
+    const child = { id: childId, title: '路线备忘', path: `/${parentId}/${childId}.sy`, hpath: '/城市散步/路线备忘', text: '合成备忘', reversed: false };
+    const kernel: typeof fetch = async (input, init) => {
+      const { id } = JSON.parse(String(init?.body));
+      const doc = [parent, child].find((entry) => entry.id === id);
+      if (!doc) throw new Error('请求必须指向合成笔记');
+      const updated = '20261207221339';
+      const block = '20261207221339-pkzazus';
+      // 思源 3.8.12 对同一合成笔记的两次导出仅互换了 id 和 updated 的位置。
+      const attrs = doc.reversed ? `updated="${updated}" id="${block}"` : `id="${block}" updated="${updated}"`;
+      let data;
+      switch (String(input)) {
+        case '/api/filetree/getPathByID': data = { notebook: notebookId, path: doc.path }; break;
+        case '/api/filetree/getHPathByID': data = doc.hpath; break;
+        case '/api/export/exportPreviewHTML': data = { id, type: 'NodeDocument', attrs: { title: doc.title, updated },
+          content: doc === parent
+            ? `<div data-node-id="${block}" data-type="NodeParagraph" class="p" ${attrs}><div contenteditable="false" spellcheck="false">${doc.text}</div><div class="protyle-attr" contenteditable="false"></div></div>`
+            : `<p>${doc.text}</p>` }; break;
+        default: throw new Error('意外的合成内核请求');
+      }
+      return Response.json({ code: 0, data });
+    };
+    const target = { documentId: notebookId, notebookId, path: '/', hpath: '/' };
+    const exportTree = () => Promise.all([parentId, childId].map(async (id) => ({
+      ...await exportDocument(id, notebookId, kernel, true), siblingOrder: 0,
+    })));
+    const publish = async (sources: Awaited<ReturnType<typeof exportTree>>, epoch: number, noWithdraw = false) => {
+      const batch = await preparePostBatch(sources, target, device);
+      await site.submitShare(device, batch, { previewEpoch: epoch, noWithdraw });
+      await expect.poll(async () => {
+        const result = await site.getJob(device, batch.jobId);
+        if (result.state === 'failed') throw new Error(`发布任务失败：${result.errorCode}`);
+        return result.state === 'done' && 'posts' in result ? result.posts.map(({ documentId }) => documentId) : [];
+      }, { timeout: 5_000, interval: 20 }).toEqual(sources.map(({ documentId }) => documentId));
+    };
+    const preview = async (sources: Awaited<ReturnType<typeof exportTree>>) =>
+      site.previewBatch(device, (await preparePostBatch(sources, target, device)).manifest, { noWithdraw: true });
+    const first = await exportTree();
+    const before = await preview(first);
+    expect(before.firstPublish).toBe(true);
+    expect(before.added.map(({ documentId }) => documentId)).toEqual([parentId, childId]);
+    await publish(first, before.epoch);
+
+    parent.reversed = true;
+    expect(await preview(await exportTree())).toMatchObject({ firstPublish: false, added: [], modified: [], withdrawn: [] });
+    const read = async (id: string) => {
+      const page = await fetch(`${origin}/blog/${id}`);
+      expect(page.status).toBe(200);
+      const $ = load(await page.text());
+      return { title: $('h1').text(), text: $('article').text() };
+    };
+    expect(await read(parentId)).toEqual({ title: '城市散步', text: '合成路线' });
+    for (const change of [{ text: '更新的路线' }, { title: '城市散步新标题', hpath: '/城市散步新标题' }]) {
+      const previous = await read(parentId);
+      Object.assign(parent, change);
+      const sources = await exportTree();
+      const changes = await preview(sources);
+      expect(changes).toMatchObject({ added: [], withdrawn: [], modified: [
+        { documentId: parentId, currentTitle: previous.title, title: parent.title },
+      ] });
+      expect(await read(parentId)).toEqual(previous);
+      await publish(selectChangedSources(sources, changes.added, changes.modified), changes.epoch, true);
+      expect(await read(parentId)).toEqual({ title: parent.title, text: parent.text });
+      expect(await read(childId)).toEqual({ title: '路线备忘', text: '合成备忘' });
+      expect(await preview(await exportTree())).toMatchObject({ added: [], modified: [], withdrawn: [] });
+    }
+  } finally {
+    await app.close();
+    db.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
