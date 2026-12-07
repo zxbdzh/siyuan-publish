@@ -24,6 +24,8 @@
 .syp-dialog .syp-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .syp-dialog p { margin: 0; }
 .syp-dialog .syp-preview { max-height: 60vh; overflow: auto; overflow-wrap: anywhere; }
+/* 标题栏已有分隔线，预览的边线只用于分隔后续分组。 */
+.syp-dialog .syp-preview > .syp-section:first-child { border-top: 0; padding-top: 0; }
 .syp-dialog .syp-preview ul { margin: 0 0 8px; padding-inline-start: 20px; }
 .syp-dialog .syp-document { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .syp-dialog .syp-status { min-height: 1.5em; color: var(--b3-theme-on-surface); }
