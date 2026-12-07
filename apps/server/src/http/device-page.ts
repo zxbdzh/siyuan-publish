@@ -64,16 +64,50 @@ const listStatus = document.querySelector('#list-status');
 const lookupButton = document.querySelector('#lookup-button');
 const approveButton = document.querySelector('#approve');
 const refreshButton = document.querySelector('#refresh');
-let checkedCode;
+let checkedDevice;
+let watchGeneration = 0;
+
+async function watchClaim({ code, expiresAt }, generation) {
+  // 按本次短码跟踪，列表里已有同名设备也不能算作领取成功。
+  while (generation === watchGeneration) {
+    try {
+      const result = await api('/api/auth/device/status', { userCode: code });
+      if (generation !== watchGeneration) return;
+      if (result.state === 'revoked') {
+        pairingStatus.textContent = '这次授权已撤销，可以在插件里重新绑定。';
+        await refresh();
+        return;
+      }
+      if (result.state === 'claimed') {
+        pairingStatus.textContent = '插件已领取授权。';
+        await refresh();
+        return;
+      }
+      pairingStatus.textContent = '已授权，等待思源插件领取。';
+    } catch (error) {
+      if (generation !== watchGeneration) return;
+      if ([401, 403, 404].includes(error.status)) {
+        pairingStatus.textContent = error.message;
+        return;
+      }
+      pairingStatus.textContent = '暂时无法读取领取状态，正在重试。';
+    }
+    if (Date.now() >= expiresAt) {
+      pairingStatus.textContent = '等待领取超时，可刷新设备列表核对结果。';
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
 
 async function api(url, payload) {
-  const options = payload === undefined ? {} : {
+  const options = { signal: AbortSignal.timeout(8000), ...(payload === undefined ? {} : {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
-  };
+  }) };
   const response = await fetch(url, options);
-  if (response.status === 401) throw new Error('登录已过期，请返回作者管理重新登录。');
+  if (response.status === 401) throw Object.assign(new Error('登录已过期，请返回作者管理重新登录。'), { status: 401 });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.message || '请求未完成，请重试。');
+  if (!response.ok) throw Object.assign(new Error(result.message || '请求未完成，请重试。'), { status: response.status });
   return result.data;
 }
 
@@ -136,7 +170,7 @@ async function refresh(successMessage = '') {
 }
 
 codeField.addEventListener('input', () => {
-  checkedCode = undefined;
+  checkedDevice = undefined;
   preview.hidden = true;
   pairingStatus.textContent = '';
 });
@@ -144,7 +178,7 @@ document.querySelector('#lookup').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (lookupButton.disabled) return;
   const code = codeField.value.trim();
-  checkedCode = undefined;
+  checkedDevice = undefined;
   preview.hidden = true;
   pairingStatus.textContent = '';
   lookupButton.disabled = true;
@@ -152,8 +186,9 @@ document.querySelector('#lookup').addEventListener('submit', async (event) => {
     const device = await api('/api/auth/device/preview', { userCode: code });
     // 输入在查询期间发生变化时，丢弃旧短码对应的结果。
     if (codeField.value.trim() !== code) return;
-    checkedCode = code;
+    checkedDevice = { code, expiresAt: device.expiresAt };
     document.querySelector('#device-detail').textContent = device.name + ' · ' + device.platform;
+    pairingStatus.textContent = '等待确认授权。';
     preview.hidden = false;
     approveButton.focus();
   } catch (error) {
@@ -163,14 +198,16 @@ document.querySelector('#lookup').addEventListener('submit', async (event) => {
   }
 });
 approveButton.addEventListener('click', async () => {
-  if (!checkedCode) return;
+  if (!checkedDevice) return;
   approveButton.disabled = codeField.disabled = lookupButton.disabled = true;
   try {
-    await api('/api/auth/device/approve', { userCode: checkedCode });
-    checkedCode = undefined;
+    const current = checkedDevice;
+    await api('/api/auth/device/approve', { userCode: current.code });
+    checkedDevice = undefined;
     codeField.value = '';
     preview.hidden = true;
-    pairingStatus.textContent = '已确认，请回到思源插件完成绑定。';
+    pairingStatus.textContent = '已授权，等待思源插件领取。';
+    void watchClaim(current, ++watchGeneration);
     codeField.focus();
   } catch (error) {
     pairingStatus.textContent = error.message;

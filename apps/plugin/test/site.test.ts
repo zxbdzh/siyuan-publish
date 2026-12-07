@@ -55,6 +55,31 @@ const emptyBatch = () => preparePostBatch([], {
   documentId: entry.documentId, notebookId: 'notebook', hpath: '/', path: '/',
 }, device);
 
+it('连接探测不发送凭据，仅在站点身份与绑定能力匹配时通过', async () => {
+  const origin = 'https://share.example.test';
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: {
+    service: 'siyuan-publish', origin, pairingReady: true,
+  } }));
+  await expect(new PublishSite(origin, transport).testConnection()).resolves.toBeUndefined();
+  expect(transport).toHaveBeenCalledWith(`${origin}/api/auth/device/info`, expect.objectContaining({
+    credentials: 'omit', redirect: 'error',
+  }));
+  expect(transport.mock.calls[0]?.[1]?.headers).toBeUndefined();
+});
+
+it('连接探测区分不可达、非发布站、错误主地址与未就绪', async () => {
+  const origin = 'https://share.example.test';
+  const site = (data: object) => new PublishSite(origin, async () => Response.json({ code: 0, data }));
+  await expect(new PublishSite(origin, async () => { throw new Error('internal diagnostic'); }).testConnection())
+    .rejects.toMatchObject({ code: 'UNREACHABLE' });
+  await expect(new PublishSite(origin, async () => new Response('unrelated')).testConnection())
+    .rejects.toMatchObject({ key: 'errorSiteProbeMismatch' });
+  await expect(site({ service: 'siyuan-publish', origin: 'https://another.example.test', pairingReady: true }).testConnection())
+    .rejects.toMatchObject({ key: 'errorSiteOriginMismatch' });
+  await expect(site({ service: 'siyuan-publish', origin, pairingReady: false }).testConnection())
+    .rejects.toMatchObject({ key: 'errorSitePairingUnavailable' });
+});
+
 it('短码确认后才获得设备凭据，撤销后的请求提示重新绑定', async () => {
   const transport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ code: 0, data: {

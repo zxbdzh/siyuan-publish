@@ -28,6 +28,9 @@
 .syp-dialog .syp-preview > .syp-section:first-child { border-top: 0; padding-top: 0; }
 .syp-dialog .syp-preview ul { margin: 0 0 8px; padding-inline-start: 20px; }
 .syp-dialog .syp-document { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.syp-connection { display: grid; gap: 8px; min-width: 0; }
+.syp-connection form { grid-template-columns: minmax(0, 1fr); }
+.syp-connection form .syp-actions { justify-content: flex-start; }
 .syp-dialog .syp-status { min-height: 1.5em; color: var(--b3-theme-on-surface); }
 .syp-dialog a { color: var(--b3-theme-primary); text-decoration: underline; justify-self: start; }
 .syp-dialog code { margin-inline-start: 8px; font-size: 15px; font-weight: 600; letter-spacing: .08em; }

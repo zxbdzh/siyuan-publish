@@ -6,6 +6,7 @@ import type { AppDatabase } from '../db.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
 import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
 import { deviceManagementPage } from './device-page.js';
+import { isSetupComplete } from './setup.js';
 
 const PAIRING_SECONDS = 600;
 const MAX_PENDING = 256;
@@ -19,7 +20,7 @@ const deviceDetails = z.object({
 const pendingDeviceCode = z.object({ deviceCode: z.string().regex(TOKEN_PATTERN) });
 const userCodeInput = z.object({ userCode: z.string().trim().max(9).toUpperCase()
   .regex(/^[2-9A-HJ-NP-Z]{4}-?[2-9A-HJ-NP-Z]{4}$/).transform((code) => code.replace('-', '')) });
-type PendingDevice = { name: string; platform: string; expiresAt: number; approvedAt: number | null };
+type PendingDevice = { name: string; platform: string; expiresAt: number; approvedAt: number | null; claimedDeviceId: string | null };
 type AuthorizedDevice = { id: string; name: string; platform: string; autoPublish: number; revokedAt: number | null };
 
 // 后续插件接口共用此检查，每次请求都读取撤销状态。
@@ -44,7 +45,7 @@ export function registerDeviceAuthRoutes(
     db.prepare('DELETE FROM device_authorizations WHERE expires_at <= ?').run(now);
     // 同时限制总量与单来源的未领取请求，避免少量请求占满站点名额。
     const count = db.prepare(`SELECT COUNT(*) AS total, COUNT(CASE WHEN request_ip = ? THEN 1 END) AS fromIp
-      FROM device_authorizations`).get(requestIp) as { total: number; fromIp: number };
+      FROM device_authorizations WHERE claimed_device_id IS NULL`).get(requestIp) as { total: number; fromIp: number };
     if (count.total >= MAX_PENDING || count.fromIp >= MAX_PENDING_PER_IP) return;
 
     while (true) {
@@ -59,20 +60,22 @@ export function registerDeviceAuthRoutes(
     }
   });
 
-  const findPending = db.prepare(`SELECT name, platform, expires_at AS expiresAt, approved_at AS approvedAt
-    FROM device_authorizations WHERE device_code_hash = ? AND expires_at > ?`);
+  const findPending = db.prepare(`SELECT name, platform, expires_at AS expiresAt, approved_at AS approvedAt,
+    claimed_device_id AS claimedDeviceId FROM device_authorizations WHERE device_code_hash = ? AND expires_at > ?`);
+  const findAuthorPairing = db.prepare(`SELECT approved_at AS approvedAt, claimed_device_id AS claimedDeviceId
+    FROM device_authorizations WHERE user_code_hash = ? AND expires_at > ?`);
   const claimPairing = db.transaction((digest: string) => {
     const now = Date.now();
     const pending = findPending.get(digest, now) as PendingDevice | undefined;
-    if (!pending) return { status: 'missing' } as const;
+    if (!pending || pending.claimedDeviceId) return { status: 'missing' } as const;
     if (pending.approvedAt === null) return { status: 'pending' } as const;
 
-    // 创建设备与消费领取凭据必须一起提交，失败时允许原插件重试。
+    // 创建设备与记下领取结果必须一起提交，令牌仍只在首次领取时发出。
     const deviceId = randomUUID();
     const deviceToken = randomToken();
     db.prepare('INSERT INTO devices (id, name, platform, token_hash, authorized_at) VALUES (?, ?, ?, ?, ?)')
       .run(deviceId, pending.name, pending.platform, hashToken(deviceToken), now);
-    db.prepare('DELETE FROM device_authorizations WHERE device_code_hash = ?').run(digest);
+    db.prepare('UPDATE device_authorizations SET claimed_device_id = ? WHERE device_code_hash = ?').run(deviceId, digest);
     return { status: 'issued', deviceId, deviceToken } as const;
   });
 
@@ -97,6 +100,34 @@ export function registerDeviceAuthRoutes(
     if (!authorAuth.isSiteJsonWrite(request)) return fail(request, reply, 403, 'CSRF_CHECK_FAILED', '请从本站设备管理页提交。');
     return undefined;
   }
+
+  app.get('/api/auth/device/info', async (request, reply) => {
+    noStore(reply);
+    // 探测只读，未初始化时也能识别发布站并给出下一步。
+    return ok(request, { service: 'siyuan-publish', origin: siteUrl?.origin ?? null,
+      pairingReady: Boolean(siteUrl && config.githubClientId && config.githubClientSecret && isSetupComplete(db)) });
+  });
+
+  app.post('/api/auth/device/status', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    const plugin = pendingDeviceCode.safeParse(request.body);
+    let pairing: Pick<PendingDevice, 'approvedAt' | 'claimedDeviceId'> | undefined;
+    if (plugin.success) {
+      pairing = findPending.get(hashToken(plugin.data.deviceCode), Date.now()) as PendingDevice | undefined;
+    } else {
+      if (requireAuthorWrite(request, reply)) return reply;
+      const author = userCodeInput.safeParse(request.body);
+      if (!author.success) return fail(request, reply, 400, 'BAD_REQUEST', '请输入八位设备短码。');
+      pairing = findAuthorPairing.get(hashToken(author.data.userCode), Date.now()) as typeof pairing;
+    }
+    if (!pairing) return missingPairing(request, reply);
+    if (pairing.claimedDeviceId) {
+      const revoked = db.prepare('SELECT revoked_at FROM devices WHERE id = ?').pluck().get(pairing.claimedDeviceId);
+      if (revoked !== null) return ok(request, { state: 'revoked' });
+      return ok(request, { state: 'claimed', ...(!plugin.success ? { deviceId: pairing.claimedDeviceId } : {}) });
+    }
+    return ok(request, { state: pairing.approvedAt === null ? 'awaitingApproval' : 'awaitingClaim' });
+  });
 
   app.post('/api/auth/device/start', { bodyLimit: 4096 }, async (request, reply) => {
     reply.header('cache-control', 'no-store');

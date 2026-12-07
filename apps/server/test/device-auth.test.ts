@@ -78,6 +78,35 @@ function claim(deviceCode: string) {
   return app.inject({ method: 'POST', url: '/api/auth/device/token', payload: { deviceCode } });
 }
 
+it('连接检测只返回站点标识与绑定能力，不创建授权请求', async () => {
+  const response = await app.inject('/api/auth/device/info');
+  expect(response.statusCode).toBe(200);
+  expect(response.json().data).toEqual({ service: 'siyuan-publish', origin: siteUrl, pairingReady: true });
+  expect(db.prepare('SELECT count(*) FROM device_authorizations').pluck().get()).toBe(0);
+});
+
+it('设备领取状态区分网页授权和插件领取，并能定位到对应设备', async () => {
+  const pending = await pairing();
+  const cookie = await authorCookie();
+  const status = () => app.inject({ method: 'POST', url: '/api/auth/device/status',
+    payload: { deviceCode: pending.deviceCode } });
+  const authorStatus = (headers: Record<string, string>) => app.inject({ method: 'POST', url: '/api/auth/device/status',
+    headers, payload: { userCode: pending.userCode } });
+  expect((await status()).json().data).toEqual({ state: 'awaitingApproval' });
+  expect((await authorStatus({ origin: siteUrl })).statusCode).toBe(401);
+  expect((await authorStatus({ origin: 'https://other.example.test', cookie })).statusCode).toBe(403);
+  expect((await manage('approve', pending.userCode, cookie)).statusCode).toBe(200);
+  expect((await status()).json().data).toEqual({ state: 'awaitingClaim' });
+  expect((await authorStatus({ origin: siteUrl, cookie })).json().data).toEqual({ state: 'awaitingClaim' });
+  const { deviceId, deviceToken } = (await claim(pending.deviceCode)).json().data;
+  const result = await authorStatus({ origin: siteUrl, cookie });
+  expect(result.json().data).toEqual({ state: 'claimed', deviceId });
+  expect(result.body).not.toContain(deviceToken);
+  expect(result.body).not.toContain(pending.deviceCode);
+  expect((await claim(pending.deviceCode)).statusCode).toBe(404);
+  expect(db.prepare('SELECT count(*) FROM devices').pluck().get()).toBe(1);
+});
+
 it('作者核对设备后批准，只有原插件可以领取一次令牌', async () => {
   const pending = await pairing();
   const waiting = await claim(pending.deviceCode);

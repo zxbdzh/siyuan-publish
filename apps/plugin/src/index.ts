@@ -34,18 +34,24 @@ const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
   </section>
 </div>`;
 const markup = (t: (key: MessageKey, params?: Record<string, string | number>) => string) => `<div class="syp-dialog" style="grid-template-columns:minmax(0,1fr);max-height:calc(85vh - 48px);overflow:auto;overflow-wrap:anywhere;box-sizing:border-box">
-  <form class="syp-row" data-field="settings">
-    <label for="syp-site">${t('siteAddress')}</label>
-    <input id="syp-site" class="b3-text-field" type="text" inputmode="url" placeholder="https://share.example.com" autocomplete="off" required>
-    <button class="b3-button b3-button--outline" type="submit">${t('saveAddress')}</button>
-  </form>
-  <div class="syp-row"><span>${t('thisDevice')}</span><span data-device></span>
-    <button class="b3-button b3-button--outline" data-bind type="button">${t('getPairingCode')}</button></div>
-  <div class="syp-section" data-pairing hidden>
-    <div>${t('pairingCode')} <code data-code></code></div>
-    <div>${t('pairingInstructions')}</div>
-    <a data-verify target="_blank" rel="noopener noreferrer">${t('openConfirmation')}</a>
-  </div>
+  <section class="syp-connection" data-connection aria-label="${t('publishSettings')}">
+    <form class="syp-row" data-field="settings">
+      <label for="syp-site">${t('siteAddress')}</label>
+      <input id="syp-site" class="b3-text-field" type="text" inputmode="url" placeholder="https://share.example.com" autocomplete="off" required>
+      <div class="syp-actions">
+        <button class="b3-button b3-button--text" type="submit">${t('saveAddress')}</button>
+        <button class="b3-button b3-button--outline" data-test-connection type="button">${t('testConnection')}</button>
+      </div>
+    </form>
+    <p class="syp-status" data-connection-status role="status"></p>
+    <div class="syp-row"><span>${t('thisDevice')}</span><span data-device role="status"></span>
+      <button class="b3-button b3-button--outline" data-bind type="button">${t('getPairingCode')}</button></div>
+    <div class="syp-section" data-pairing hidden>
+      <div>${t('pairingCode')} <code data-code></code></div>
+      <div>${t('pairingInstructions')}</div>
+      <a data-verify target="_blank" rel="noopener noreferrer">${t('openConfirmation')}</a>
+    </div>
+  </section>
   <div class="syp-section">
     <p class="syp-document" data-title hidden></p>
     <p data-document></p>
@@ -137,6 +143,8 @@ export default class SiyuanPublish extends Plugin {
   }, 'siyuan-publish:device:v1', defaultSite);
   private readonly transport = createSiyuanTransport(fetch, undefined, getFrontend());
   private pending: PreparedShare | undefined;
+  private checkedOrigin: string | undefined;
+  private pairing: (Pairing & { origin: string; state: Awaited<ReturnType<PublishSite['pairingStatus']>>; received?: Device }) | undefined;
   private busy = false;
   private blogBusy = false;
   private autoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -882,12 +890,14 @@ export default class SiyuanPublish extends Plugin {
     const get = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
     const address = get<HTMLInputElement>('#syp-site');
     const bind = get<HTMLButtonElement>('[data-bind]');
+    const testConnection = get<HTMLButtonElement>('[data-test-connection]');
+    const connectionStatus = get('[data-connection-status]');
+    const connection = get('[data-connection]');
     const action = get<HTMLButtonElement>('[data-action]');
     const reset = get<HTMLButtonElement>('[data-reset]');
     const resend = get<HTMLButtonElement>('[data-resend]');
     const link = get<HTMLInputElement>('#syp-link');
     const status = get('[data-status]');
-    let pairing: Pairing | undefined;
     let terminal = false;
     let missing = false;
     let reviewed: (PreparedShare & { manifest: PublishManifest }) | undefined;
@@ -895,6 +905,9 @@ export default class SiyuanPublish extends Plugin {
     const alive = () => this.dialog === dialog;
     const say = (text: string) => { if (alive()) status.textContent = text; };
     address.value = this.session.current.origin;
+    connectionStatus.textContent = this.checkedOrigin && this.checkedOrigin === this.session.current.origin
+      ? this.t('connectionAvailable') : '';
+    if (this.pairing?.state === 'claimed') say(this.t('pairingClaimUncertain'));
     const title = get('[data-title]');
     title.hidden = !target;
     title.textContent = target?.title ?? '';
@@ -1049,12 +1062,22 @@ export default class SiyuanPublish extends Plugin {
       if (!alive()) return;
       const { origin, device, jobId } = this.session.current;
       const dirty = address.value !== origin;
+      const pairing = this.pairing;
+      connection.hidden = !!target && !!device;
       address.disabled = this.busy;
       get<HTMLButtonElement>('[data-field] button').disabled = this.busy || !dirty;
-      bind.hidden = !!device || !!pairing;
-      bind.disabled = this.busy || dirty || !origin;
-      get('[data-device]').textContent = this.t(device ? 'deviceBoundStatus' : pairing ? 'devicePendingStatus' : 'deviceUnboundStatus');
-      get('[data-pairing]').hidden = !pairing;
+      testConnection.disabled = this.busy || !address.value.trim();
+      bind.hidden = !!device;
+      bind.disabled = this.busy || dirty || !origin || this.checkedOrigin !== origin;
+      bind.textContent = this.t(pairing?.state === 'claimed' ? 'checkPairingAgain' :
+        pairing && (pairing.received || Date.now() < pairing.expiresAt) ? 'resumePairing' : 'getPairingCode');
+      get('[data-device]').textContent = this.t(device ? 'deviceBoundStatus' : pairing?.state === 'awaitingClaim' ? 'deviceAwaitingClaim'
+        : pairing?.state === 'awaitingApproval' ? 'devicePendingStatus' : 'deviceUnboundStatus');
+      get('[data-pairing]').hidden = !pairing || !!device || pairing.state === 'claimed';
+      if (pairing) {
+        get('[data-code]').textContent = pairing.userCode;
+        get<HTMLAnchorElement>('[data-verify]').href = pairing.verificationUrl;
+      }
       get('[data-result]').hidden = !link.value;
       const unfinished = !!jobId && !terminal;
       const disabled = this.busy || dirty || !device || unfinished;
@@ -1209,6 +1232,7 @@ export default class SiyuanPublish extends Plugin {
 
     root.addEventListener('syp-update', render);
     address.addEventListener('input', () => {
+      connectionStatus.textContent = address.value === this.checkedOrigin ? this.t('connectionAvailable') : '';
       clearReview();
       render();
     });
@@ -1221,50 +1245,110 @@ export default class SiyuanPublish extends Plugin {
         render();
       });
     }
+    const saveAddress = () => {
+      const previous = this.session.current.origin;
+      this.session.setOrigin(address.value);
+      address.value = this.session.current.origin;
+      if (previous !== address.value) {
+        this.pending = undefined;
+        this.pairing = undefined;
+        this.checkedOrigin = undefined;
+        terminal = false;
+        missing = false;
+        link.value = '';
+        void refreshShares();
+      }
+    };
     get('[data-field]').addEventListener('submit', (event) => {
       event.preventDefault();
       if (this.busy) return;
       try {
-        const previous = this.session.current.origin;
-        this.session.setOrigin(address.value);
-        address.value = this.session.current.origin;
-        if (previous !== address.value) {
-          this.pending = undefined;
-          pairing = undefined;
-          terminal = false;
-          missing = false;
-          link.value = '';
-        }
-        say(this.t('siteAddressSaved'));
-        if (previous !== address.value) void refreshShares();
-      } catch (error) { say(this.errorText(error)); }
+        saveAddress();
+        connectionStatus.textContent = this.t(this.checkedOrigin === address.value ? 'connectionAvailable' : 'siteAddressSaved');
+      } catch (error) { connectionStatus.textContent = this.errorText(error); }
       render();
     });
-    bind.onclick = () => void run(async () => {
+    testConnection.onclick = () => void run(async () => {
+      connectionStatus.textContent = this.t('testingConnection');
+      this.checkedOrigin = undefined;
       try {
-        const site = new PublishSite(this.session.current.origin, this.transport);
+        const site = new PublishSite(address.value, this.transport);
+        await site.testConnection();
+        if (!alive()) return;
+        saveAddress();
+        this.checkedOrigin = site.origin;
+        connectionStatus.textContent = this.t('connectionAvailable');
+      } catch (error) {
+        connectionStatus.textContent = this.errorText(error);
+      }
+    });
+    bind.onclick = () => void run(async () => {
+      const site = new PublishSite(this.session.current.origin, this.transport);
+      if (this.checkedOrigin !== site.origin) return;
+      let pairing = this.pairing;
+      if (pairing?.state === 'claimed' && !pairing.received && Date.now() >= pairing.expiresAt) {
+        // 短码已无法核对时，需要作者确认已清理上次孤立的授权，不能自动再建一条。
+        if (!window.confirm(this.t('pairingRestartConfirmed'))) return;
+        pairing = undefined;
+      }
+      if (!pairing || (!pairing.received && Date.now() >= pairing.expiresAt)) {
+        this.pairing = undefined;
         const frontend = getFrontend();
         say(this.t('gettingPairingCode'));
-        pairing = await site.startPairing(this.t('deviceName', { type: this.t(frontend.includes('mobile') ? 'deviceMobile' : 'deviceDesktop') }), frontend);
+        const { userCode, deviceCode, expiresAt, verificationUrl } = await site.startPairing(
+          this.t('deviceName', { type: this.t(frontend.includes('mobile') ? 'deviceMobile' : 'deviceDesktop') }), frontend);
+        pairing = this.pairing = { userCode, deviceCode, expiresAt, verificationUrl, origin: site.origin, state: 'awaitingApproval' };
+      }
+      if (pairing.origin !== site.origin) return;
+      while (alive()) {
+        if (pairing.received) {
+          // 服务端令牌只发一次，本机保存失败时重试保存同一份结果。
+          this.session.bind(site.origin, pairing.received);
+          this.pairing = undefined;
+          say(this.t('deviceBound'));
+          void refreshShares();
+          void refreshPostState();
+          return;
+        }
+        if (pairing.state !== 'claimed' && Date.now() >= pairing.expiresAt) {
+          this.pairing = undefined;
+          throw new SiteError('DEVICE_AUTHORIZATION_NOT_FOUND');
+        }
+        try {
+          pairing.state = await site.pairingStatus(pairing.deviceCode);
+        } catch (error) {
+          if (pairing.state === 'claimed') say(this.t('pairingClaimUncertain'));
+          else throw error;
+          return;
+        }
+        if (pairing.state === 'revoked') {
+          this.pairing = undefined;
+          say(this.t('errorSiteDeviceRevoked'));
+          return;
+        }
         if (!alive()) return;
-        get('[data-code]').textContent = pairing.userCode;
-        get<HTMLAnchorElement>('[data-verify]').href = pairing.verificationUrl;
         render();
-        say(this.t('waitingDeviceConfirmation'));
-        while (alive() && Date.now() < pairing.expiresAt) {
-          const device = await site.claimPairing(pairing.deviceCode);
-          // 确认后凭据只发一次。即使刚关闭面板，也要保存已经领取的设备令牌。
-          if (device) {
-            this.session.bind(site.origin, device);
-            say(this.t('deviceBound'));
-            void refreshShares();
-            void refreshPostState();
+        if (pairing.state === 'claimed') {
+          // 领取响应丢失时，先由作者核对已登记设备，避免再次绑定造成重复。
+          say(this.t('pairingClaimUncertain'));
+          return;
+        }
+        if (pairing.state === 'awaitingClaim') {
+          say(this.t('claimingDevice'));
+          const received = await site.claimPairing(pairing.deviceCode);
+          if (received) pairing.received = received;
+          if (pairing.received && !alive()) {
+            // 关闭面板不能丢掉已经发出的唯一令牌；如果保存失败仍留在内存供重试。
+            this.session.bind(site.origin, pairing.received);
+            this.pairing = undefined;
             return;
           }
-          await wait(3_000);
+          if (pairing.received) continue;
+        } else {
+          say(this.t('waitingDeviceConfirmation'));
         }
-        if (alive()) throw new SiteError('DEVICE_AUTHORIZATION_NOT_FOUND');
-      } finally { pairing = undefined; }
+        await wait(2_000);
+      }
     });
     action.onclick = () => void run(async () => {
       const { origin, device, jobId } = this.session.current;

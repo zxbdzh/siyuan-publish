@@ -73,6 +73,33 @@ export class PublishSite {
     this.origin = site.origin;
   }
 
+  async testConnection(): Promise<void> {
+    let info: Record<string, unknown>;
+    try {
+      info = await this.request('/api/auth/device/info', { signal: AbortSignal.timeout(8_000) });
+    } catch (error) {
+      if (error instanceof SiteError && error.code === 'UNREACHABLE' &&
+          error.key !== 'errorSiyuanProxyResponseMissing') throw error;
+      throw new SiteError('INVALID_RESPONSE', error instanceof SiteError ? error.status : undefined,
+        pluginError('errorSiteProbeMismatch', '这个地址没有返回思源发布站的连接信息，请检查站点地址及服务版本。'));
+    }
+    if (info.service !== 'siyuan-publish' || typeof info.pairingReady !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+    if (info.origin !== null && info.origin !== this.origin) {
+      throw pluginError('errorSiteOriginMismatch', '该地址与发布站配置的主地址不一致，请使用站点主地址。');
+    }
+    if (!info.pairingReady || info.origin !== this.origin) {
+      throw pluginError('errorSitePairingUnavailable', '已找到思源发布站，请先在网页完成站点初始化和登录配置。');
+    }
+  }
+
+  async pairingStatus(deviceCode: string): Promise<'awaitingApproval' | 'awaitingClaim' | 'claimed' | 'revoked'> {
+    const { state } = await this.json('/api/auth/device/status', { deviceCode });
+    if (state !== 'awaitingApproval' && state !== 'awaitingClaim' && state !== 'claimed' && state !== 'revoked') {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return state;
+  }
+
   async startPairing(name: string, platform: string): Promise<Pairing> {
     const data = await this.json('/api/auth/device/start', { name, platform });
     const { userCode, deviceCode, expiresAt, verificationUrl } = data;

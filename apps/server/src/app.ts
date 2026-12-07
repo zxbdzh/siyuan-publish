@@ -87,7 +87,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.addHook('onRequest', async (request, reply) => {
     const pathname = request.url.split('?')[0] ?? '';
-    if (['/setup', '/setup/complete', '/api/setup', '/healthz', '/favicon.ico'].includes(pathname)) return;
+    if (['/setup', '/setup/complete', '/api/setup', '/healthz', '/favicon.ico', '/api/auth/device/info'].includes(pathname)) return;
     if (!isSetupComplete(options.db)) return reply.redirect('/setup');
   });
 
