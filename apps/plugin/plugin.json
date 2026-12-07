@@ -2,22 +2,22 @@
   "name": "siyuan-publish",
   "author": "zxbdzh",
   "url": "https://github.com/zxbdzh/siyuan-publish",
-  "version": "0.0.1",
+  "version": "0.1.2",
   "minAppVersion": "3.8.11",
   "backends": ["all"],
   "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile"],
   "disabledInPublish": true,
   "displayName": {
     "default": "SiYuan Publish",
-    "zh_CN": "思源发布站"
+    "zh-CN": "思源发布站"
   },
   "description": {
     "default": "Publish SiYuan documents as shareable pages and personal blog posts.",
-    "zh_CN": "将思源文档发布为可分享的网页和个人博客文章。"
+    "zh-CN": "将思源文档发布为可分享的网页和个人博客文章。"
   },
   "readme": {
     "default": "README.md",
-    "zh_CN": "README_zh_CN.md"
+    "zh-CN": "README_zh_CN.md"
   },
   "icon": "icon.png",
   "preview": "preview.png",
