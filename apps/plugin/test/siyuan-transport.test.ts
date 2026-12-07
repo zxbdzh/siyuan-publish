@@ -1,5 +1,59 @@
 import { expect, it, vi } from 'vitest';
 import { createSiyuanTransport } from '../src/siyuan-transport.js';
+import { errorText } from '../src/message-error.js';
+import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
+
+it('内核拒绝转发时显示错误码和安全原因，不暴露原始消息中的凭据和正文', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 8,
+    msg: 'forward request failed: context deadline exceeded https://private.test/?token=secret Bearer private-token 正文', data: null }));
+  const failure = await createSiyuanTransport(send)('https://share.example.test/api/publish/preview').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ key: 'errorSiyuanProxyTimeout', params: { code: 8 } });
+  const text = errorText(failure, zh_CN);
+  expect(text).toContain('超时');
+  expect(text).toContain('8');
+  expect(text).not.toMatch(/private|secret|正文|Bearer/);
+});
+
+it.each([
+  ['no such host', 'errorSiyuanProxyDns'],
+  ['x509: certificate signed by unknown authority', 'errorSiyuanProxyTls'],
+  ['unknown private response Bearer secret', 'errorSiyuanProxyRejected'],
+])('内核错误 %s 只展示固定原因和错误码', async (msg, key) => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 8, msg, data: null }));
+  const failure = await createSiyuanTransport(send)('https://share.example.test/api/publish/preview').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ key, params: { code: 8 } });
+  expect(errorText(failure, zh_CN)).not.toMatch(/private|secret|Bearer/);
+});
+
+it.each([
+  [new TypeError('secret'), 'errorSiyuanProxyUnavailable'],
+  [new DOMException('secret', 'TimeoutError'), 'errorSiyuanProxyLocalTimeout'],
+])('无法请求本机内核时保留本机失败分类 %#', async (error, key) => {
+  const send = vi.fn<typeof fetch>().mockRejectedValue(error);
+  const failure = await createSiyuanTransport(send)('https://share.example.test/api/publish/preview').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ key });
+  expect(errorText(failure, zh_CN)).not.toContain('secret');
+});
+
+it('编码失败时标明尚未调用内核且不展示原始异常', async () => {
+  const send = vi.fn<typeof fetch>();
+  const encode = vi.spyOn(globalThis, 'btoa').mockImplementation(() => { throw new Error('Bearer secret 正文'); });
+  try {
+    const failure = await createSiyuanTransport(send)('https://share.example.test/api/publish/preview', {
+      method: 'POST', body: '{}',
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ key: 'errorSiyuanProxyEncodeFailed' });
+    expect(send).not.toHaveBeenCalled();
+    expect(errorText(failure, zh_CN)).not.toMatch(/secret|正文|Bearer/);
+  } finally { encode.mockRestore(); }
+});
+
+it('思源内核 HTTP 错误显示状态码而不是丢失响应', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(new Response('private response', { status: 413 }));
+  const failure = await createSiyuanTransport(send)('https://share.example.test/api/publish/preview').catch((error: unknown) => error);
+  expect(errorText(failure, zh_CN)).toContain('HTTP 413');
+  expect(errorText(failure, zh_CN)).not.toContain('private response');
+});
 
 it('让思源内核转发完整 multipart，且不向下游发送思源会话或跟随跳转', async () => {
   const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0, data: {

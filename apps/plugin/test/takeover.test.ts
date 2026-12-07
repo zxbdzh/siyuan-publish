@@ -675,9 +675,27 @@ it.each(['request-failure', 'epoch-changed'])('%s 时显示错误并中止，不
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
   expect(storage.has(epochKey)).toBe(false);
   expect(host.dialogs).toHaveLength(0);
-  expect(host.showMessage).toHaveBeenLastCalledWith(expect.any(String), 5_000, 'error');
+  expect(host.showMessage).toHaveBeenLastCalledWith(expect.any(String), 15_000, 'error');
   expect(plugin.blogBusy).toBe(false);
 });
+
+it('预览连接失败提示具体发布阶段，保留绑定且不上传', async () => {
+  const normal = host.request.getMockImplementation()!;
+  host.request.mockImplementation(async (url, options) => {
+    if (String(url).split('?')[0]!.endsWith('/api/publish/preview')) throw new TypeError('network secret');
+    return normal(url, options);
+  });
+  await plugin.publishTree(target);
+  const [message, duration, type] = host.showMessage.mock.lastCall!;
+  expect(message).toContain('发布预览');
+  expect(message).toContain('耗时');
+  expect(message).not.toContain('secret');
+  expect(duration).toBe(15_000);
+  expect(type).toBe('error');
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+  expect(JSON.parse(storage.get('siyuan-publish:device:v1')!).device).toEqual(device);
+});
+
 
 const autoKey = `siyuan-publish:auto-update:v1:https://share.example.test:${device.deviceId}:${target.notebookId}|/${target.id}`;
 const runAutoUpdates = () => (plugin as unknown as { runAutoUpdates(): Promise<void> }).runAutoUpdates();
