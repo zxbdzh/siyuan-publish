@@ -121,7 +121,7 @@
   "updateBlog": "更新博客（仅新增和修改）",
   "enableAutoUpdate": "开启博客自动更新",
   "disableAutoUpdate": "关闭博客自动更新",
-  "autoUpdateEnabled": "已开启这个目录的自动更新：保存笔记后新增和修改会自动上线。",
+  "autoUpdateEnabled": "已开启这个目录的自动更新：保存后由思源内核在后台更新。首次使用需要先在 设置 → 密钥和变量 添加 SIYUAN_PUBLISH_BACKGROUND。",
   "autoUpdateDisabled": "已关闭这个目录的自动更新。",
   "autoUpdatePublished": "自动更新已上线 {count} 篇。",
   "noBlogUpdates": "没有需要更新的文章。",

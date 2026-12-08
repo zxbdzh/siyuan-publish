@@ -9,7 +9,8 @@ export type DocTreeTarget =
   | { kind: 'notebook'; id: ''; notebookId: string }
   | { kind: 'doc'; id: string; notebookId: string };
 
-export type BlogRootSource = { notebookId: string; path: string; navName: string };
+// hpath 是人类可读路径，后台目录清单要按它记录根路径；站点校验只用内部路径。
+export type BlogRootSource = { notebookId: string; path: string; navName: string; hpath: string };
 
 type DocTreeEvent = { type: string; items: { id: string; notebookId: string }[] };
 
@@ -58,7 +59,8 @@ export async function resolveBlogRootSource(target: DocTreeTarget, transport: Pu
     if (typeof notebook?.name !== 'string' || !notebook.name.trim()) {
       throw pluginError('errorSiyuanNotebookUnconfirmed', '思源未能确认该笔记本。');
     }
-    return { notebookId: target.notebookId, path: '/', navName: notebook.name.trim().slice(0, 100) };
+    return { notebookId: target.notebookId, path: '/', navName: notebook.name.trim().slice(0, 100),
+      hpath: `/${notebook.name.trim()}` };
   }
   const location = await kernelJson(transport, '/api/filetree/getPathByID', { id: target.id }) as
     { notebook?: unknown; path?: unknown } | null;
@@ -66,7 +68,8 @@ export async function resolveBlogRootSource(target: DocTreeTarget, transport: Pu
   if (!path) throw pluginError('errorSiyuanDocumentInternalPathUnconfirmed', '思源未能确认该文档的内部路径');
   const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', { id: target.id });
   const title = typeof hpath === 'string' ? hpath.split('/').filter(Boolean).at(-1)?.trim() : undefined;
-  return { notebookId: target.notebookId, path, navName: (title || unnamedTitle).slice(0, 100) };
+  return { notebookId: target.notebookId, path, navName: (title || unnamedTitle).slice(0, 100),
+    hpath: typeof hpath === 'string' && hpath.startsWith('/') ? hpath : '/' };
 }
 
 /** 确认页只接受站内路径，来源参数交由站点重新校验。 */

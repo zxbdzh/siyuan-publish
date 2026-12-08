@@ -61,14 +61,18 @@ const host = vi.hoisted(() => {
     click(selector: string) { this.nodes.get(selector)!.dispatchEvent(new Event('click')); }
     homeButtons() { return this.element.querySelectorAll('[data-home-action]'); }
   }
+  // 插件私有存储模拟内核与前端共用的 /data/storage/petal 目录。
+  const petal = new Map<string, unknown>();
   class Plugin {
     addTopBar(options: { callback: () => void }) { topBar = options; }
     addCommand() {}
+    loadData(name: string) { return Promise.resolve(petal.get(name)); }
+    saveData(name: string, data: unknown) { petal.set(name, data); return Promise.resolve(); }
     eventBus = { on: (name: string, handler: (event: unknown) => void) => { menuHandlers[name] = handler; } };
   }
   // 活动编辑器由各用例注入，首页要据此显示当前文档标题。
   let activeEditor: unknown;
-  return { Element, Dialog, Plugin, dialogs, menuHandlers, getTopBar: () => topBar,
+  return { Element, Dialog, Plugin, dialogs, menuHandlers, petal, getTopBar: () => topBar,
     getActiveEditor: () => activeEditor, setActiveEditor: (value: unknown) => { activeEditor = value; },
     showMessage: vi.fn(), request: vi.fn<typeof fetch>(),
     readDraft: vi.fn(async (_id: string) => false), setDraft: vi.fn(async (_id: string, _draft: boolean) => undefined),
@@ -89,7 +93,7 @@ vi.mock('../src/blog-root.js', async (importOriginal) => {
       hpath: '/笔记', path: '/20261204120000-doc0001' }),
     // 菜单与首页入口只关心标题，标题读取走替身，避免额外模拟内核请求。
     resolveBlogRootSource: async (source: DocTreeTarget) => ({ notebookId: source.notebookId, path: '/',
-      navName: source.kind === 'notebook' ? '博客笔记本' : '笔记' }),
+      navName: source.kind === 'notebook' ? '博客笔记本' : '笔记', hpath: '/笔记' }),
   };
 });
 vi.mock('../src/blog-tree.js', () => ({
@@ -157,6 +161,7 @@ beforeEach(() => {
   scannedDrafts = [];
   openedLinks = [];
   storage = new Map([['siyuan-publish:device:v1', JSON.stringify({ origin: 'https://share.example.test', device })]]);
+  host.petal.clear();
   vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => { storage.set(key, value); },
     removeItem: (key: string) => { storage.delete(key); },
@@ -734,43 +739,24 @@ it('预览连接失败提示具体发布阶段，保留绑定且不上传', asyn
 });
 
 
-const autoKey = `siyuan-publish:auto-update:v1:https://share.example.test:${device.deviceId}:${target.notebookId}|/${target.id}`;
-const runAutoUpdates = () => (plugin as unknown as { runAutoUpdates(): Promise<void> }).runAutoUpdates();
-
-it('失去自动发布身份的旧设备不会再自动上传', async () => {
-  me.autoPublish = false;
-  storage.set(epochKey, '3');
-  storage.set(autoKey, '1');
-  await runAutoUpdates();
-  // 目录开关仍在，但设备已被站点替换；自动流程必须停在导出之前。
-  expect(callsTo('/api/publish/preview')).toHaveLength(0);
-  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+it('目录自动更新开关写入内核读取的后台清单', async () => {
+  const roots = () => host.petal.get('background-roots.json');
+  const toggle = () => (plugin as unknown as { toggleAutoUpdate(target: DocTreeTarget): Promise<void> }).toggleAutoUpdate(target);
+  await toggle();
+  expect(roots()).toEqual([{ origin: 'https://share.example.test', deviceId: device.deviceId,
+    notebookId: target.notebookId, path: '/', hpath: '/笔记' }]);
+  await toggle();
+  expect(roots()).toEqual([]);
 });
 
-it('发布忙碌时到期的保存在结束后补跑', async () => {
-  storage.set(epochKey, '3');
-  storage.set(autoKey, '1');
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const implementation = host.request.getMockImplementation()!;
-  let previews = 0;
-  host.request.mockImplementation(async (url, options) => {
-    // 首轮预览卡住，模拟仍在导出/上传时又保存了一次。
-    if (String(url).split('?')[0]!.endsWith('/api/publish/preview') && ++previews === 1) await gate;
-    return implementation(url, options);
-  });
-
-  const first = runAutoUpdates();
-  await vi.waitFor(() => expect(previews).toBe(1));
-  expect(plugin.blogBusy).toBe(true);
-  await runAutoUpdates();
-  release();
-  await first;
-
-  await vi.waitFor(() => expect(callsTo('/api/publish/jobs')).toHaveLength(2));
-  expect(callsTo('/api/publish/preview')).toHaveLength(2);
+it('旧版本的目录开关迁移到后台清单后清除本机键', async () => {
+  const key = `siyuan-publish:auto-update:v1:https://share.example.test:${device.deviceId}:${target.notebookId}|/`;
+  storage.set(key, '1');
+  await (plugin as unknown as { migrateAutoUpdate(): Promise<void> }).migrateAutoUpdate();
+  expect(host.petal.get('background-roots.json')).toEqual([{ origin: 'https://share.example.test',
+    deviceId: device.deviceId, notebookId: target.notebookId, path: '/', hpath: '/笔记' }]);
+  expect(storage.has(key)).toBe(false);
 });
-
 
 it('标草稿后保留线上文章，下线确认可取消且失败能重查', async () => {
   const publicationId = '00000000-0000-4000-8000-000000000022';

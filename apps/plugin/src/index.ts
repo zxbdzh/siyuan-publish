@@ -23,8 +23,10 @@ const pluginVersion = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION_
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
-// 自动更新按「站点 + 设备 + 目录」存在本机；它只是保存后的触发器，不代表设备级接管状态。
-const autoUpdatePrefix = (origin: string, deviceId: string) => `siyuan-publish:auto-update:v1:${origin}:${deviceId}:`;
+// 自动更新的目录清单由内核读取；只记录站点、设备和目录，不保存设备令牌。
+// 旧版本把开关存在浏览器本机，升级时按同一前缀迁移一次。
+const autoRootsFile = 'background-roots.json';
+const legacyAutoUpdatePrefix = 'siyuan-publish:auto-update:v1:';
 // 首页只做入口目录，和发布设置面板分开渲染，避免两套界面互相遮挡。
 const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
   <section class="syp-section" data-home aria-label="${t('publishHome')}">
@@ -164,9 +166,6 @@ export default class SiyuanPublish extends Plugin {
   private pairing: (Pairing & { origin: string; state: Awaited<ReturnType<PublishSite['pairingStatus']>>; received?: Device }) | undefined;
   private busy = false;
   private blogBusy = false;
-  private autoTimer: ReturnType<typeof setTimeout> | undefined;
-  // 发布期间到期的保存先记下来，结束后补跑，避免最后一次修改被静默丢弃。
-  private autoPending = false;
 
   private t(key: MessageKey, params?: Record<string, string | number>): string {
     return formatMessage(this.i18n, key, params);
@@ -183,11 +182,8 @@ export default class SiyuanPublish extends Plugin {
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
       this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
     } });
-    // 思源没有单独的保存完成事件；transactions 在每次落盘编辑后广播，去抖后合并为一次自动更新。
-    this.eventBus.on('ws-main', (event) => {
-      if ((event as { detail?: { cmd?: unknown } }).detail?.cmd !== 'transactions') return;
-      this.scheduleAutoUpdate();
-    });
+    // 旧版本的自动更新开关存在浏览器本机，升级后搬到内核读取的目录清单。
+    void this.migrateAutoUpdate();
     // 文档树右键是博客日常入口；事件可能由思源多次触发，回调必须可重入。
     this.eventBus.on('open-menu-doctree', (event) => {
       const target = docTreeTarget(event.detail);
@@ -245,8 +241,6 @@ export default class SiyuanPublish extends Plugin {
   }
 
   onunload() {
-    if (this.autoTimer !== undefined) clearTimeout(this.autoTimer);
-    this.autoPending = false;
     this.dialog?.destroy();
     this.takeoverDialog?.destroy();
     this.draftDialog?.destroy();
@@ -278,58 +272,86 @@ export default class SiyuanPublish extends Plugin {
     }
   }
 
-  /** 目录自动更新的本机键；路径以内核为准，避免把标题当成目录。 */
-  private async autoUpdateKey(target: DocTreeTarget): Promise<string | undefined> {
+  /**
+   * 后台目录清单落在插件私有存储，内核与前端读同一份文件。
+   * 条目绑定站点与设备：换绑或同步到其他设备时内核会忽略，避免扩大发布范围。
+   */
+  private async autoRoots(): Promise<Array<Record<string, unknown>>> {
+    const data = await this.loadData(autoRootsFile).catch(() => undefined);
+    return Array.isArray(data) ? data.filter((item) => item && typeof item === 'object') : [];
+  }
+
+  // 空清单也要落盘，否则内核会继续读到上一次的目录。
+  private async writeAutoRoots(roots: readonly Record<string, unknown>[]) {
+    await this.saveData(autoRootsFile, [...roots]);
+  }
+
+  /** 目录自动更新的条目；路径以内核为准，避免把标题当成目录。 */
+  private async autoRootEntry(target: DocTreeTarget): Promise<{ origin: string; deviceId: string; notebookId: string; path: string; hpath: string } | undefined> {
     const { origin, device } = this.session.current;
     if (!origin || !device) return undefined;
-    const { path } = await resolveBlogRootSource(target, this.transport, this.t('unnamedDocument'));
-    return `${autoUpdatePrefix(origin, device.deviceId)}${target.notebookId}|${path}`;
+    const { path, hpath } = await resolveBlogRootSource(target, this.transport, this.t('unnamedDocument'));
+    return { origin, deviceId: device.deviceId, notebookId: target.notebookId, path, hpath };
+  }
+
+  private isSameAutoRoot(item: Record<string, unknown>, entry: { origin: string; deviceId: string; notebookId: string; path: string }) {
+    return item.origin === entry.origin && item.deviceId === entry.deviceId &&
+      item.notebookId === entry.notebookId && item.path === entry.path;
   }
 
   private async readAutoUpdate(target: DocTreeTarget): Promise<boolean> {
-    const key = await this.autoUpdateKey(target);
-    return key !== undefined && localStorage.getItem(key) === '1';
+    const entry = await this.autoRootEntry(target).catch(() => undefined);
+    return entry !== undefined && (await this.autoRoots()).some((item) => this.isSameAutoRoot(item, entry));
   }
 
   private async toggleAutoUpdate(target: DocTreeTarget) {
     try {
-      const key = await this.autoUpdateKey(target);
-      if (!key) { showMessage(this.t('bindDeviceFirst'), 4_000, 'error'); return; }
-      const enabled = localStorage.getItem(key) === '1';
-      if (enabled) localStorage.removeItem(key);
-      else localStorage.setItem(key, '1');
+      const entry = await this.autoRootEntry(target);
+      if (!entry) { showMessage(this.t('bindDeviceFirst'), 4_000, 'error'); return; }
+      const roots = await this.autoRoots();
+      const enabled = roots.some((item) => this.isSameAutoRoot(item, entry));
+      await this.writeAutoRoots(enabled ? roots.filter((item) => !this.isSameAutoRoot(item, entry)) : [...roots, entry]);
+      // 关闭只从清单移除，已上线的文章保持原样，由作者决定是否下线。
       showMessage(this.t(enabled ? 'autoUpdateDisabled' : 'autoUpdateEnabled'), 4_000);
     } catch (error) {
       showMessage(this.errorText(error), 4_000, 'error');
     }
   }
 
-  /** 连续编辑只保留最后一次；落盘后稍等，避开输入过程中的中间态。 */
-  private scheduleAutoUpdate() {
-    if (this.autoTimer !== undefined) clearTimeout(this.autoTimer);
-    this.autoTimer = setTimeout(() => {
-      this.autoTimer = undefined;
-      void this.runAutoUpdates();
-    }, 5_000);
-  }
-
-  private async runAutoUpdates() {
-    const { origin, device } = this.session.current;
-    if (!origin || !device) return;
-    if (this.blogBusy) { this.autoPending = true; return; }
-    const prefix = autoUpdatePrefix(origin, device.deviceId);
-    const targets: DocTreeTarget[] = [];
+  /**
+   * 旧版本用浏览器本机键记录开关，升级后这些目录会悄悄停更。
+   * 迁移只搬目录标记，不带令牌；解析不出内部路径的条目直接丢弃，交给用户重新开启。
+   */
+  private async migrateAutoUpdate() {
+    const legacy: string[] = [];
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
-      if (!key?.startsWith(prefix) || localStorage.getItem(key) !== '1') continue;
-      const [notebookId, path] = key.slice(prefix.length).split('|');
-      if (!notebookId || !path) continue;
-      if (path === '/') { targets.push({ kind: 'notebook', id: '', notebookId }); continue; }
-      const id = path.split('/').at(-1) ?? '';
-      if (/^\d{14}-[a-z0-9]{7}$/.test(id)) targets.push({ kind: 'doc', id, notebookId });
+      if (key?.startsWith(legacyAutoUpdatePrefix) && localStorage.getItem(key) === '1') legacy.push(key);
     }
-    // 逐个目录执行，避免多个目录同时导出争用同一份资源。
-    for (const target of targets) await this.publishTree(target, 'auto');
+    if (!legacy.length) return;
+    const roots = await this.autoRoots();
+    for (const key of legacy) {
+      const [scope, path] = key.slice(legacyAutoUpdatePrefix.length).split('|');
+      // 前缀后面依次是 origin、设备 ID、笔记本 ID；origin 自带冒号，只能从右往左拆。
+      const match = /^(.*):([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}):(\d{14}-[a-z0-9]{7})$/.exec(scope ?? '');
+      if (!match || !path) { localStorage.removeItem(key); continue; }
+      const origin = match[1]!;
+      const deviceId = match[2]!;
+      const notebookId = match[3]!;
+      const id = path === '/' ? '' : path.split('/').at(-1) ?? '';
+      const target: DocTreeTarget = path === '/' ? { kind: 'notebook', id: '', notebookId } : { kind: 'doc', id, notebookId };
+      try {
+        const entry = await this.autoRootEntry(target);
+        // 目录已移动或设备已换绑时不再沿用旧开关，交给用户重新开启。
+        if (entry && entry.path === path && entry.origin === origin && entry.deviceId === deviceId &&
+            !roots.some((item) => this.isSameAutoRoot(item, entry))) roots.push(entry);
+      } catch {
+        // 目录暂时不可读时保留原键，下次启动再试。
+        continue;
+      }
+      localStorage.removeItem(key);
+    }
+    await this.writeAutoRoots(roots);
   }
 
   private openForCurrentDocument() {
@@ -998,8 +1020,6 @@ export default class SiyuanPublish extends Plugin {
         seconds: ((Date.now() - stageStarted) / 1000).toFixed(1) }), 15_000, 'error');
     } finally {
       this.blogBusy = false;
-      // 忙碌期间到期的保存合并为一次补跑；先清标记，补跑期间的新保存会重新标记。
-      if (this.autoPending) { this.autoPending = false; void this.runAutoUpdates(); }
     }
   }
 

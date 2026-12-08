@@ -11,7 +11,7 @@ const root = { documentId: id, notebookId, path: `/${id}`, hpath: '/测试' };
 const origin = 'http://127.0.0.1:18968';
 
 function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset?: boolean; baseline?: boolean;
-  resultPost?: Record<string, unknown> } = {}) {
+  autoPublish?: boolean; resultPost?: Record<string, unknown> } = {}) {
   let attributes = 0;
   let jobId: string | null = null;
   const manifestBodies: unknown[] = [];
@@ -27,7 +27,8 @@ function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset
       case '/api/export/exportPreviewHTML': return ok({ id, type: 'NodeDocument',
         content: options.missingAsset ? '<p><img src="assets/missing.png"></p>' : '<p>新正文</p>' });
       case '/api/filetree/listDocsByPath': return ok({ files: [{ id, path: `/${id}.sy` }] });
-      case `${origin}/api/device/me`: return ok({ id: device.deviceId, name: '本机', platform: 'desktop', autoPublish: true, epoch: 3 });
+      case `${origin}/api/device/me`: return ok({ id: device.deviceId, name: '本机', platform: 'desktop',
+        autoPublish: options.autoPublish !== false, epoch: 3 });
       case `${origin}/api/publish/preview?automatic=1`: return ok({ epoch: 3, added: [], modified: [{ documentId: id, title: '测试', alias: id }],
         baselines: options.baseline === false ? [] : [{ documentId: id, expectedRevisionId: revision, expectedMetadataDigest: metadataDigest }] });
       case `${origin}/api/publish/jobs?withdraw=0`:
@@ -68,6 +69,12 @@ it('后台拒绝不属于本篇的完成回执', async () => {
 
 it.each([{ dynamic: true }, { lateDraft: true }, { baseline: false }])('未获安全发布条件时保留线上版本 %#', async (options) => {
   const { run, manifestBodies } = fixture(options);
+  await run();
+  expect(manifestBodies).toEqual([]);
+});
+
+it('站点取消自动发布身份后不再上传', async () => {
+  const { run, manifestBodies } = fixture({ autoPublish: false });
   await run();
   expect(manifestBodies).toEqual([]);
 });

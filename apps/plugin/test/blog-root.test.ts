@@ -26,14 +26,14 @@ it('笔记本和文档的来源都由思源内核解析，不采用菜单快照�
   const notebookTransport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(kernel({ notebooks: [{ id: notebookId, name: '知识库' }] }));
   expect(await resolveBlogRootSource({ kind: 'notebook', id: '', notebookId }, notebookTransport))
-    .toEqual({ notebookId, path: '/', navName: '知识库' });
+    .toEqual({ notebookId, path: '/', navName: '知识库', hpath: '/知识库' });
   expect(notebookTransport.mock.calls[0]?.[0]).toBe('/api/notebook/lsNotebooks');
 
   const docTransport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(kernel({ notebook: notebookId, path: `${parent}/${docId}.sy` }))
     .mockResolvedValueOnce(kernel('/知识库/随笔/工作记录'));
   expect(await resolveBlogRootSource({ kind: 'doc', id: docId, notebookId }, docTransport))
-    .toEqual({ notebookId, path: `${parent}/${docId}`, navName: '工作记录' });
+    .toEqual({ notebookId, path: `${parent}/${docId}`, navName: '工作记录', hpath: '/知识库/随笔/工作记录' });
   expect(docTransport.mock.calls[1]?.[0]).toBe('/api/filetree/getHPathByID');
 });
 

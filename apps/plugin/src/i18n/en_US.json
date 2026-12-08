@@ -121,7 +121,7 @@
   "updateBlog": "Update blog (additions and edits only)",
   "enableAutoUpdate": "Enable blog auto-update for this directory",
   "disableAutoUpdate": "Disable blog auto-update for this directory",
-  "autoUpdateEnabled": "Auto-update is on for this directory: additions and edits publish after you save.",
+  "autoUpdateEnabled": "Auto-update is on for this directory: the SiYuan kernel publishes after you save. First add SIYUAN_PUBLISH_BACKGROUND in Settings → Secrets and variables.",
   "autoUpdateDisabled": "Auto-update is off for this directory.",
   "autoUpdatePublished": "Auto-update published {count} article(s).",
   "noBlogUpdates": "No blog updates to publish.",
