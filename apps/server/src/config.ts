@@ -12,6 +12,8 @@ const envSchema = z.object({
   SHARE_URL: z.string().url().optional(),
   SITE_NAME: z.string().min(1).optional(),
   SITE_DESCRIPTION: z.string().trim().max(2_000).optional(),
+  // 文章署名；站点名是给读者看的品牌名，署名另开一项，未配置时回退站点名（R3）。
+  AUTHOR_NAME: z.string().trim().min(1).max(200).optional(),
   BLOG_HOME_DOCUMENT_ID: z.string().regex(/^\d{14}-[a-z0-9]{7}$/).optional(),
   BLOG_PUBLIC_TAGS: z.string().default(''),
   THEME: z.string().min(1).default('daylight'),
@@ -70,6 +72,8 @@ export type Config = {
   codeDarkTheme?: string | undefined;
   siteName?: string | undefined;
   siteDescription?: string | undefined;
+  /** 结构化数据里的作者署名；未配置时由调用方回退到站点名。 */
+  authorName?: string | undefined;
   homeDocumentId?: string | undefined;
   publicTags?: string[] | undefined;
   githubClientId: string | undefined;
@@ -135,6 +139,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     codeDarkTheme: parsed.data.CODE_DARK_THEME,
     siteName: parsed.data.SITE_NAME,
     siteDescription: parsed.data.SITE_DESCRIPTION,
+    authorName: parsed.data.AUTHOR_NAME,
     homeDocumentId: parsed.data.BLOG_HOME_DOCUMENT_ID,
     publicTags: parsed.data.BLOG_PUBLIC_TAGS.split(',').map((tag) => tag.trim()).filter(Boolean),
     githubClientId: parsed.data.GITHUB_CLIENT_ID,

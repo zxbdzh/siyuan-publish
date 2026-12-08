@@ -6,6 +6,23 @@ import { articleLightboxScript } from './article-lightbox.js';
 
 export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
 
+/**
+ * 分享卡与结构化数据。只有公开博客文章页传入；密码和仅链接分享不传，
+ * 避免链接预览爬虫绕过访问保护读到标题与摘要（R1）。
+ */
+export type ArticleMeta = {
+  description?: string | undefined;
+  /** 规范地址；同时用于 canonical 与 og:url。 */
+  url?: string | undefined;
+  /** 封面绝对地址；题头图与生成回退在后续工作项补齐。 */
+  image?: string | undefined;
+  /** 公开标签，写入 meta keywords 与 JSON-LD。 */
+  keywords?: readonly string[] | undefined;
+  author?: string | undefined;
+  publishedAt?: number | null | undefined;
+  updatedAt?: number | null | undefined;
+};
+
 export type ArticlePageOptions = {
   title: string;
   /** null 表示分享或文章不可用。 */
@@ -37,6 +54,8 @@ export type ArticlePageOptions = {
     parent?: { url: string; label: string } };
   /** 是否上报访问统计；不可用页、历史预览等非公开阅读默认关闭。 */
   trackVisits?: boolean;
+  /** 分享卡与结构化数据；缺省时 head 只保留原有标签。 */
+  meta?: ArticleMeta | undefined;
 };
 
 const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -771,6 +790,44 @@ function tocSection(headings: ArticleHeading[]): string {
 </nav>`;
 }
 
+/**
+ * 分享卡与 BlogPosting 结构化数据。标题取原始文本，由 JSON 序列化统一转义；
+ * HTML 属性值再单独转义，避免同一份数据出现两种转义口径。
+ */
+function socialMeta(options: ArticlePageOptions, meta: ArticleMeta): string[] {
+  const iso = (value: number | null | undefined) =>
+    typeof value === 'number' ? new Date(value).toISOString() : undefined;
+  const published = iso(meta.publishedAt);
+  const updated = iso(meta.updatedAt);
+  const keywords = meta.keywords?.length ? meta.keywords.join(', ') : undefined;
+  const tags = [
+    meta.description ? `<meta name="description" content="${escapeHtml(meta.description)}">` : '',
+    keywords ? `<meta name="keywords" content="${escapeHtml(keywords)}">` : '',
+    meta.url ? `<link rel="canonical" href="${escapeHtml(meta.url)}">` : '',
+    '<meta property="og:type" content="article">',
+    `<meta property="og:title" content="${escapeHtml(options.title)}">`,
+    meta.description ? `<meta property="og:description" content="${escapeHtml(meta.description)}">` : '',
+    meta.url ? `<meta property="og:url" content="${escapeHtml(meta.url)}">` : '',
+    meta.image ? `<meta property="og:image" content="${escapeHtml(meta.image)}">` : '',
+  ];
+  // 只输出有值的字段，缺省时不留空字符串影响富结果解析。
+  const ld = {
+    '@context': 'https://schema.org',
+    '@type': 'BlogPosting',
+    headline: options.title,
+    ...(meta.description ? { description: meta.description } : {}),
+    ...(meta.url ? { url: meta.url, mainEntityOfPage: meta.url } : {}),
+    ...(meta.image ? { image: meta.image } : {}),
+    ...(meta.author ? { author: { '@type': 'Person', name: meta.author } } : {}),
+    ...(published ? { datePublished: published } : {}),
+    ...(updated ? { dateModified: updated } : {}),
+    ...(keywords ? { keywords } : {}),
+  };
+  // JSON 里的 < 必须转义，避免提前闭合 script。
+  tags.push(`<script type="application/ld+json" nonce="${options.nonce}">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`);
+  return tags.filter(Boolean);
+}
+
 /** 分享页与博客文章页共用的阅读外壳。 */
 export function renderArticlePage(options: ArticlePageOptions): string {
   const title = escapeHtml(options.title);
@@ -791,6 +848,8 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const copyTools = article && options.html && options.html.includes('code-block');
 
   const head = [
+    // 分享卡排在最前，爬虫按文档顺序取第一组标题和摘要。
+    ...(options.meta ? socialMeta(options, options.meta) : []),
     options.manifest.base ? `<link rel="stylesheet" href="/static/${options.manifest.base}">` : '',
     themeLinks(options.manifest, options.theme, options.darkTheme),
     // 附加样式排在主题后，让 Neo 预设变量和硬阴影覆盖主题默认值。

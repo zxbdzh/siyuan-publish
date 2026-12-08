@@ -19,6 +19,17 @@ const aliasPattern = /^[\p{L}\p{N}_-]{1,128}$/u;
 const recentLimit = 20;
 const defaultTitle = '思源发布站';
 
+/**
+ * 分享卡封面先取正文首图；og:image 只接受绝对地址，
+ * 站内资源要拼站点根地址，相对路径和 data: 一律放弃（R4 的其余回退在后续工作项补）。
+ */
+function coverImage(html: string, siteUrl: string | undefined): string | undefined {
+  const src = /<img\b[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1];
+  if (!src) return undefined;
+  if (/^https?:\/\//i.test(src)) return src;
+  return src.startsWith('/') && siteUrl ? `${siteUrl.replace(/\/$/, '')}${src}` : undefined;
+}
+
 function publicPage(reply: FastifyReply) {
   const nonce = randomBytes(16).toString('base64');
   reply.header('cache-control', 'no-cache').header('referrer-policy', 'strict-origin-when-cross-origin')
@@ -28,7 +39,7 @@ function publicPage(reply: FastifyReply) {
 }
 
 export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
-  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags'>) {
+  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags' | 'authorName'>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
@@ -276,10 +287,21 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const previewHtml = Object.keys(previews).length
       ? `<script type="application/json" nonce="${nonce}" id="ref-preview-data">${JSON.stringify(previews).replace(/</g, '\\u003c')}</script>
 <script nonce="${nonce}">${refPreviewScript}</script>` : '';
+    // 分享卡只对公开博客文章输出；受限分享由 shares.ts 单独控制（R1）。
+    const siteUrl = config.siteUrl?.replace(/\/$/, '');
+    const meta = {
+      description: current?.summary,
+      url: siteUrl ? `${siteUrl}${blogUrl(alias)}` : undefined,
+      image: coverImage(post.html, config.siteUrl),
+      keywords: discovery.tagsOf([post.publicationId]).get(post.publicationId) ?? [],
+      author: config.authorName ?? page.siteName ?? defaultTitle,
+      publishedAt: current?.publishedAt,
+      updatedAt: current?.updatedAt,
+    };
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
       headings: body.headings,
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
-      features: body.features, showSiteName: true,
+      features: body.features, showSiteName: true, meta,
       afterArticle: afterArticle + backlinkSection(backlinks) + relatedSection(related) + previewHtml,
     }));
   });

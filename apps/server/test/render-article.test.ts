@@ -218,3 +218,53 @@ it('普通正文不注入数据库表格脚本', () => {
     theme: 'neo', darkTheme: 'neo' });
   expect(html).not.toContain('data-av-table');
 });
+
+it('公开文章页输出分享卡与 BlogPosting 结构化数据', () => {
+  const html = renderArticlePage({ title: '标题 & 摘要', html: '<p>正文</p>', nonce: 'nonce',
+    manifest: emptyManifest, theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },
+    meta: {
+      description: '一段摘要', url: 'https://example.com/blog/a', image: 'https://example.com/a.png',
+      keywords: ['笔记', '测试'], author: '作者',
+      publishedAt: Date.UTC(2026, 0, 2), updatedAt: Date.UTC(2026, 0, 3),
+    } });
+  const $ = load(html);
+  expect($('meta[name="description"]').attr('content')).toBe('一段摘要');
+  expect($('meta[name="keywords"]').attr('content')).toBe('笔记, 测试');
+  expect($('link[rel="canonical"]').attr('href')).toBe('https://example.com/blog/a');
+  expect($('meta[property="og:type"]').attr('content')).toBe('article');
+  // 标题在属性里要转义，读回来仍是原文。
+  expect($('meta[property="og:title"]').attr('content')).toBe('标题 & 摘要');
+  expect($('meta[property="og:description"]').attr('content')).toBe('一段摘要');
+  expect($('meta[property="og:url"]').attr('content')).toBe('https://example.com/blog/a');
+  expect($('meta[property="og:image"]').attr('content')).toBe('https://example.com/a.png');
+  const ld = JSON.parse($('script[type="application/ld+json"]').text()) as Record<string, unknown>;
+  expect(ld['@type']).toBe('BlogPosting');
+  expect(ld.headline).toBe('标题 & 摘要');
+  expect(ld.datePublished).toBe('2026-01-02T00:00:00.000Z');
+  expect(ld.dateModified).toBe('2026-01-03T00:00:00.000Z');
+  expect(ld.author).toEqual({ '@type': 'Person', name: '作者' });
+  // 结构化数据同样带 nonce，否则 CSP 会拦下这段脚本。
+  expect($('script[type="application/ld+json"]').attr('nonce')).toBe('nonce');
+});
+
+it('缺省分享卡数据时 head 不输出任何元标签', () => {
+  const html = renderArticlePage({ title: '测试', html: '<p>正文</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', blog: { section: 'article' } });
+  const $ = load(html);
+  expect($('meta[property^="og:"]').length).toBe(0);
+  expect($('meta[name="description"]').length).toBe(0);
+  expect($('link[rel="canonical"]').length).toBe(0);
+  expect($('script[type="application/ld+json"]').length).toBe(0);
+});
+
+it('空摘要和空标签不产生空内容标签', () => {
+  const html = renderArticlePage({ title: '测试', html: '<p>正文</p>', nonce: 'nonce', manifest: emptyManifest,
+    theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },
+    meta: { description: '', keywords: [], url: undefined, image: undefined } });
+  const $ = load(html);
+  expect($('meta[name="description"]').length).toBe(0);
+  expect($('meta[name="keywords"]').length).toBe(0);
+  // 标题和类型始终输出，否则分享卡没有可读内容。
+  expect($('meta[property="og:title"]').attr('content')).toBe('测试');
+  expect($('meta[property="og:type"]').attr('content')).toBe('article');
+});

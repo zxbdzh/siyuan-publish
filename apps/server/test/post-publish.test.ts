@@ -105,7 +105,7 @@ beforeEach(async () => {
   const config: Config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
     siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
-    siteDescription: '合成 <站点> 介绍', homeDocumentId: grandId, publicTags: ['公开', '笔记/*'],
+    siteDescription: '合成 <站点> 介绍', authorName: '署名作者', homeDocumentId: grandId, publicTags: ['公开', '笔记/*'],
   };
   app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
   expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
@@ -449,6 +449,28 @@ it('文章页套用思源主题外壳并渲染正文', async () => {
   // 主题样式来自 /static，内联样式与脚本必须带 nonce 才允许执行。
   expect(page.headers['content-security-policy']).toContain("style-src 'self'");
   expect(page.headers['content-security-policy']).toContain('script-src');
+});
+
+it('公开文章页 head 输出分享卡、canonical 与结构化数据', async () => {
+  const batch = manifest([docs[1]!]);
+  textById.set(childId, '第一章正文');
+  expect((await upload(batch)).statusCode).toBe(202);
+  const done = await finished(batch.jobId);
+  const alias = (done.posts as Array<{ alias: string }>)[0]!.alias;
+
+  const page = await app.inject(`/blog/${alias}`);
+  expect(page.statusCode).toBe(200);
+  const $ = load(page.body);
+  const url = `https://publish.example.test/blog/${alias}`;
+  expect($('meta[property="og:title"]').attr('content')).toBe(docs[1]!.title);
+  expect($('meta[property="og:url"]').attr('content')).toBe(url);
+  expect($('link[rel="canonical"]').attr('href')).toBe(url);
+  const ld = JSON.parse($('script[type="application/ld+json"]').text()) as Record<string, unknown>;
+  expect(ld['@type']).toBe('BlogPosting');
+  // 作者名来自 AUTHOR_NAME 配置，不退回站点名。
+  expect(ld.author).toEqual({ '@type': 'Person', name: '署名作者' });
+  // 正文没有插图时不输出空的 og:image，留给后续回退逻辑。
+  expect($('meta[property="og:image"]').length).toBe(0);
 });
 
 it('公式、代码与图表按需加载思源渲染资源', async () => {
