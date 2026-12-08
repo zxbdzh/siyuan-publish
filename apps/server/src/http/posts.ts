@@ -1,13 +1,11 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, notebookCategories, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
-import { renderShareImage } from '../render/share-image.js';
+import { generatedCover } from '../render/share-image.js';
 import { archiveIndex, articleNavigation, backlinkSection, blogUrl, categoryUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
@@ -31,33 +29,6 @@ function coverImage(html: string, siteUrl: string | undefined): string | undefin
   if (!src) return undefined;
   if (/^https?:\/\//i.test(src)) return src;
   return src.startsWith('/') && siteUrl ? `${siteUrl.replace(/\/$/, '')}${src}` : undefined;
-}
-
-/**
- * 没有可用插图时生成标题分享卡。地址按「标题 + 站点 + 发布版本」取哈希，
- * 同一版本只渲染一次，文章更新后地址变化而旧图继续可访问（R4、R5）。
- */
-async function generatedCover(dataDir: string, input: { title: string; siteName: string;
-  siteUrl?: string | undefined; version: string }): Promise<string | undefined> {
-  const key = createHash('sha256')
-    .update([input.title, input.siteName, input.siteUrl ?? '', input.version].join('\u0000'))
-    .digest('hex').slice(0, 16);
-  const relative = `og/${key}.png`;
-  const target = join(dataDir, 'static', relative);
-  try {
-    await stat(target);
-    return relative;
-  } catch {
-    // 首次生成；并发请求写出的内容相同，直接覆盖不会产生不一致。
-  }
-  try {
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, renderShareImage(input));
-    return relative;
-  } catch {
-    // 缺少中文字体或渲染失败时宁可不出图，也不让整篇文章 500。
-    return undefined;
-  }
 }
 
 function publicPage(reply: FastifyReply) {

@@ -8,6 +8,7 @@ import type { AppDatabase } from '../db.js';
 import type { Config } from '../config.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { escapeHtml, renderArticlePage } from '../render/article-page.js';
+import { generatedCover } from '../render/share-image.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { StaticManifest } from '../static-assets.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
@@ -22,6 +23,8 @@ const canReadShare = `s.short_id = ? AND p.kind = 'share' AND r.state = 'active'
   AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)`;
 type ActiveShare = { revisionId: string; documentId: string; visibility: 'link' | 'public' | 'password'; passwordHash: string | null };
 const sessionSeconds = 12 * 60 * 60;
+// 未配置站点名时的标题兜底，与博客端保持一致。
+const defaultSiteName = '思源发布站';
 const cookieName = (shortId: string) => `__Host-siyuan-read-${shortId}`;
 
 /** 阅读页需要的主题与站点信息，由 app 启动时读一次清单后注入。 */
@@ -97,6 +100,15 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     WHERE publication_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`);
   const sharePath = (shortId: string) => `/p/${shortId}`;
   const documentPath = (shortId: string, documentId: string) => `${sharePath(shortId)}?doc=${encodeURIComponent(documentId)}`;
+  /** 封面依次取正文首图、生成的标题卡；分享没有题头图，版本号用当前修订。 */
+  const coverOf = async (document: { title: string; html: string }, siteUrl: string | undefined,
+    shortId: string, revisionId: string) => {
+    const first = shareCover(document.html, siteUrl, shortId);
+    if (first || !siteUrl) return first;
+    const generated = await generatedCover(dataDir, { title: document.title,
+      siteName: page.siteName ?? defaultSiteName, siteUrl, version: revisionId });
+    return generated ? `${siteUrl}/static/${generated}` : undefined;
+  };
 
   function passwordPage(reply: FastifyReply, shortId: string, status: number, message: string, requested?: unknown) {
     const nonce = randomBytes(16).toString('base64');
@@ -153,7 +165,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       description: document.summary ?? undefined,
       url: siteUrl ? `${siteUrl}${requested === undefined || requested === share.documentId
         ? sharePath(shortId) : documentPath(shortId, requested as string)}` : undefined,
-      image: shareCover(document.html, siteUrl, shortId),
+      image: await coverOf(document, siteUrl, shortId, share.revisionId),
       author: config.authorName ?? page.siteName,
     };
     return reply.send(renderArticlePage({

@@ -141,6 +141,20 @@ it('公开分享输出分享卡，站内封面带分享短码才能匿名取到'
   const served = await app.inject(image.pathname + image.search);
   expect(served.statusCode).toBe(200);
   expect(served.rawPayload).toEqual(png);
+
+  // 正文没有插图时退回生成的标题卡，和文章页的规则一致。
+  const plain = { ...fixture(), protocol: 2, access: { visibility: 'public' as const } };
+  const plainBody = Buffer.from('<p>公开分享没有插图</p>');
+  plain.documents[0]!.digest = digest(plainBody);
+  expect((await upload(plain, [{ ...files[0]!, bytes: plainBody }, files[1]!])).statusCode).toBe(202);
+  const plainResult = await finished(plain.jobId);
+  const plainImage = load((await app.inject(new URL(plainResult.shareUrl).pathname)).body)
+    ('meta[property="og:image"]').attr('content') ?? '';
+  expect(plainImage).toMatch(/^https:\/\/publish\.example\.test\/static\/og\/[0-9a-f]{16}\.png$/);
+  const card = new URL(plainImage);
+  const rendered = await app.inject(card.pathname);
+  expect(rendered.statusCode).toBe(200);
+  expect(rendered.headers['content-type']).toBe('image/png');
 });
 
 it('一条树分享只展示清单中的文档，并校验子文档的读取地址', async () => {

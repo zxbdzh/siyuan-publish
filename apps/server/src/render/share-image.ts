@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
 
 /** 1200×630 是各平台通用的大图卡片比例，缩放后仍是 1.91:1。 */
@@ -67,6 +70,33 @@ export function shareImageSvg({ title, siteName, siteUrl }: ShareImageInput): st
 /** 渲染成 PNG；og:image 不接受 SVG，微信和 Twitter 都只认位图。 */
 export function renderShareImage(input: ShareImageInput): Buffer {
   return new Resvg(shareImageSvg(input), { font: fontOptions() }).render().asPng();
+}
+
+/**
+ * 没有可用插图时生成标题分享卡。地址按「标题 + 站点 + 版本」取哈希，
+ * 同一版本只渲染一次，内容更新后地址变化而旧图继续可访问（R4、R5）。
+ */
+export async function generatedCover(dataDir: string, input: ShareImageInput & { version: string }):
+  Promise<string | undefined> {
+  const key = createHash('sha256')
+    .update([input.title, input.siteName, input.siteUrl ?? '', input.version].join('\u0000'))
+    .digest('hex').slice(0, 16);
+  const relative = `og/${key}.png`;
+  const target = join(dataDir, 'static', relative);
+  try {
+    await stat(target);
+    return relative;
+  } catch {
+    // 首次生成；并发请求写出的内容相同，直接覆盖不会产生不一致。
+  }
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, renderShareImage(input));
+    return relative;
+  } catch {
+    // 缺少中文字体或渲染失败时宁可不出图，也不让整页 500。
+    return undefined;
+  }
 }
 
 // 只加载一个字体文件比扫描整个字体目录快二十多倍，文章页首次请求不能等两秒。
