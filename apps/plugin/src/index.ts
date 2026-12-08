@@ -873,7 +873,7 @@ export default class SiyuanPublish extends Plugin {
    * 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。
    * publish 全量发布并在确认后撤下缺席文章；update 只上线新增和修改；auto 在保存后静默执行同样范围。
    */
-  private async publishTree(target: DocTreeTarget, mode: 'publish' | 'update' | 'auto' = 'publish',
+  private async publishTree(target: DocTreeTarget, mode: 'publish' | 'update' = 'publish',
     single = false) {
     if (this.blogBusy) return;
     const { origin, device } = this.session.current;
@@ -897,9 +897,7 @@ export default class SiyuanPublish extends Plugin {
       const site = new PublishSite(origin, this.transport);
       // 先确认设备仍有效再导出：撤销后不必等整棵树导完才报错。
       enterStage('blogStageDeviceBeforeExport');
-      const before = await site.getDevice(device);
-      // 目录自动更新只由站点指定的自动发布设备执行；其他设备仍可手动发布。
-      if (mode === 'auto' && !before.autoPublish) return;
+      await site.getDevice(device);
       const sources = [];
       for (const [index, doc] of docs.entries()) {
         showMessage(this.t('exportProgress', { current: index + 1, total: docs.length, title: doc.title }));
@@ -920,8 +918,6 @@ export default class SiyuanPublish extends Plugin {
       // 导出可能耗时，接管状态须以导出后的设备和站点为准。
       enterStage('blogStageDeviceAfterExport');
       const me = await site.getDevice(device);
-      // 导出期间设备可能被替换；失去自动发布身份的设备不得再自动覆盖线上内容。
-      if (mode === 'auto' && !me.autoPublish) return;
       const epochKey = takeoverEpochKey(device.deviceId);
       const takeover = me.autoPublish && localStorage.getItem(epochKey) !== String(me.epoch);
       const sourceKey = `siyuan-publish:blog-published:${origin}:${device.deviceId}:${root.notebookId}:${root.path}`;
@@ -934,7 +930,6 @@ export default class SiyuanPublish extends Plugin {
       if (preview.epoch !== me.epoch) throw new Error(this.t('takeoverDeviceChanged'));
       // 首发与设备接管都必须让作者看到清单；自动更新无人确认时跳过这两类情况。
       const updatesOnly = mode !== 'publish' && !firstPublish;
-      if (mode === 'auto' && (!updatesOnly || takeover)) return;
       const modifiedTitle = (entry: (typeof preview.modified)[number]) => {
         const title = entry.currentTitle === entry.title ? entry.title : `${entry.currentTitle} → ${entry.title}`;
         const reason: MessageKey = entry.change === 'title' ? 'blogChangeTitle' : entry.change === 'address' ? 'blogChangeAddress'
@@ -982,10 +977,10 @@ export default class SiyuanPublish extends Plugin {
         if (drafts.length) groups.push({ label: this.t('skippedBlogDrafts'), titles: drafts.map(({ title }) => title) });
       }
       if (updatesOnly && !changedIds.size) {
-        if (mode !== 'auto') showMessage(this.t('noBlogUpdates'), 4_000);
+        showMessage(this.t('noBlogUpdates'), 4_000);
         return;
       }
-      if (mode !== 'auto' && groups.length) {
+      if (groups.length) {
         const title = firstPublish ? (zh ? '确认博客首发' : 'Review first blog publication')
           : updatesOnly ? this.t('updateBlog') : this.t(takeover ? 'confirmDeviceTakeover' : 'reviewBlogChanges');
         const count = sources.filter((source) => (!updatesOnly || changedIds.has(source.documentId)) && hasBlogBody(source)).length;
@@ -997,7 +992,7 @@ export default class SiyuanPublish extends Plugin {
         if ((await site.getDevice(device)).epoch !== me.epoch) {
           throw new Error(this.t('takeoverDeviceChanged'));
         }
-      } else if (takeover && mode !== 'auto') {
+      } else if (takeover) {
         showMessage(this.t('siteMatchesDevice'));
       }
       const submittedSources = updatesOnly ? selectChangedSources(sources, preview.added, preview.modified) : sources;
@@ -1027,9 +1022,8 @@ export default class SiyuanPublish extends Plugin {
           if (!knownPublished && (!firstPublish || (count && result.posts.length === batch.manifest.documents.length))) {
             try { localStorage.setItem(sourceKey, '1'); } catch { /* 缓存失败不影响已上线的结果。 */ }
           }
-          showMessage(mode === 'auto' ? this.t('autoUpdatePublished', { count })
-            : updatesOnly ? this.t('publishedDocuments', { count, skipped: 0 })
-              : this.t(skipped ? 'publishedDocumentsWithDrafts' : 'publishedDocuments', { count, skipped }), 6_000);
+          showMessage(updatesOnly ? this.t('publishedDocuments', { count, skipped: 0 })
+            : this.t(skipped ? 'publishedDocumentsWithDrafts' : 'publishedDocuments', { count, skipped }), 6_000);
           return;
         }
         if (result.state === 'failed') throw new SiteError(result.errorCode);

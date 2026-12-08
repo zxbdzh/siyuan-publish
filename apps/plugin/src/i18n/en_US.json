@@ -123,7 +123,6 @@
   "disableAutoUpdate": "Disable blog auto-update for this directory",
   "autoUpdateEnabled": "Auto-update is on for this directory: the SiYuan kernel publishes after you save. First add SIYUAN_PUBLISH_BACKGROUND in Settings → Secrets and variables.",
   "autoUpdateDisabled": "Auto-update is off for this directory.",
-  "autoUpdatePublished": "Auto-update published {count} article(s).",
   "noBlogUpdates": "No blog updates to publish.",
   "withdrawnPending": "Kept for review (not withdrawn automatically)",
   "markBlogDraft": "Mark as blog draft",
