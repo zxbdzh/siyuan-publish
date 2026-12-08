@@ -6,5 +6,5 @@ export type PublishResponse = Pick<Response, 'status' | 'ok' | 'body'> & {
 export type PublishTransport = (url: string, options?: RequestInit) => Promise<PublishResponse>;
 
 export function parseUrl(value: string, base?: string): URL | undefined {
-  try { return new URL(value, base); } catch { return undefined; }
+  try { return base === undefined ? new URL(value) : new URL(value, base); } catch { return undefined; }
 }
