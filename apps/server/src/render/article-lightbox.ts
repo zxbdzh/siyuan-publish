@@ -39,6 +39,8 @@ export const articleLightboxScript = `(function(){
     preview.classList.toggle('is-zoomed', enlarged);
   }
   function zoomTo(value, x, y, origin = { scale, panX, panY, x, y }) {
+    // 缩放接管位移前结束切图反馈，避免 CSS translate 与缩放的 transform 叠加。
+    preview.classList.remove('is-sliding-next', 'is-sliding-prev');
     scale = Math.max(1, Math.min(4, value));
     if (scale === 1) panX = panY = 0;
     else if (x != null && y != null) {
@@ -62,8 +64,7 @@ export const articleLightboxScript = `(function(){
     zoomTo(1);
     lastTap = null;
     if (step) {
-      // 连续同向切图要重加 class 才会重新播放；减少动效时对应的样式不生效。
-      preview.classList.remove('is-sliding-next', 'is-sliding-prev');
+      // zoomTo 已移除旧 class，强制刷新让连续同向切图也能重播；减少动效时样式不生效。
       void preview.offsetWidth;
       preview.classList.add(step > 0 ? 'is-sliding-next' : 'is-sliding-prev');
     }
@@ -128,6 +129,8 @@ export const articleLightboxScript = `(function(){
   }
   stage.addEventListener('pointerdown', function(event) {
     if (event.button !== 0 || pointers.size >= 2) return;
+    // 手势起点必须基于静止图片，拖动和双指缩放才不会接着切图的残余位移。
+    preview.classList.remove('is-sliding-next', 'is-sliding-prev');
     stage.setPointerCapture(event.pointerId);
     const { clientX: x, clientY: y } = event;
     pointers.set(event.pointerId, { x, y });
