@@ -1,10 +1,13 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, notebookCategories, walkBlogTree } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
+import { renderShareImage } from '../render/share-image.js';
 import { archiveIndex, articleNavigation, backlinkSection, blogUrl, categoryUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
@@ -21,13 +24,40 @@ const defaultTitle = '思源发布站';
 
 /**
  * 分享卡封面先取正文首图；og:image 只接受绝对地址，
- * 站内资源要拼站点根地址，相对路径和 data: 一律放弃（R4 的其余回退在后续工作项补）。
+ * 站内资源要拼站点根地址，相对路径和 data: 一律放弃。
  */
 function coverImage(html: string, siteUrl: string | undefined): string | undefined {
   const src = /<img\b[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1];
   if (!src) return undefined;
   if (/^https?:\/\//i.test(src)) return src;
   return src.startsWith('/') && siteUrl ? `${siteUrl.replace(/\/$/, '')}${src}` : undefined;
+}
+
+/**
+ * 没有可用插图时生成标题分享卡。地址按「标题 + 站点 + 发布版本」取哈希，
+ * 同一版本只渲染一次，文章更新后地址变化而旧图继续可访问（R4、R5）。
+ */
+async function generatedCover(dataDir: string, input: { title: string; siteName: string;
+  siteUrl?: string | undefined; version: string }): Promise<string | undefined> {
+  const key = createHash('sha256')
+    .update([input.title, input.siteName, input.siteUrl ?? '', input.version].join('\u0000'))
+    .digest('hex').slice(0, 16);
+  const relative = `og/${key}.png`;
+  const target = join(dataDir, 'static', relative);
+  try {
+    await stat(target);
+    return relative;
+  } catch {
+    // 首次生成；并发请求写出的内容相同，直接覆盖不会产生不一致。
+  }
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, renderShareImage(input));
+    return relative;
+  } catch {
+    // 缺少中文字体或渲染失败时宁可不出图，也不让整篇文章 500。
+    return undefined;
+  }
 }
 
 function publicPage(reply: FastifyReply) {
@@ -39,11 +69,11 @@ function publicPage(reply: FastifyReply) {
 }
 
 export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
-  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags' | 'authorName'>) {
+  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags' | 'authorName' | 'dataDir'>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
-  const findPost = db.prepare(`SELECT p.id AS publicationId, r.title, r.html, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+  const findPost = db.prepare(`SELECT p.id AS publicationId, r.title, r.html, r.digest, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
   // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
   const findPostStatus = db.prepare("SELECT status FROM posts WHERE alias = ?");
   // 改过地址的文章保留旧别名，访问旧地址时 301 到当前地址（D26）。
@@ -226,7 +256,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
 
   app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
-    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; title: string; html: string; indexable: number } | undefined : undefined;
+    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; title: string; html: string; digest: string; indexable: number } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
       const historical = aliasPattern.test(alias)
@@ -289,10 +319,15 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
 <script nonce="${nonce}">${refPreviewScript}</script>` : '';
     // 分享卡只对公开博客文章输出；受限分享由 shares.ts 单独控制（R1）。
     const siteUrl = config.siteUrl?.replace(/\/$/, '');
+    // 封面优先用正文首图，没有插图时生成标题卡；og:image 必须是绝对地址（R4）。
+    const firstImage = coverImage(post.html, config.siteUrl);
+    const generated = firstImage ? undefined : await generatedCover(config.dataDir, {
+      title: post.title, siteName: page.siteName ?? defaultTitle, siteUrl: config.siteUrl, version: post.digest,
+    });
     const meta = {
       description: current?.summary,
       url: siteUrl ? `${siteUrl}${blogUrl(alias)}` : undefined,
-      image: coverImage(post.html, config.siteUrl),
+      image: firstImage ?? (generated && siteUrl ? `${siteUrl}/static/${generated}` : undefined),
       keywords: discovery.tagsOf([post.publicationId]).get(post.publicationId) ?? [],
       author: config.authorName ?? page.siteName ?? defaultTitle,
       publishedAt: current?.publishedAt,

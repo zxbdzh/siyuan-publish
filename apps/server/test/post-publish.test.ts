@@ -469,8 +469,12 @@ it('公开文章页 head 输出分享卡、canonical 与结构化数据', async 
   expect(ld['@type']).toBe('BlogPosting');
   // 作者名来自 AUTHOR_NAME 配置，不退回站点名。
   expect(ld.author).toEqual({ '@type': 'Person', name: '署名作者' });
-  // 正文没有插图时不输出空的 og:image，留给后续回退逻辑。
-  expect($('meta[property="og:image"]').length).toBe(0);
+  // 正文没有插图时退回生成的标题分享卡，地址落在 /static/og 的内容哈希文件上。
+  const ogImage = $('meta[property="og:image"]').attr('content') ?? '';
+  expect(ogImage).toMatch(/^https:\/\/publish\.example\.test\/static\/og\/[0-9a-f]{16}\.png$/);
+  const image = await app.inject(new URL(ogImage).pathname);
+  expect(image.statusCode).toBe(200);
+  expect(image.headers['content-type']).toBe('image/png');
 });
 
 it('公式、代码与图表按需加载思源渲染资源', async () => {

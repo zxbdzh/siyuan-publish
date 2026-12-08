@@ -19,6 +19,9 @@ RUN pnpm -r build
 RUN pnpm --filter @siyuan-publish/server deploy --prod /out
 
 FROM node:24.22.1-bookworm-slim AS runtime
+# 分享卡要把中文标题渲染成 PNG；slim 镜像不带字体，缺字体会输出空白图。
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei \
+  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
