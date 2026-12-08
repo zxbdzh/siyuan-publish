@@ -19,6 +19,8 @@ type KernelSocket = {
   onmessage: ((event: { data: unknown }) => void) | null;
   onerror: (() => void) | null;
   onclose: (() => void) | null;
+  onping: ((event: { data: string }) => void) | null;
+  pong(data: string): Promise<void>;
   open(): Promise<void>;
   close(): Promise<void>;
 };
@@ -31,7 +33,7 @@ export function watchPublishSignals(connect: () => Promise<KernelSocket>, receiv
 
   const close = (socket: KernelSocket) => {
     // 插件主动关闭也可能收到 onerror；先解绑，避免卸载后重新连接。
-    socket.onmessage = socket.onerror = socket.onclose = null;
+    socket.onmessage = socket.onerror = socket.onclose = socket.onping = null;
     void socket.close().catch(() => {});
   };
   const retry = () => {
@@ -52,6 +54,10 @@ export function watchPublishSignals(connect: () => Promise<KernelSocket>, receiv
         retry();
       };
       active.onerror = active.onclose = disconnected;
+      // 内核沙箱不会替插件应答服务端心跳，空闲时也必须保持主消息连接。
+      active.onping = ({ data }) => {
+        if (current === active) void active.pong(data).catch(disconnected);
+      };
       active.onmessage = ({ data }) => {
         const signal = parsePublishSignal(data);
         if (current === active && signal) receive(signal);

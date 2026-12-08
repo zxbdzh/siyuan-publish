@@ -9,7 +9,8 @@ function socket() {
     onmessage: null as ((event: { data: unknown }) => void) | null,
     onerror: null as (() => void) | null,
     onclose: null as (() => void) | null,
-    open: vi.fn(async () => {}), close: vi.fn(async () => {}),
+    onping: null as ((event: { data: string }) => void) | null,
+    open: vi.fn(async () => {}), close: vi.fn(async () => {}), pong: vi.fn(async (_data: string) => {}),
   };
 }
 
@@ -32,6 +33,9 @@ it('断线后只重连一次、补查漏收事件，并在卸载后停止', asyn
   const stop = watchPublishSignals(connect, receive);
   await vi.advanceTimersByTimeAsync(0);
   first.onmessage?.({ data: save });
+  const stalePing = first.onping;
+  stalePing?.({ data: 'heartbeat' });
+  expect(first.pong).toHaveBeenCalledExactlyOnceWith('heartbeat');
   const staleError = first.onerror;
   staleError?.();
   staleError?.();

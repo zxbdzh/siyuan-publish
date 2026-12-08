@@ -5,6 +5,7 @@
   "version": "0.1.5",
   "minAppVersion": "3.8.11",
   "backends": ["all"],
+  "kernels": ["all"],
   "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile"],
   "disabledInPublish": true,
   "displayName": {

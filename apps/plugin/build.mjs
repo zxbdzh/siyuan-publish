@@ -14,6 +14,8 @@ const manifest = JSON.parse(await readFile(new URL('./plugin.json', pluginDir), 
 await build({ entryPoints: ['src/index.ts'], outfile: 'dist/index.js', bundle: true,
   format: 'cjs', target: 'es2020', platform: 'browser', external: ['siyuan'],
   define: { __DEFAULT_SITE__: JSON.stringify(defaultSite), __PLUGIN_VERSION__: JSON.stringify(manifest.version) } });
+await build({ entryPoints: ['src/kernel.ts'], outfile: 'dist/kernel.js', bundle: true,
+  format: 'cjs', target: 'es2020', platform: 'browser' });
 
 for (const file of ['plugin.json', 'README.md', 'README_zh_CN.md', 'icon.png', 'preview.png', 'THIRD_PARTY_LICENSES.txt']) {
   await copyFile(new URL(file, pluginDir), new URL(file, dist));
