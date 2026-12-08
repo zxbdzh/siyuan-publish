@@ -4,6 +4,19 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.5',
+    zh_CN: [
+      '发布站统一了博客首页、分类和分享阅读页的样式。手机阅读长文时，滚出目录后仍可从右下角打开目录。',
+      '图片查看器切换和关闭时的反馈更清楚，作者后台在手机上也更容易阅读和点按。',
+      '请先更新发布站，再更新插件，以使用这些页面改进。',
+    ],
+    en_US: [
+      'The publishing site has a more consistent look across the blog home, category, and share pages. On mobile, reopen the article contents from the bottom-right corner after scrolling past them.',
+      'The image viewer gives clearer feedback when switching or closing images, and the author dashboard is easier to read and tap on phones.',
+      'Update the publishing site before updating the plugin to get these page improvements.',
+    ],
+  },
+  {
     version: '0.1.4',
     zh_CN: [
       '升级后第一次打开插件会显示这次的更新内容，首页也能随时回看历史版本。',
