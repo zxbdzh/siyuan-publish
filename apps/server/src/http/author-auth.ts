@@ -24,7 +24,7 @@ type Author = { githubId: string; login: string };
 // 作者管理首页只补入口列表，其余沿用设备页建立的浅色后台基线。
 const adminPageCss = `
 .links { list-style: none; margin: 8px 0 0; padding: 0; }
-.links a { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
+.links a { display: flex; align-items: center; min-height: 44px; padding: 12px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
 .links li:last-child a { border-bottom: 0; }
 `;
 

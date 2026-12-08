@@ -27,6 +27,9 @@ th, td { height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--line); o
 th { color: var(--muted); font-size: 11px; }
 th:nth-child(n+3), td:nth-child(n+3) { white-space: nowrap; }
 @media (max-width: 480px) {
+  /* 手机阅读距离更远，正文与表头一起放大，避免表头仍停留在桌面的小字号。 */
+  body { font-size: 15px; }
+  th { font-size: 13px; }
   header, main { padding-inline: 16px; }
   input, button { min-height: 2.75rem; }
   /* 窄屏列宽不足会把设备名和平台压成竖排；让表格保持可读宽度并在容器内横向滚动。 */
