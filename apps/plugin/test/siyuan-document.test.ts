@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { exportDocument } from '../src/siyuan-document.js';
+import { exportDocument, exportSelectedShareDocuments } from '../src/siyuan-document.js';
 
 const documentId = '20261203120000-abcdefg';
 const notebookId = '20261203110000-hijklmn';
@@ -190,6 +190,84 @@ it('找不到本篇引用的附件时报告失败，避免发布缺图的版本'
   expect(read.mock.calls.every(([input]) => new URL(String(input), 'https://siyuan.test').searchParams.has('dataPath')))
     .toBe(true);
 });
+
+it('按清单顺序精确导出旧成员，不扫描新增子文档；主文档在中段仍保留正确顺序', async () => {
+  const sibling = '20261203114000-qrstuvw';
+  const secondChild = '20261203114500-rstuvwx';
+  const newChild = '20261203115000-abcdefg';
+  const members = [
+    { documentId: sibling, title: '旧成员' },
+    { documentId, title: '主文档' },
+    { documentId: secondChild, title: '另一旧成员' },
+  ];
+  const transport = selectedKernel({
+    [sibling]: { parentId: `${parentId}/${documentId}`, title: '旧成员' },
+    [documentId]: { parentId, title: '主文档' },
+    [secondChild]: { parentId: `${parentId}/${documentId}`, title: '另一旧成员' },
+    [newChild]: { parentId: `${parentId}/${documentId}`, title: '新子文档' },
+  });
+  const result = await exportSelectedShareDocuments(documentId, notebookId, members, true, transport, '无标题', vi.fn(), vi.fn());
+  expect(result?.sources.map(({ documentId: id, siblingOrder }) => [id, siblingOrder]))
+    .toEqual([[sibling, 0], [documentId, 1], [secondChild, 2]]);
+  expect(result?.target).toEqual({ documentId, notebookId, scope: 'tree', rootPath: '/主文档', treePath: `/${parentId}/${documentId}` });
+  expect(transport.mock.calls.filter(([url]) => url === '/api/filetree/getPathByID').map(([, init]) =>
+    JSON.parse(String(init?.body)).id)).toEqual([sibling, documentId, secondChild]);
+  expect(transport.mock.calls.some(([url]) => url === '/api/query/sql')).toBe(false);
+});
+
+it('跨树成员将精确导出目标提升为笔记本范围', async () => {
+  const otherParent = '20261203116000-bcdefgh';
+  const otherDocument = '20261203117000-cdefghi';
+  const transport = selectedKernel({
+    [documentId]: { parentId, title: '主文档' },
+    [otherDocument]: { parentId: otherParent, title: '另一棵树' },
+  });
+  const result = await exportSelectedShareDocuments(documentId, notebookId,
+    [{ documentId, title: '主文档' }, { documentId: otherDocument, title: '另一棵树' }], true, transport, '无标题', vi.fn(), vi.fn());
+  expect(result?.target).toEqual({ documentId, notebookId, scope: 'notebook', rootPath: '/', treePath: '/' });
+});
+
+it('任一成员读取失败时列出失败标题并丢弃整份导出结果', async () => {
+  const failedId = '20261203118000-defghij';
+  const sibling = '20261203119000-efghijk';
+  const transport = selectedKernel({
+    [documentId]: { parentId, title: '主文档' },
+    [failedId]: { parentId, title: '读取失败', failPreview: true },
+    [sibling]: { parentId, title: '成功成员' },
+  });
+  const progress = vi.fn();
+  const failed = vi.fn();
+  const result = await exportSelectedShareDocuments(documentId, notebookId,
+    [{ documentId, title: '主文档' }, { documentId: failedId, title: '清单标题' }, { documentId: sibling, title: '成功成员' }],
+    true, transport, '无标题', progress, failed);
+  expect(result).toBeUndefined();
+  expect(failed).toHaveBeenCalledOnce();
+  expect(failed.mock.calls[0]?.[0]).toBe('清单标题');
+  expect(progress.mock.calls).toEqual([[1, 3], [2, 3], [3, 3]]);
+  expect(transport.mock.calls.filter(([url]) => url === '/api/export/exportPreviewHTML')).toHaveLength(3);
+});
+
+function selectedKernel(documents: Record<string, { parentId: string; title: string; failPreview?: boolean }>) {
+  const transport = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    expect(init).toMatchObject({ method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
+    const body = JSON.parse(String(init?.body));
+    const document = documents[body.id];
+    if (!document) throw new Error(`意外读取了未指定文档 ${body.id}`);
+    const success = (data: unknown) => Response.json({ code: 0, data });
+    if (url === '/api/filetree/getPathByID') {
+      return success({ notebook: notebookId, path: `/${document.parentId}/${body.id}.sy` });
+    }
+    if (url === '/api/filetree/getHPathByID') return success(`/${document.title}`);
+    if (url === '/api/export/exportPreviewHTML') {
+      if (document.failPreview) return Response.json({ code: -1, data: null });
+      return success({ id: body.id, name: document.title, type: 'NodeDocument', content,
+        attrs: { title: document.title, updated: '20261203123456' } });
+    }
+    throw new Error(`意外的合成请求 ${url}`);
+  });
+  return transport;
+}
 
 it.each([
   `<img src="assets/a.png"><img src="assets/a.png?box=${notebookId}">`,

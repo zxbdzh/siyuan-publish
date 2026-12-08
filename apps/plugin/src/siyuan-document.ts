@@ -326,6 +326,38 @@ export async function previewShareDocuments(documentId: string, notebookId: stri
   return rows.map(({ id, title, hpath, path }) => ({ documentId: id, title, hpath, treePath: path.slice(0, -3) }));
 }
 
+export async function exportSelectedShareDocuments(documentId: string, notebookId: string,
+  members: readonly { documentId: string; title: string }[], keepDirectory: boolean,
+  transport: typeof fetch, untitledTitle: string, progress: (current: number, total: number) => void,
+  failed: (title: string, error: unknown) => void): Promise<{ sources: SourceDocument[]; target: PublishManifest['target'] } | undefined> {
+  if (members.length > MAX_PUBLISH_FILES) throw tooManyShareFiles();
+  const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: SHARE_SOURCE_MIB * mib };
+  const sources: SourceDocument[] = [];
+  for (const [index, member] of members.entries()) {
+    progress(index + 1, members.length);
+    try {
+      // 精确读取作者保留或加入的成员，不用当前子树替代原清单。
+      const source = await exportDocument(member.documentId, notebookId, transport, false, untitledTitle,
+        { files: budget.files - (members.length - index - 1), bytes: budget.bytes });
+      sources.push(source);
+      budget.files -= 1 + source.assets.length;
+      budget.bytes -= new Blob([source.html]).size + source.assets.reduce((sum, asset) => sum + asset.blob.size, 0);
+    } catch (error) { failed(member.title || untitledTitle, error); }
+  }
+  if (sources.length !== members.length) return;
+  const current = sources.find((source) => source.documentId === documentId);
+  if (!current?.treePath) throw pluginError('errorSiyuanDocumentTreeChanged', '文档树已变化，请重新核对。');
+  if (sources.length === 1 && !keepDirectory) {
+    const { treePath: _path, ...source } = current;
+    return { sources: [source], target: { documentId, notebookId, scope: 'doc', rootPath: current.hpath } };
+  }
+  const treePath = current.treePath;
+  const sameTree = sources.every((source) => source.treePath === treePath || source.treePath?.startsWith(`${treePath}/`));
+  return { sources: sources.map((source, siblingOrder) => ({ ...source, siblingOrder })),
+    target: { documentId, notebookId, scope: sameTree ? 'tree' : 'notebook',
+      rootPath: sameTree ? current.hpath : '/', treePath: sameTree ? treePath : '/' } };
+}
+
 export async function exportShareDocuments(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
   transport: typeof fetch, untitledTitle: string, progress: (current: number, total: number) => void):
   Promise<{ sources: SourceDocument[]; target: PublishManifest['target'] }> {

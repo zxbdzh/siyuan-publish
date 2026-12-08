@@ -83,7 +83,7 @@ export async function fetchBlogSiblingOrder(notebookId: string, rows: readonly B
 type KernelRow = { id?: unknown; path?: unknown; hpath?: unknown; content?: unknown } | null;
 
 /** 批量读取文档属性；SQL 索引里的 ial 不保证包含刚写入的自定义属性。 */
-async function fetchDrafts(ids: readonly string[], transport: typeof fetch): Promise<Set<string>> {
+export async function fetchDrafts(ids: readonly string[], transport: typeof fetch): Promise<Set<string>> {
   const drafts = new Set<string>();
   for (let offset = 0; offset < ids.length; offset += attrBatch) {
     const response = await transport('/api/attr/batchGetBlockAttrs', {

@@ -74,7 +74,7 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
   return { jobId, form, manifest: manifest.data };
 }
 
-export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string;
+export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string; single?: boolean;
   /** 作者为该文档手动指定的文章地址；整棵树只有当前文档生效。 */
   alias?: string };
 
@@ -152,7 +152,7 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
   const manifest = publishManifestSchema.safeParse({
     protocol: PROTOCOL_VERSION, jobId, deviceId: device.deviceId, deviceEpoch: 0, kind: 'post',
     target: { documentId: target.documentId, notebookId: target.notebookId,
-      scope: target.path === '/' || target.hpath === '/' ? 'notebook' : 'tree', rootPath: target.hpath, treePath: target.path },
+      scope: target.single ? 'doc' : target.path === '/' || target.hpath === '/' ? 'notebook' : 'tree', rootPath: target.hpath, treePath: target.path },
     baseRevisionId: null,
     sourceUpdatedAt: Math.max(0, ...sources.map((source) => source.sourceUpdatedAt)),
     documents,

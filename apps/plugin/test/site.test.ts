@@ -140,6 +140,69 @@ it('用设备凭据读取指定文档的分享，并把站内路径还原为完�
   expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
 });
 
+it('解析完整分享成员清单，并保留成员路径与顺序', async () => {
+  const members = [
+    { documentId: entry.documentId, title: '主文档', treePath: '/tree/main', position: 0 },
+    { documentId: '20261203110000-hijklmn', title: '独立文档', treePath: null, position: 2 },
+  ];
+  const share = { revisionId: deviceId, shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: true,
+    members, membersComplete: true };
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: { shares: [share] } }));
+  await expect(site.listDocumentShares(device, entry.documentId)).resolves.toEqual([{
+    ...share, shareUrl: 'https://share.example.test/p/abcdefghijklmnopqrstuv',
+  }]);
+});
+
+it('成员数据部分无效时保留可核对成员但不得标为完整', async () => {
+  const share = { revisionId: deviceId, shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: true, membersComplete: true,
+    members: [
+      { documentId: entry.documentId, title: '主文档', treePath: '/tree/main', position: 0 },
+      { documentId: 'invalid', title: '无效 ID', treePath: null, position: 1 },
+      { documentId: entry.documentId, title: '重复项', treePath: null, position: 2 },
+      { documentId: '20261203110000-hijklmn', title: '无效位置', treePath: null, position: -1 },
+    ] };
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: { shares: [share] } }));
+  await expect(site.listDocumentShares(device, entry.documentId)).resolves.toEqual([{
+    revisionId: deviceId, shareUrl: 'https://share.example.test/p/abcdefghijklmnopqrstuv', hasDirectory: true,
+    members: [share.members[0]], membersComplete: false,
+  }]);
+});
+
+it('旧站缺少成员字段时只返回可见分享；成员字段仅缺一项则拒绝响应', async () => {
+  const share = { revisionId: deviceId, shareUrl: '/p/abcdefghijklmnopqrstuv', hasDirectory: false };
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: { shares: [share] } }));
+  await expect(site.listDocumentShares(device, entry.documentId)).resolves.toEqual([{
+    ...share, shareUrl: 'https://share.example.test/p/abcdefghijklmnopqrstuv',
+  }]);
+  for (const partial of [{ ...share, members: [] }, { ...share, membersComplete: false }]) {
+    const partialSite = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: { shares: [partial] } }));
+    await expect(partialSite.listDocumentShares(device, entry.documentId)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  }
+});
+
+it('任务返回已知篇数、未知旧任务篇数及显式 null，不猜测未知值', async () => {
+  const jobId = '00000000-0000-4000-8000-000000000005';
+  const responses = [
+    { jobId, state: 'done', shareUrl: '/p/abcdefghijklmnopqrstuv', documentCount: 3 },
+    { jobId, state: 'done', shareUrl: '/p/abcdefghijklmnopqrstuv' },
+    { jobId, state: 'done', shareUrl: '/p/abcdefghijklmnopqrstuv', documentCount: null },
+  ];
+  const transport = vi.fn<typeof fetch>();
+  for (const data of responses) transport.mockResolvedValueOnce(Response.json({ code: 0, data }));
+  const site = new PublishSite('https://share.example.test', transport);
+  await expect(site.getJob(device, jobId)).resolves.toEqual({ state: 'done', shareUrl: 'https://share.example.test/p/abcdefghijklmnopqrstuv', documentCount: 3 });
+  await expect(site.getJob(device, jobId)).resolves.toEqual({ state: 'done', shareUrl: 'https://share.example.test/p/abcdefghijklmnopqrstuv' });
+  await expect(site.getJob(device, jobId)).resolves.toEqual({ state: 'done', shareUrl: 'https://share.example.test/p/abcdefghijklmnopqrstuv', documentCount: null });
+});
+
+it.each([0, 1.5, '3'])('拒绝无效任务篇数 %s', async (documentCount) => {
+  const jobId = '00000000-0000-4000-8000-000000000005';
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: {
+    jobId, state: 'done', shareUrl: '/p/abcdefghijklmnopqrstuv', documentCount,
+  } }));
+  await expect(site.getJob(device, jobId)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
 it.each([
   null,
   [{ revisionId: deviceId, shareUrl: '//another.example.test/p/abcdefghijklmnopqrstuv', hasDirectory: false }],

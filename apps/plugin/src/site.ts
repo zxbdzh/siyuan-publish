@@ -17,19 +17,22 @@ export type Device = { deviceId: string; deviceToken: string };
 export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number };
 export type PreviewEntry = { documentId: string; title: string; alias: string };
 export type BatchPreview = { epoch: number; firstPublish?: boolean; added: PreviewEntry[];
-  modified: (PreviewEntry & { currentTitle: string })[]; withdrawn: PreviewEntry[] };
+  modified: (PreviewEntry & { currentTitle: string; change?: 'title' | 'content' | 'address' | 'multiple' })[]; withdrawn: PreviewEntry[] };
 export type Pairing = { userCode: string; deviceCode: string; expiresAt: number; verificationUrl: string };
 export type PostResult = { documentId: string; alias: string; url: string; hasBody?: boolean };
-export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean };
+export type ShareMember = { documentId: string; title: string; treePath: string | null; position: number };
+export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean;
+  members?: ShareMember[]; membersComplete?: boolean };
 export type RecordStatus = 'active' | 'expired' | 'revoked' | 'withdrawn';
 /** 「已发布」列表的一条记录；状态由站点按期限、撤销和下线情况判定。 */
 export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; documentId: string;
   notebookId: string; title: string; url: string; status: RecordStatus; updatedAt: number;
   visibility?: 'link' | 'public' | 'password'; hasPassword?: boolean; expiresAt?: number | null; alias?: string };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
-export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean };
+export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean;
+  publicationId?: string; title?: string; readable?: boolean };
 export type JobStatus = { state: 'queued' | 'running' }
-  | { state: 'done'; shareUrl: string }
+  | { state: 'done'; shareUrl: string; documentCount?: number | null }
   | { state: 'done'; posts: PostResult[] }
   | { state: 'failed'; errorCode: string };
 
@@ -151,9 +154,10 @@ export class PublishSite {
       added: added.map((entry: unknown) => this.parsePreviewEntry(entry)),
       modified: modified.map((entry: unknown) => {
         const parsed = this.parsePreviewEntry(entry);
-        const { currentTitle } = entry as Record<string, unknown>;
+        const { currentTitle, change } = entry as Record<string, unknown>;
         if (typeof currentTitle !== 'string') throw new SiteError('INVALID_RESPONSE');
-        return { ...parsed, currentTitle };
+        return { ...parsed, currentTitle,
+          ...(change === 'title' || change === 'content' || change === 'address' || change === 'multiple' ? { change } : {}) };
       }),
       withdrawn: withdrawn.map((entry: unknown) => this.parsePreviewEntry(entry)) };
   }
@@ -200,8 +204,10 @@ export class PublishSite {
   async getPostState(device: Device, documentId: string): Promise<PostState | null> {
     if (!documentIdPattern.test(documentId)) return null;
     try {
-      return this.parsePostState(await this.request(`/api/device/posts/${documentId}`,
+      const state = this.parsePostState(await this.request(`/api/device/posts/${documentId}`,
         { headers: this.authorization(device) }));
+      if (state.documentId !== documentId) throw new SiteError('INVALID_RESPONSE');
+      return state;
     } catch (error) {
       if (error instanceof SiteError && error.code === 'NOT_FOUND') return null;
       throw error;
@@ -215,10 +221,16 @@ export class PublishSite {
   }
 
   private parsePostState(data: Record<string, unknown>): PostState {
-    const { documentId, alias, status, autoUpdatePaused } = data;
+    const { documentId, alias, status, autoUpdatePaused, publicationId, title, readable } = data;
     if (typeof documentId !== 'string' || !documentIdPattern.test(documentId) || typeof alias !== 'string' ||
       typeof status !== 'string' || typeof autoUpdatePaused !== 'boolean') throw new SiteError('INVALID_RESPONSE');
-    return { documentId, alias, status, autoUpdatePaused };
+    // 旧站仍可返回自动更新状态，但缺少可读性时不能推断文章是否在线。
+    if (readable === undefined) return { documentId, alias, status, autoUpdatePaused };
+    if (typeof readable !== 'boolean' || typeof publicationId !== 'string' || !uuidPattern.test(publicationId) ||
+        (title !== null && typeof title !== 'string') || (readable && (status !== 'active' || typeof title !== 'string'))) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { documentId, alias, status, autoUpdatePaused, publicationId, readable, ...(typeof title === 'string' ? { title } : {}) };
   }
 
   async listDocumentShares(device: Device, documentId: string): Promise<DocumentShare[]> {
@@ -231,11 +243,23 @@ export class PublishSite {
     const base = origins[1] ?? this.origin;
     return shares.map((entry: unknown) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
-      const { revisionId, shareUrl, hasDirectory } = entry as Record<string, unknown>;
+      const { revisionId, shareUrl, hasDirectory, members, membersComplete } = entry as Record<string, unknown>;
       if (typeof revisionId !== 'string' || !uuidPattern.test(revisionId) || typeof hasDirectory !== 'boolean') {
         throw new SiteError('INVALID_RESPONSE');
       }
-      return { revisionId, shareUrl: this.parseShareUrl(shareUrl, origins, base), hasDirectory };
+      const link = { revisionId, shareUrl: this.parseShareUrl(shareUrl, origins, base), hasDirectory };
+      if (members === undefined && membersComplete === undefined) return link;
+      if (!Array.isArray(members) || typeof membersComplete !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+      const seen = new Set<string>();
+      const parsed = members.flatMap((entry: unknown): ShareMember[] => {
+        const { documentId: id, title, treePath, position } = (entry ?? {}) as Record<string, unknown>;
+        if (typeof id !== 'string' || !documentIdPattern.test(id) || seen.has(id) || typeof title !== 'string' ||
+            (treePath !== null && typeof treePath !== 'string') || typeof position !== 'number' ||
+            !Number.isSafeInteger(position) || position < 0) return [];
+        seen.add(id);
+        return [{ documentId: id, title, treePath, position }];
+      });
+      return { ...link, members: parsed, membersComplete: membersComplete && parsed.length === members.length && seen.has(documentId) };
     });
   }
 
@@ -333,7 +357,7 @@ export class PublishSite {
 
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
-    const { jobId: returnedId, state, shareUrl, shareOrigin, posts, errorCode } = await this.request(`/api/publish/jobs/${jobId}`, {
+    const { jobId: returnedId, state, shareUrl, shareOrigin, posts, errorCode, documentCount } = await this.request(`/api/publish/jobs/${jobId}`, {
       headers: this.authorization(device),
     });
     if (returnedId !== jobId) throw new SiteError('INVALID_RESPONSE');
@@ -354,7 +378,12 @@ export class PublishSite {
     }
     if (state === 'done') {
       const origins = this.shareOrigins(shareOrigin);
-      return { state, shareUrl: this.parseShareUrl(shareUrl, origins, origins[1] ?? this.origin) };
+      if (documentCount !== undefined && documentCount !== null &&
+          (typeof documentCount !== 'number' || !Number.isSafeInteger(documentCount) || documentCount < 1)) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+      return { state, shareUrl: this.parseShareUrl(shareUrl, origins, origins[1] ?? this.origin),
+        ...(documentCount !== undefined ? { documentCount } : {}) };
     }
     throw new SiteError('INVALID_RESPONSE');
   }
