@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import SiyuanPublish from '../src/index.js';
 import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
 import type { DocTreeTarget } from '../src/blog-root.js';
+import { appendDynamicPreview } from '../src/dynamic-preview.js';
 
 // 用最小宿主替身验证发布入口与 Dialog 生命周期，无需启动思源或引入 DOM 依赖。
 const host = vi.hoisted(() => {
@@ -772,6 +773,39 @@ it('后台状态按固定分类码说明目录为什么没有更新', async () =
   expect(await text(target.id)).toBe(zh_CN.backgroundNotAutoDevice);
   host.petal.set('background-status.json', { state: 'ready' });
   expect(await text(target.id)).toBeUndefined();
+});
+
+it('待确认篇目按站点和文档归属显示，其它篇成功不清掉原因', async () => {
+  const text = () => (plugin as unknown as { backgroundStatusText(target: DocTreeTarget): Promise<string | undefined> })
+    .backgroundStatusText(target);
+  host.petal.set('background-roots.json', [{ origin: 'https://share.example.test', deviceId: device.deviceId,
+    notebookId: target.notebookId, path: '/', hpath: '/笔记' }]);
+  const state = { origin: 'https://share.example.test', deviceId: device.deviceId, state: 'ready', documents: [
+    { id: target.id, notebookId: target.notebookId, path: `/${target.id}.sy`, title: '<动态文章>', code: 'DYNAMIC_SCOPE_EXPANDED' },
+  ] };
+  host.petal.set('background-status.json', state);
+  expect(await text()).toBe(`<动态文章>：${zh_CN.backgroundScopeExpanded}`);
+  host.petal.set('background-status.json', { ...state, origin: 'https://other.example.test' });
+  expect(await text()).toBeUndefined();
+});
+
+it('快照确认只显示静态表格与查询文字，不执行笔记HTML', () => {
+  const container = new host.Element();
+  const blockId = '20261208120000-block01';
+  const queryId = '20261208120000-query01';
+  appendDynamicPreview(container as unknown as HTMLElement, [{
+    documentId: target.id, notebookId: target.notebookId, title: '<文章>', hpath: '/', sourceUpdatedAt: 1, assets: [],
+    html: `<div data-node-id="${queryId}"><p>查询文字</p><img src="assets/test.png" onerror="evil()"><script>evil()</script></div>`,
+    av: [{ blockId, avId: blockId, viewId: blockId, viewType: 'table', columns: [{ id: 'name', name: '<表头>', type: 'text' }],
+      rows: [{ id: 'row', cells: [{ text: '<img onerror=evil()>' }] }] }],
+    dynamicScope: [{ blockId, kind: 'av', sourceId: blockId, viewId: blockId, rowIds: ['row'], fieldIds: ['name'], sourceIds: [] },
+      { blockId: queryId, kind: 'query', sourceId: queryId, viewId: '', rowIds: [], fieldIds: [], sourceIds: [] }],
+  }], '快照');
+  const texts = (node: host.Element): string => node.textContent + node.children.map(texts).join('');
+  expect(texts(container)).toContain('<表头><img onerror=evil()>');
+  expect(texts(container)).toContain('查询文字');
+  expect(texts(container)).not.toContain('<script>');
+  expect(texts(container)).not.toContain('evil()</script>');
 });
 
 it('标草稿后保留线上文章，下线确认可取消且失败能重查', async () => {

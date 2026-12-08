@@ -1,4 +1,5 @@
 import { createAutoPostRunner } from './auto-post.js';
+import { PluginMessageError } from './message-error.js';
 import { createAutoScheduler } from './auto-scheduler.js';
 import type { PublishRoot } from './blog-root.js';
 import { watchPublishSignals } from './kernel-events.js';
@@ -26,11 +27,20 @@ siyuan.plugin.lifecycle.onrunning = () => {
   let binding = '';
   let run: ReturnType<typeof createAutoPostRunner> | undefined;
   let reported = '';
-  // 状态没有变化时不重复写盘；写失败只影响提示，不影响后台发布。
+  let identity: { origin: string; deviceId: string } | undefined;
+  let documents: { id: string; notebookId: string; path: string; title: string; code: string }[] = [];
+  const failureCode = (error: unknown) => error instanceof PluginMessageError && error.key === 'dynamicSnapshotUnsupported'
+    ? 'DYNAMIC_UNSUPPORTED' : error instanceof SiteError && ['AUTH_REQUIRED', 'FORBIDDEN', 'DEVICE_REVOKED', 'BASE_CONFLICT',
+      'EPOCH_STALE', 'DYNAMIC_SCOPE_EXPANDED', 'POLL_TIMEOUT', 'UNREACHABLE', 'INVALID_MANIFEST', 'INVALID_RESPONSE', 'UPLOAD_TOO_LARGE']
+      .includes(error.code) ? error.code : 'PUBLISH_SKIPPED';
+  // 只有写盘成功才去重；某篇成功不能清掉其它篇尚待确认的原因。
   const report = async (state: string, code?: string) => {
-    if (`${state}|${code ?? ''}` === reported) return;
-    reported = `${state}|${code ?? ''}`;
-    try { await siyuan.storage.put(statusFile, JSON.stringify({ state, code, at: Date.now() })); } catch { /* 状态仅供展示 */ }
+    const snapshot = JSON.stringify({ ...identity, state, code, documents });
+    if (snapshot === reported) return;
+    try {
+      await siyuan.storage.put(statusFile, JSON.stringify({ ...JSON.parse(snapshot), at: Date.now() }));
+      reported = snapshot;
+    } catch { /* 状态仅供展示 */ }
   };
   const scheduler = createAutoScheduler(async (work, signal) => {
     const value = siyuan.secrets.resolve(secret);
@@ -53,6 +63,13 @@ siyuan.plugin.lifecycle.onrunning = () => {
     };
     try {
       if (value !== binding || !run) {
+        identity = { origin, deviceId };
+        const stored = await siyuan.storage.get(statusFile).then((file) => file.json(), () => undefined) as
+          { origin?: unknown; deviceId?: unknown; documents?: typeof documents } | undefined;
+        documents = stored?.origin === origin && stored.deviceId === deviceId && Array.isArray(stored.documents)
+          ? stored.documents.filter((entry) => entry && idPattern.test(entry.id) && idPattern.test(entry.notebookId) &&
+            typeof entry.path === 'string' && entry.path.endsWith(`/${entry.id}.sy`) && typeof entry.title === 'string' &&
+            ['DYNAMIC_SCOPE_EXPANDED', 'DYNAMIC_UNSUPPORTED'].includes(entry.code)) : [];
         const transport = createKernelTransport((...args) => siyuan.client.fetch(...args), origin);
         const site = new PublishSite(origin, transport);
         if (site.origin !== origin) throw new SiteError('INVALID_MANIFEST');
@@ -63,13 +80,18 @@ siyuan.plugin.lifecycle.onrunning = () => {
       // 没有启用目录时不写状态，避免把“没开启”显示成“已就绪”。
       if (!roots.length) return;
       await run(roots, work, signal, async (root) => siyuan.secrets.resolve(secret) === value &&
-        (await readRoots()).some((entry) => entry.notebookId === root.notebookId && entry.path === root.path));
+        (await readRoots()).some((entry) => entry.notebookId === root.notebookId && entry.path === root.path), async (status) => {
+        const code = status.error ? failureCode(status.error) : undefined;
+        if (!code || ['DYNAMIC_SCOPE_EXPANDED', 'DYNAMIC_UNSUPPORTED'].includes(code)) {
+          documents = documents.filter((entry) => entry.id !== status.id);
+          if (code) documents.push({ id: status.id, notebookId: status.notebookId, path: status.path, title: status.title, code });
+          await report('ready');
+        }
+      });
       await report('ready');
     } catch (error) {
       if (signal.aborted) return;
-      const code = error instanceof SiteError && ['AUTH_REQUIRED', 'FORBIDDEN', 'DEVICE_REVOKED', 'BASE_CONFLICT',
-        'EPOCH_STALE', 'POLL_TIMEOUT', 'UNREACHABLE', 'INVALID_MANIFEST', 'INVALID_RESPONSE', 'UPLOAD_TOO_LARGE']
-        .includes(error.code) ? error.code : 'PUBLISH_SKIPPED';
+      const code = failureCode(error);
       // 任意传输或导出异常都只记录固定错误码，避免正文和凭据进日志。
       siyuan.logger.warn('博客后台更新未完成', code);
       // 暂停、换设备和导出失败都只留固定分类码，前端据此说明当前为什么没有更新。

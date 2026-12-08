@@ -8,6 +8,8 @@ import { DeviceSession } from './session.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { PublishSite, SiteError, type Device, type DocumentShare, type Pairing, type PublishRecord } from './site.js';
 import { exportDocument, exportSelectedShareDocuments, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
+import { appendDynamicPreview } from './dynamic-preview.js';
+import type { SourceDocument } from './siyuan-document.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
 import { formatMessage, type MessageKey } from './i18n.js';
@@ -325,8 +327,18 @@ export default class SiyuanPublish extends Plugin {
   private async backgroundStatusText(target: DocTreeTarget): Promise<string | undefined> {
     if (!await this.readAutoUpdate(target).catch(() => false)) return undefined;
     const data = await this.loadData('background-status.json').catch(() => undefined) as
-      { state?: unknown; code?: unknown } | undefined;
+      { origin?: unknown; deviceId?: unknown; state?: unknown; code?: unknown;
+        documents?: { id: string; notebookId: string; path: string; title: string; code: string }[] } | undefined;
     if (!data || typeof data !== 'object') return undefined;
+    const { origin, device } = this.session.current;
+    if (data.origin !== undefined && (data.origin !== origin || data.deviceId !== device?.deviceId)) return undefined;
+    if (Array.isArray(data.documents)) {
+      const root = await resolvePublishRoot(target, this.transport);
+      const pending = data.documents.filter((entry) => entry.notebookId === target.notebookId &&
+        (entry.id === target.id || root.path === '/' || entry.path.startsWith(`${root.path}/`)));
+      if (pending.length) return pending.map((entry) => `${entry.title}：${this.t(entry.code === 'DYNAMIC_UNSUPPORTED'
+        ? 'dynamicSnapshotUnsupported' : 'backgroundScopeExpanded')}`).join('\n');
+    }
     if (data.state === 'no-secret') return this.t('backgroundNoSecret');
     if (data.state !== 'error') return undefined;
     // 服务端只回固定分类码，这里逐类翻译成作者可读的原因。
@@ -335,6 +347,7 @@ export default class SiyuanPublish extends Plugin {
       case 'AUTH_REQUIRED': case 'DEVICE_REVOKED': return this.t('backgroundAuthFailed');
       case 'UNREACHABLE': return this.t('backgroundUnreachable');
       case 'BASE_CONFLICT': return this.t('backgroundConflict');
+      case 'DYNAMIC_SCOPE_EXPANDED': case 'DYNAMIC_UNSUPPORTED': return undefined;
       default: return this.t('backgroundFailed');
     }
   }
@@ -824,7 +837,8 @@ export default class SiyuanPublish extends Plugin {
     void read();
   }
 
-  private confirmBlogPublish(title: string, groups: { label: string; titles: string[] }[], count: number): Promise<boolean> {
+  private confirmBlogPublish(title: string, groups: { label: string; titles: string[] }[], count: number,
+    sources: readonly SourceDocument[] = []): Promise<boolean> {
     return new Promise((resolve) => {
       let confirmed = false;
       const events = new AbortController();
@@ -860,6 +874,7 @@ export default class SiyuanPublish extends Plugin {
         section.append(heading, list);
         content.append(section);
       }
+      appendDynamicPreview(content, sources, this.t('dynamicSnapshotReview'));
       dialog.element.querySelector<HTMLButtonElement>('[data-confirm]')!.addEventListener('click', () => {
         confirmed = true;
         dialog.destroy();
@@ -871,7 +886,7 @@ export default class SiyuanPublish extends Plugin {
 
   /**
    * 扫描整棵子树后逐篇导出，草稿（含父级草稿）不进入批次。
-   * publish 全量发布并在确认后撤下缺席文章；update 只上线新增和修改；auto 在保存后静默执行同样范围。
+   * publish 全量发布并在确认后撤下缺席文章；update 只上线新增和修改。
    */
   private async publishTree(target: DocTreeTarget, mode: 'publish' | 'update' = 'publish',
     single = false) {
@@ -984,7 +999,8 @@ export default class SiyuanPublish extends Plugin {
         const title = firstPublish ? (zh ? '确认博客首发' : 'Review first blog publication')
           : updatesOnly ? this.t('updateBlog') : this.t(takeover ? 'confirmDeviceTakeover' : 'reviewBlogChanges');
         const count = sources.filter((source) => (!updatesOnly || changedIds.has(source.documentId)) && hasBlogBody(source)).length;
-        if (!await this.confirmBlogPublish(title, groups, count)) {
+        if (!await this.confirmBlogPublish(title, groups, count,
+          sources.filter((source) => (!updatesOnly || changedIds.has(source.documentId)) && hasBlogBody(source)))) {
           showMessage(this.t('publishCanceled'));
           return;
         }
@@ -1063,6 +1079,7 @@ export default class SiyuanPublish extends Plugin {
     let terminal = false;
     let missing = false;
     let reviewed: (PreparedShare & { manifest: PublishManifest }) | undefined;
+    let reviewedSources: SourceDocument[] = [];
     let reviewedExpiry: number | undefined;
     const alive = () => this.dialog === dialog;
     const say = (text: string) => { if (alive()) status.textContent = text; };
@@ -1122,6 +1139,9 @@ export default class SiyuanPublish extends Plugin {
     }
     const shareControls = [...scopeOptions, visibility, password, expiry, expiryDate];
     const previewTitle = get('[data-share-preview-title]');
+    const dynamicPreview = document.createElement('div');
+    dynamicPreview.className = 'syp-preview';
+    get('[data-share-fields]').append(dynamicPreview);
     const previewCount = get('[data-share-count]');
     type PreviewDocument = Pick<PublishManifest['documents'][number], 'documentId' | 'title' | 'hpath' | 'treePath'>;
     let preparation: AbortController | undefined;
@@ -1135,6 +1155,8 @@ export default class SiyuanPublish extends Plugin {
       previewCount.textContent = memberErrors.length ? memberErrors.join('\n')
         : docs.length ? this.t('shareReviewCount', { count: docs.length }) : previewMessage;
       reviewList.textContent = '';
+      dynamicPreview.textContent = '';
+      appendDynamicPreview(dynamicPreview, reviewedSources, this.t('dynamicSnapshotReview'));
       if (update) {
         const previousIds = new Set(originalMembers.map(({ documentId }) => documentId));
         const currentIds = new Set(docs.map(({ documentId }) => documentId));
@@ -1227,6 +1249,7 @@ export default class SiyuanPublish extends Plugin {
       // 切换选项或关闭面板时释放上一批尚未确认的正文和附件。
       preparation?.abort();
       reviewed = undefined;
+      reviewedSources = [];
       reviewedExpiry = undefined;
       if (alive() && target) paintPreview();
     };
@@ -1642,6 +1665,7 @@ export default class SiyuanPublish extends Plugin {
           const batch = await prepareShareBatch(sources, batchTarget, device, access, undefined, baseRevisionId);
           if (!alive() || controller.signal.aborted) return;
           reviewed = batch;
+          reviewedSources = sources;
           reviewedExpiry = access?.expiresAt;
           previewRequest?.abort();
           preview = batch.manifest.documents;

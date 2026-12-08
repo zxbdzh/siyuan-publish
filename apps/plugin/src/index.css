@@ -34,6 +34,14 @@
 .syp-dialog .syp-preview > .syp-section:first-child { border-top: 0; padding-top: 0; }
 .syp-dialog .syp-preview ul { margin: 0 0 8px; padding-inline-start: 20px; }
 .syp-dialog .syp-document { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+/* 动态快照允许横向查看宽表；不会挤开确认按钮或与宿主标题栏重复画线。 */
+.syp-dynamic-content { max-height: 32vh; overflow: auto; white-space: pre-wrap; }
+.syp-dynamic-content table { border-collapse: collapse; min-width: 100%; font-size: 12px; }
+.syp-dynamic-content :is(th, td) { border: 1px solid var(--b3-border-color); padding: 6px 8px; text-align: start; vertical-align: top; min-width: 80px; }
+.syp-dynamic-content th { background: var(--b3-theme-surface); }
+.syp-share-grid > .syp-preview { grid-column: 1 / -1; padding: 0 14px 14px; }
+.syp-share-grid > .syp-preview:empty { display: none; }
+
 .syp-connection { display: grid; gap: 8px; min-width: 0; }
 .syp-connection form { grid-template-columns: minmax(0, 1fr); }
 .syp-connection form .syp-actions { justify-content: flex-start; }

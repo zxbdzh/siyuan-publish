@@ -8,6 +8,8 @@ const revision = '00000000-0000-4000-8000-000000000002';
 const metadataDigest = 'a'.repeat(64);
 const device = { deviceId: '00000000-0000-4000-8000-000000000001', deviceToken: 'a'.repeat(43) };
 const root = { documentId: id, notebookId, path: `/${id}`, hpath: '/测试' };
+const queryId = '20261203000000-query01';
+const query = 'SELECT * FROM blocks LIMIT 0';
 const origin = 'http://127.0.0.1:18968';
 
 function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset?: boolean; baseline?: boolean;
@@ -21,7 +23,10 @@ function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset
       case '/api/query/sql': return ok([{ id, path: `/${id}.sy`, hpath: '/测试', content: '测试' }]);
       case '/api/attr/batchGetBlockAttrs': return ok({ [id]: ++attributes > 1 && options.lateDraft ? { 'custom-blog-draft': 'true' } : {} });
       case '/api/file/getFile': return Response.json({ ID: id, Type: 'NodeDocument',
-        Children: [{ Type: options.dynamic ? 'NodeBlockQueryEmbed' : 'NodeParagraph' }] });
+        Children: options.dynamic ? [{ ID: queryId, Type: 'NodeBlockQueryEmbed',
+          Children: [{ Type: 'NodeBlockQueryEmbedScript', Data: query }] }] : [{ Type: 'NodeParagraph' }] });
+      case '/api/block/getBlockDOM': return ok({ id, dom: `<div data-type="NodeBlockQueryEmbed" data-node-id="${queryId}" data-content="${query}"></div>` });
+      case '/api/search/searchEmbedBlock': return ok({ blocks: [] });
       case '/api/filetree/getPathByID': return ok({ notebook: notebookId, path: `/${id}.sy` });
       case '/api/filetree/getHPathByID': return ok('/测试');
       case '/api/export/exportPreviewHTML': return ok({ id, type: 'NodeDocument',
@@ -48,10 +53,10 @@ function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset
     { reconcile: false, documentIds: [id] }, new AbortController().signal, async () => true) };
 }
 
-it('按保存的文档预览并上传协议三，重叠目录只提交一次', async () => {
+it('按保存的文档预览并上传协议四，重叠目录只提交一次', async () => {
   const { run, manifestBodies, transport } = fixture();
   await run();
-  expect(manifestBodies).toEqual([expect.objectContaining({ protocol: 3, deviceEpoch: 3, baseRevisionId: null,
+  expect(manifestBodies).toEqual([expect.objectContaining({ protocol: 4, deviceEpoch: 3, baseRevisionId: null,
     documents: [expect.objectContaining({ documentId: id, expectedRevisionId: revision, expectedMetadataDigest: metadataDigest })] })]);
   expect(transport.mock.calls.at(-1)?.[0]).toMatch(/\/api\/publish\/jobs\/[\da-f-]{36}$/);
 });
@@ -67,10 +72,18 @@ it('后台拒绝不属于本篇的完成回执', async () => {
   await expect(run()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
 });
 
-it.each([{ dynamic: true }, { lateDraft: true }, { baseline: false }])('未获安全发布条件时保留线上版本 %#', async (options) => {
+it.each([{ lateDraft: true }, { baseline: false }])('未获安全发布条件时保留线上版本 %#', async (options) => {
   const { run, manifestBodies } = fixture(options);
   await run();
   expect(manifestBodies).toEqual([]);
+});
+
+it('动态查询快照随同一份范围记录提交', async () => {
+  const { run, manifestBodies } = fixture({ dynamic: true });
+  await run();
+  expect(manifestBodies).toEqual([expect.objectContaining({ documents: [expect.objectContaining({
+    dynamicScope: [{ blockId: queryId, kind: 'query', sourceId: queryId, viewId: '', rowIds: [], fieldIds: [], sourceIds: [] }],
+  })] })]);
 });
 
 it('站点取消自动发布身份后不再上传', async () => {

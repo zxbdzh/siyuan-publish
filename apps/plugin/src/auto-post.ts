@@ -5,6 +5,9 @@ import { prepareAutomaticPost, preparePostBatch } from './publish.js';
 import type { PublishTransport } from './publish-transport.js';
 import { exportDocument, readAutomaticSource } from './siyuan-document.js';
 import { SiteError, type Device, type PublishSite } from './site.js';
+import type { BlogTreeRow } from './blog-tree.js';
+
+export type AutomaticPostStatus = Pick<BlogTreeRow, 'id' | 'path' | 'title'> & { notebookId: string; error?: unknown };
 
 export function createAutoPostRunner(site: PublishSite, device: Device, transport: PublishTransport) {
   const pending = new Map<string, string>();
@@ -29,7 +32,7 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
   }
 
   return async (roots: readonly PublishRoot[], work: AutoPublishWork, signal: AbortSignal,
-    stillEnabled: (root: PublishRoot) => Promise<boolean>) => {
+    stillEnabled: (root: PublishRoot) => Promise<boolean>, report?: (status: AutomaticPostStatus) => void | Promise<void>) => {
     if (!roots.length) return;
     signal.throwIfAborted();
     const state = await site.getDevice(device);
@@ -60,7 +63,6 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
               // 查询期间可能又收到保存事件，仍需读最新源文档并向站点核对。
             }
             const before = await readAutomaticSource(row.id, root.notebookId, row.path, transport);
-            if (before === undefined) continue;
             const source = await exportDocument(row.id, root.notebookId, transport, true);
             const order = await fetchBlogSiblingOrder(root.notebookId, [row], transport);
             if (source.treePath !== row.path.slice(0, -3)) throw new SiteError('BASE_CONFLICT');
@@ -68,7 +70,7 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
             const preview = await site.previewAutomaticPost(device, draft.manifest);
             if (preview.epoch !== state.epoch) throw new SiteError('EPOCH_STALE');
             const batch = prepareAutomaticPost(draft, preview);
-            if (!batch) continue;
+            if (!batch) { await report?.({ ...row, notebookId: root.notebookId }); continue; }
             // 导出时可能同步了草稿、移动目录或换了内容。上传前重读原文及继承后的草稿状态。
             const ancestors = source.treePath.slice(1).split('/');
             if ((await fetchDrafts(ancestors, transport)).size || !await stillEnabled(root)) continue;
@@ -84,7 +86,9 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
             if (!await finish(row.id, batch.jobId, signal)) throw new SiteError('POLL_TIMEOUT');
             pending.delete(row.id);
             completed.add(row.id);
+            await report?.({ ...row, notebookId: root.notebookId });
           } catch (error) {
+            await report?.({ ...row, notebookId: root.notebookId, error });
             // 唯一失败篇保留线上版本；其它可用文档仍有机会发布。
             if (error instanceof SiteError && ['FORBIDDEN', 'EPOCH_STALE', 'DEVICE_REVOKED', 'AUTH_REQUIRED'].includes(error.code)) throw error;
             failure ??= error;
