@@ -153,8 +153,9 @@ export const publishManifestSchema = z
     }
     // 空批次只用于确认带内部路径的博客树已没有可发布内容。
     if ((!documents.length && (manifest.kind !== 'post' || !target.treePath)) ||
-        (target.treePath !== undefined && (target.scope === 'doc' ||
+        (target.treePath !== undefined && ((target.scope === 'doc' && manifest.kind === 'share') ||
           (target.scope === 'notebook' ? target.treePath !== '/' : !target.treePath.endsWith(`/${target.documentId}`)))) ||
+        (target.scope === 'doc' && documents.some((doc) => doc.documentId !== target.documentId)) ||
         documents.some((doc) => (doc.treePath !== undefined) !== (doc.siblingOrder !== undefined) ||
           (target.treePath === undefined ? doc.treePath !== undefined : !doc.treePath?.endsWith(`/${doc.documentId}`) ||
             !(target.treePath === '/' || target.treePath === doc.treePath || doc.treePath.startsWith(`${target.treePath}/`))))) {

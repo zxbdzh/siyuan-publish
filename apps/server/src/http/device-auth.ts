@@ -187,14 +187,18 @@ export function registerDeviceAuthRoutes(
     return ok(request, { ...result.device, epoch: epoch ?? 0 });
   });
 
-  const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused
-    FROM posts po JOIN publications p ON p.id = po.publication_id
+  // 与读者打开文章的条件对齐：在线目录没有正文，也不能提示为可读文章。
+  const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused,
+      p.id AS publicationId, r.title, COALESCE(po.status = 'active' AND r.state = 'active' AND r.has_body = 1, 0) AS readable
+    FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
+    LEFT JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE p.document_id = ? ORDER BY p.updated_at DESC LIMIT 1`);
   const resumePost = db.prepare(`UPDATE posts SET auto_update_paused = 0
     WHERE publication_id = (SELECT p.id FROM publications p WHERE p.kind = 'post' AND p.document_id = ?
       ORDER BY p.updated_at DESC LIMIT 1)`);
 
-  type PostStateRow = { alias: string; status: string; autoUpdatePaused: number };
+  type PostStateRow = { alias: string; status: string; autoUpdatePaused: number;
+    publicationId: string; title: string | null; readable: number };
   type PostStateResult = { ok: true; state: PostStateRow } | { ok: false; reply: FastifyReply };
 
   function devicePostState(request: FastifyRequest, reply: FastifyReply, documentId: string): PostStateResult {
@@ -219,7 +223,7 @@ export function registerDeviceAuthRoutes(
     const result = devicePostState(request, reply, request.params.documentId);
     if (!result.ok) return result.reply;
     return ok(request, { documentId: request.params.documentId, ...result.state,
-      autoUpdatePaused: result.state.autoUpdatePaused === 1 });
+      autoUpdatePaused: result.state.autoUpdatePaused === 1, readable: result.state.readable === 1 });
   });
 
   /** 作者检查完源笔记后手动恢复自动更新；只清暂停标记，不触发发布。 */
@@ -227,7 +231,8 @@ export function registerDeviceAuthRoutes(
     const result = devicePostState(request, reply, request.params.documentId);
     if (!result.ok) return result.reply;
     resumePost.run(request.params.documentId);
-    return ok(request, { documentId: request.params.documentId, ...result.state, autoUpdatePaused: false });
+    return ok(request, { documentId: request.params.documentId, ...result.state, autoUpdatePaused: false,
+      readable: result.state.readable === 1 });
   });
 
   app.get('/admin/devices', async (request, reply) => {

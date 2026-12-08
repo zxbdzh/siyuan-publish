@@ -22,14 +22,17 @@ export function postRevisionDigest(doc: DigestSource): string {
       ...(tags.length ? { tags } : {}) })).digest('hex');
 }
 
-export type PostDiffItem = { documentId: string; title: string; alias: string; currentTitle?: string };
+export type PostDiffItem = { documentId: string; title: string; alias: string; currentTitle?: string;
+  change?: 'title' | 'content' | 'address' | 'multiple' };
 export type PostDiff = { firstPublish: boolean; added: PostDiffItem[]; modified: PostDiffItem[]; withdrawn: PostDiffItem[] };
 type CurrentPost = { documentId: string; alias: string; hpath: string; treePath: string | null;
   title: string; revisionDigest: string };
 
 /** 批次撤下与接管预览共用同一判定，避免两边对“是否在根范围内”给出不同答案。 */
 export function isPostInScope(row: Pick<CurrentPost, 'documentId' | 'hpath' | 'treePath'>,
-  target: Pick<PublishTarget, 'treePath' | 'rootPath' | 'documentId'>): boolean {
+  target: Pick<PublishTarget, 'treePath' | 'rootPath' | 'documentId' | 'scope'>): boolean {
+  // 发布单篇时，路径只用于保留导航位置，不能把后代算作待撤下。
+  if (target.scope === 'doc') return row.documentId === target.documentId;
   // 新版按内部路径判断，兼容未补齐内部路径的旧文章。
   const root = target.treePath && row.treePath ? target.treePath : target.rootPath;
   const path = target.treePath && row.treePath ? row.treePath : row.hpath;
@@ -71,14 +74,20 @@ export function computePostDiff(db: AppDatabase, target: PublishTarget,
     if (!row) {
       added.push({ documentId: doc.documentId, title: doc.title, alias });
     } else if (row.revisionDigest !== postRevisionDigest(doc) || row.alias !== alias) {
-      modified.push({ documentId: doc.documentId, title: doc.title, alias, currentTitle: row.title });
+      const titleChanged = row.title !== doc.title;
+      const contentChanged = row.revisionDigest !== postRevisionDigest({ ...doc, title: row.title });
+      const addressChanged = row.alias !== alias;
+      const change = Number(titleChanged) + Number(contentChanged) + Number(addressChanged) > 1 ? 'multiple'
+        : titleChanged ? 'title' : addressChanged ? 'address' : 'content';
+      modified.push({ documentId: doc.documentId, title: doc.title, alias, currentTitle: row.title, change });
     }
   }
   const withdrawn = [...current.values()].filter((row) => !proposed.has(row.documentId))
     .map((row) => ({ documentId: row.documentId, title: row.title, alias: row.alias }));
   // 发布历史按批次目标判定；重叠根、后来撤下的文章都不改变该范围的首发状态。
   // 旧任务没有范围记录，升级后对该范围保守地再确认一次。
-  const published = target.treePath !== undefined && db.prepare(`SELECT 1 FROM publish_jobs
+  const published = target.scope === 'doc' ? rows.some((row) => row.documentId === target.documentId) :
+    target.treePath !== undefined && db.prepare(`SELECT 1 FROM publish_jobs
     WHERE state = 'done' AND result_json IS NOT NULL
       AND json_extract(result_json, '$.blogSource.notebookId') = ?
       AND json_extract(result_json, '$.blogSource.path') = ? LIMIT 1`).get(target.notebookId, target.treePath);

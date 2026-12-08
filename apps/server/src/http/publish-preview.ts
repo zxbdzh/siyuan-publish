@@ -35,6 +35,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
       const { target, documents } = input.data;
       // 与发布提交使用相同的范围规则；越界清单会让“撤下”清单失真，直接拒绝。
       const outOfScope = documents.some((doc) => {
+        if (target.scope === 'doc' && doc.documentId !== target.documentId) return true;
         if (target.treePath === undefined) return doc.treePath !== undefined;
         if (!doc.treePath || !doc.treePath.endsWith(`/${doc.documentId}`)) return true;
         return !(target.treePath === '/' || target.treePath === doc.treePath ||

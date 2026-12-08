@@ -37,10 +37,10 @@ type Doc = { id: string; title: string; hpath: string; text: string; treePath?: 
   siblingOrder?: number; summary?: string; tags?: string[]; alias?: string; body?: string; sourceUpdatedAt?: number };
 
 function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string;
-  documentId: string; baseRevisionId: string | null }> = {}) {
+  documentId: string; baseRevisionId: string | null; scope: 'doc' }> = {}) {
   return {
     protocol: 1, jobId: overrides.jobId ?? randomUUID(), deviceId: device.id, deviceEpoch: 0, kind: 'post',
-    target: { documentId: overrides.documentId ?? rootId, notebookId, scope: overrides.treePath === '/' ? 'notebook' : 'tree',
+    target: { documentId: overrides.documentId ?? rootId, notebookId, scope: overrides.scope ?? (overrides.treePath === '/' ? 'notebook' : 'tree'),
       rootPath: overrides.rootPath ?? '/技术笔记', treePath: overrides.treePath },
     baseRevisionId: overrides.baseRevisionId ?? null, sourceUpdatedAt: 1000,
     documents: docs.map((doc) => {
@@ -170,6 +170,42 @@ function root(id: string, path: string, name: string, sort: number, enabled = 1)
   db.prepare(`INSERT INTO blog_roots (id, notebook_id, path, nav_name, sort_order, enabled, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 0, 0)`).run(id, notebookId, path, name, sort, enabled);
 }
+
+it('没有配置导航时单篇重发父文仍可直达，且不撤下或纳入子文', async () => {
+  const parent = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 };
+  const child = { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 };
+  await publish([parent, child]);
+  const changed = { ...parent, text: '单篇更新后的正文' };
+  textById.set(rootId, changed.text);
+  const target = { scope: 'doc' as const, treePath: parent.treePath };
+  const single = manifest([changed], target);
+  const result = await previewManifest(single);
+  expect(result.statusCode).toBe(200);
+  expect(result.json().data.withdrawn).toEqual([]);
+  expect((await upload(single)).statusCode).toBe(202);
+  expect((await finished(single.jobId)).state).toBe('done');
+  expect((await app.inject(`/blog/${rootId}`)).body).toContain(changed.text);
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(200);
+  expect((await upload(manifest([changed, child], target))).statusCode).toBe(400);
+});
+
+it('设备查询能区分有正文的在线文章、目录和未发布文档', async () => {
+  await publish([
+    { ...docs[0]!, text: '&nbsp;', treePath: `/${rootId}`, siblingOrder: 0 },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 },
+  ]);
+  const state = (id: string) => app.inject({ url: `/api/device/posts/${id}`, headers: { authorization: device.authorization } });
+  const child = (await state(childId)).json().data;
+  expect(child).toMatchObject({ alias: childId, title: docs[1]!.title, readable: true });
+  expect((await state(rootId)).json().data).toMatchObject({ readable: false });
+  expect((await state(grandId)).statusCode).toBe(404);
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(200);
+  const withdrawn = await app.inject({ method: 'POST', url: `/api/device/posts/${child.publicationId}/withdraw`,
+    headers: { authorization: device.authorization } });
+  expect(withdrawn.statusCode).toBe(200);
+  expect((await state(childId)).json().data).toMatchObject({ readable: false, status: 'withdrawn' });
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(410);
+});
 
 it('博客首页空状态和没有内容的根目录均可打开', async () => {
   expect((await app.inject('/')).body).toContain('还没有发布文章');
@@ -637,7 +673,10 @@ it('引用已发布文章后，双方出现反链、相关文章与块引用预�
 const newDocId = '20261203120000-new0001';
 
 function preview(docs: readonly Doc[], treePath = `/${rootId}`) {
-  const { target, documents } = manifest(docs, { treePath });
+  return previewManifest(manifest(docs, { treePath }));
+}
+
+function previewManifest({ target, documents }: ReturnType<typeof manifest>) {
   return app.inject({ method: 'POST', url: '/api/publish/preview', headers: {
     authorization: device.authorization, 'content-type': 'application/json',
   }, payload: JSON.stringify({ target, documents }) });

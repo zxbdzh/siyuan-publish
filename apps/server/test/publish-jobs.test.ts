@@ -250,8 +250,10 @@ it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', a
   expect(listed.statusCode).toBe(200);
   expect(listed.headers['cache-control']).toBe('no-store');
   expect(listed.json().data.shares).toEqual(expect.arrayContaining([
-    { shareUrl: originalUrl, revisionId: original.revisionId, hasDirectory: false },
-    { shareUrl: new URL(second.shareUrl).pathname, revisionId: second.revisionId, hasDirectory: false },
+    expect.objectContaining({ shareUrl: originalUrl, revisionId: original.revisionId, hasDirectory: false,
+      publicationId: original.publicationId, membersComplete: true,
+      members: [{ documentId, title: '合成文档', treePath: null, position: 0 }] }),
+    expect.objectContaining({ shareUrl: new URL(second.shareUrl).pathname, revisionId: second.revisionId, hasDirectory: false }),
   ]));
   const update = fixture(listed.json().data.shares.find((entry: { shareUrl: string }) => entry.shareUrl === originalUrl).revisionId);
   update.documents[0]!.title = '替换第一条分享';
@@ -266,9 +268,9 @@ it('再次新建不覆盖固定分享，指定版本才沿用原链接更新', a
   const unchanged = { ...update, jobId: randomUUID(), baseRevisionId: updated.revisionId };
   expect((await upload(unchanged)).statusCode).toBe(202);
   expect(await finished(unchanged.jobId)).toEqual({ ...updated, jobId: unchanged.jobId });
-  expect((await list()).json().data.shares).toContainEqual({
+  expect((await list()).json().data.shares).toContainEqual(expect.objectContaining({
     shareUrl: originalUrl, revisionId: updated.revisionId, hasDirectory: false,
-  });
+  }));
 
   db.prepare('UPDATE shares SET expires_at = ? WHERE publication_id = ?').run(Date.now() - 1, second.publicationId);
   db.prepare('UPDATE shares SET revoked_at = ? WHERE publication_id = ?').run(Date.now(), original.publicationId);
@@ -342,6 +344,74 @@ it('多篇分享时间戳相同时，旧基线任务不能覆盖已更新的子�
   const childPage = await app.inject(childPath!);
   expect(childPage.body).toContain('子文档第二版');
   expect(childPage.body).not.toContain('旧在途任务正文');
+});
+
+it('W4 更新指定旧成员、手动增减和单篇扩展均保留原分享设置，任务篇数独立于后续版本', async () => {
+  const expiresAt = Date.now() + 60_000;
+  const first = { ...fixture(), protocol: 2, access: { visibility: 'password', password: '合成范围密码', expiresAt } };
+  expect((await upload(first)).statusCode).toBe(202);
+  const original = await finished(first.jobId);
+  expect(original.documentCount).toBe(1);
+  const url = new URL(original.shareUrl).pathname;
+  const settings = () => db.prepare('SELECT visibility, password_hash, expires_at FROM shares WHERE publication_id = ?').get(original.publicationId);
+  const originalSettings = settings();
+  const list = async () => (await app.inject({ url: `/api/device/shares/${documentId}`,
+    headers: { authorization: authorDevice.authorization } })).json().data.shares[0];
+  // 模拟历史任务尚未持久化篇数，仍按自己的版本准确返回单篇。
+  db.prepare('UPDATE publish_jobs SET result_json = NULL WHERE id = ?').run(first.jobId);
+  expect((await list()).membersComplete).toBe(true);
+  expect(await finished(first.jobId)).toEqual(original);
+
+  const treePath = `/${documentId}`;
+  const children = ['20261203120001-g2p4zkn', '20261203120002-g2p4zkn', '20261203120003-g2p4zkn'].map((id, index) => {
+    const bytes = Buffer.from(`<p>子文档 ${index + 1}</p>`);
+    const path = `docs/child-${index}.html`;
+    return { file: { path, type: 'text/html', bytes }, doc: { ...fixture().documents[0]!, documentId: id,
+      title: `子文档 ${index + 1}`, htmlPath: path, digest: digest(bytes), assets: [],
+      treePath: `${treePath}/${id}`, siblingOrder: index, hpath: `/合成文档/子文档 ${index + 1}` } };
+  });
+  const target = { ...first.target, scope: 'tree', treePath, rootPath: '/合成文档' };
+  const root = { ...first.documents[0]!, treePath, siblingOrder: 0 };
+  const tree = { ...fixture(original.revisionId), protocol: 2, target,
+    documents: [root, ...children.slice(0, 2).map(({ doc }) => doc)] };
+  expect((await upload(tree, [...files, ...children.slice(0, 2).map(({ file }) => file)])).statusCode).toBe(202);
+  const expanded = await finished(tree.jobId);
+  expect(expanded).toMatchObject({ state: 'done', documentCount: 3, shareUrl: original.shareUrl, publicationId: original.publicationId });
+  expect(await list()).toMatchObject({ publicationId: original.publicationId, revisionId: expanded.revisionId,
+    hasDirectory: true, membersComplete: true, visibility: 'password', hasPassword: true, expiresAt,
+    members: tree.documents.map(({ documentId, title, treePath }, position) => ({ documentId, title, treePath, position })) });
+
+  const modifiedBody = Buffer.from('<p>已更新主文档</p>');
+  const modified = { ...tree, jobId: randomUUID(), baseRevisionId: expanded.revisionId,
+    documents: [{ ...root, digest: digest(modifiedBody) }, ...tree.documents.slice(1)] };
+  expect((await upload(modified, [{ ...files[0]!, bytes: modifiedBody }, files[1]!, ...children.slice(0, 2).map(({ file }) => file)])).statusCode).toBe(202);
+  const updated = await finished(modified.jobId);
+  expect(updated).toMatchObject({ state: 'done', documentCount: 3, shareUrl: original.shareUrl });
+  expect(settings()).toEqual(originalSettings);
+  expect((await app.inject(url)).statusCode).toBe(401);
+  const unlocked = await app.inject({ method: 'POST', url: `${url}/unlock`, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ password: '合成范围密码' }).toString() });
+  expect(unlocked.statusCode).toBe(303);
+  const headers = { cookie: `${unlocked.cookies[0]!.name}=${unlocked.cookies[0]!.value}` };
+  expect((await app.inject({ url, headers })).body).toContain('已更新主文档');
+  const childUrl = (index: number) => `${url}?doc=${children[index]!.doc.documentId}`;
+  expect((await app.inject({ url: childUrl(2), headers })).statusCode).toBe(404);
+
+  const manual = { ...tree, jobId: randomUUID(), baseRevisionId: updated.revisionId,
+    documents: [modified.documents[0]!, children[1]!.doc, children[2]!.doc] };
+  expect((await upload(manual, [{ ...files[0]!, bytes: modifiedBody }, files[1]!, ...children.slice(1).map(({ file }) => file)])).statusCode).toBe(202);
+  const changed = await finished(manual.jobId);
+  expect(changed).toMatchObject({ state: 'done', documentCount: 3, shareUrl: original.shareUrl });
+  expect(settings()).toEqual(originalSettings);
+  expect((await app.inject({ url: childUrl(0), headers })).statusCode).toBe(404);
+  expect((await app.inject({ url: childUrl(2), headers })).body).toContain('子文档 3');
+  expect(await finished(first.jobId)).toEqual(original);
+  expect(await finished(tree.jobId)).toEqual(expanded);
+
+  // 已知目录残缺时仍显示可读成员，但不能将它当作完整的旧范围。
+  db.prepare('DELETE FROM share_revision_documents WHERE revision_id = ? AND position = 2').run(changed.revisionId);
+  expect(await list()).toMatchObject({ membersComplete: false, members: [expect.objectContaining({ documentId }),
+    expect.objectContaining({ documentId: children[1]!.doc.documentId })] });
 });
 
 it('版本提交最后一步失败时，旧正文和附件仍可读取', async () => {
@@ -599,7 +669,7 @@ it('重启后自动重排中断的任务，重放只提交一次', async () => {
 
   app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
   const result = await finished(jobId);
-  expect(result).toMatchObject({ state: 'done', revisionId: expect.any(String) });
+  expect(result).toMatchObject({ state: 'done', revisionId: expect.any(String), documentCount: 1 });
   // 重放是幂等的：只留下一个版本。
   expect(db.prepare(`SELECT COUNT(*) FROM revisions r JOIN publications p ON p.id = r.publication_id
     WHERE p.kind = 'share' AND p.document_id = ?`).pluck().get(documentId)).toBe(1);

@@ -62,8 +62,8 @@ function collectFiles(manifest: PublishManifest) {
     if (!docs.some((doc) => doc.documentId === target.documentId) || (target.scope !== 'doc' && !target.treePath)) {
       throw invalid('分享必须包含当前文档，树和笔记本分享必须指定内部路径。');
     }
-  } else if (target.scope === 'doc' || docs.some((doc) => doc.assets.some((asset) => asset.uploadPath))) {
-    throw invalid('博客批次需要使用原有的文档范围和附件路径。');
+  } else if (docs.some((doc) => doc.assets.some((asset) => asset.uploadPath))) {
+    throw invalid('博客批次需要使用原有的附件路径。');
   }
   const htmlPaths = new Set(docs.map((doc) => doc.htmlPath));
   const files = new Map<string, DeclaredFile>();

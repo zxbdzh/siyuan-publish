@@ -19,7 +19,7 @@ const previewEpochSchema = z.string().regex(/^(0|[1-9]\d*)$/).transform(Number)
 const withdrawSchema = z.enum(['0', '1']).optional();
 type Job = { jobId: string; state: string; digest: string | null };
 type JobStatus = Job & { publicationId: string | null; revisionId: string | null; shortId: string | null;
-  resultJson: string | null; errorCode: string | null; errorMessage: string | null };
+  resultJson: string | null; legacyDocumentCount: number | null; errorCode: string | null; errorMessage: string | null };
 const ok = (request: FastifyRequest, { jobId, state }: Job) => ({ code: 0, message: '', data: { jobId, state }, requestId: request.id });
 function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
   reply.code(status);
@@ -33,8 +33,11 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
   const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
   const byOwner = db.prepare(`SELECT j.id AS jobId, j.state, j.digest, j.publication_id AS publicationId,
     j.revision_id AS revisionId, j.result_json AS resultJson, s.short_id AS shortId,
+    CASE WHEN r.id IS NOT NULL THEN MAX(1, (SELECT COUNT(*) FROM share_revision_documents d WHERE d.revision_id = r.id)) END AS legacyDocumentCount,
     j.error_code AS errorCode, j.error_message AS errorMessage
-    FROM publish_jobs j LEFT JOIN shares s ON s.publication_id = j.publication_id WHERE j.id = ? AND j.device_id = ?`);
+    FROM publish_jobs j LEFT JOIN shares s ON s.publication_id = j.publication_id
+    LEFT JOIN revisions r ON r.id = j.revision_id AND r.publication_id = j.publication_id
+    WHERE j.id = ? AND j.device_id = ?`);
   const byKey = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE device_id = ? AND idempotency_key = ?');
   const retryTarget = db.prepare('SELECT state, payload_path AS payloadPath FROM publish_jobs WHERE id = ? AND device_id = ?');
   const retry = db.prepare(`UPDATE publish_jobs SET state = 'queued', error_code = NULL, error_message = NULL,
@@ -140,17 +143,19 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       const job = id.success ? byOwner.get(id.data.toLowerCase(), deviceId) as JobStatus | undefined : undefined;
       if (!job) return fail(request, reply, 404, 'NOT_FOUND', '发布任务不存在。');
       const response = ok(request, job);
+      if (job.state === 'done' && job.shortId) {
+        // 旧任务只从自己提交的历史版本恢复篇数；该版本已清理时返回未知，不能用后来更新的版本替代。
+        const result = job.resultJson ? JSON.parse(job.resultJson) as { documentCount?: number } : undefined;
+        return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,
+          documentCount: result?.documentCount ?? job.legacyDocumentCount,
+          shareUrl: shareLink(shareUrl, job.shortId), shareOrigin: shareOriginOf(shareUrl) } };
+      }
       if (job.state === 'done' && job.resultJson) {
         // 博客批次逐篇返回结果，地址由站点前缀决定，插件无需自行拼接。
         const { posts } = JSON.parse(job.resultJson) as { posts: Array<{ documentId: string; alias: string }> };
         const prefix = siteUrl ? new URL('/', siteUrl).href.replace(/\/$/, '') : '';
         return { ...response, data: { ...response.data,
           posts: posts.map((post) => ({ ...post, url: `${prefix}/blog/${post.alias}` })) } };
-      }
-      if (job.state === 'done' && job.shortId) {
-        // 普通分享按独立分享域名生成；博客文章仍使用站点主地址。
-        return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,
-          shareUrl: shareLink(shareUrl, job.shortId), shareOrigin: shareOriginOf(shareUrl) } };
       }
       if (job.errorCode) {
         return { ...response, data: { ...response.data, errorCode: job.errorCode, errorMessage: job.errorMessage } };

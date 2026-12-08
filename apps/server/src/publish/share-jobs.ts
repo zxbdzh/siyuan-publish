@@ -38,13 +38,19 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE base.id = ? AND p.kind = 'share' AND p.document_id = ?
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
-  const documentShares = db.prepare(`SELECT '/p/' || s.short_id AS shareUrl, r.id AS revisionId,
-      EXISTS (SELECT 1 FROM share_revision_documents d WHERE d.revision_id = r.id) AS hasDirectory
+  const documentShares = db.prepare(`SELECT p.id AS publicationId, '/p/' || s.short_id AS shareUrl, r.id AS revisionId,
+      r.title, s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.expires_at AS expiresAt,
+      (SELECT j.result_json FROM publish_jobs j WHERE j.revision_id = r.id AND j.state = 'done'
+        AND j.result_json IS NOT NULL LIMIT 1) AS resultJson
     FROM publications p JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE p.kind = 'share' AND p.document_id = ? AND r.state = 'active'
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
     ORDER BY s.created_at DESC, p.id`);
+
+  const shareMembers = db.prepare(`SELECT document_id AS documentId, title, tree_path AS treePath, position
+    FROM share_revision_documents WHERE revision_id = ? ORDER BY position`);
+  type ShareMember = { documentId: string; title: string; treePath: string | null; position: number };
 
   app.get<{ Params: { documentId: string } }>('/api/device/shares/:documentId', async (request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -58,9 +64,26 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!parsed.success) return reply.code(400).send({ code: 'INVALID_MANIFEST', message: '文档 ID 无效。', data: null, requestId: request.id });
     // 与手动更新权限一致，同一作者授权的设备可更新同一篇文档的分享。
     // 路径保持站内相对地址；独立分享域名由 shareOrigin 告知，插件据此还原完整链接。
-    const rows = documentShares.all(parsed.data, Date.now()) as Array<{ shareUrl: string; revisionId: string; hasDirectory: number }>;
+    const rows = documentShares.all(parsed.data, Date.now()) as Array<{ publicationId: string; shareUrl: string;
+      revisionId: string; title: string; visibility: 'link' | 'public' | 'password'; hasPassword: number;
+      expiresAt: number | null; resultJson: string | null }>;
     return { code: 0, message: '', data: {
-      shares: rows.map((row) => ({ ...row, hasDirectory: row.hasDirectory === 1 })),
+      shares: rows.map(({ title, resultJson, hasPassword, ...row }) => {
+        const members = shareMembers.all(row.revisionId) as ShareMember[];
+        const hasDirectory = members.length > 0;
+        const recorded = resultJson ? JSON.parse(resultJson) as { documentCount?: number; hasDirectory?: boolean } : undefined;
+        const mainMember = { documentId: parsed.data, title, treePath: null, position: 0 };
+        // 旧单篇版本没有目录行，读者仍能访问主文档。目录异常时只补出可核对的主文档，提示插件阻止自动更新。
+        const hasMain = members.some((member) => member.documentId === parsed.data);
+        const membersComplete = (recorded?.hasDirectory === undefined || recorded.hasDirectory === hasDirectory) &&
+          (recorded?.documentCount === undefined || recorded.documentCount === (members.length || 1)) &&
+          (!hasDirectory || (hasMain && members.every((member, position) => member.position === position &&
+            documentIdSchema.safeParse(member.documentId).success &&
+            member.treePath?.endsWith(`/${member.documentId}`) &&
+            member.treePath.slice(1).split('/').every((id) => documentIdSchema.safeParse(id).success))));
+        return { ...row, hasPassword: hasPassword === 1, hasDirectory, membersComplete,
+          members: hasMain ? members : [mainMember, ...members] };
+      }),
       shareOrigin: shareOriginOf(shareUrl),
     }, requestId: request.id };
   });
@@ -328,8 +351,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       failed.run('NOT_FOUND', '找不到可更新的分享，请重新选择。', now, job.id);
       return;
     }
+    // 任务结果跟随本次提交，后续更新、历史恢复或版本清理都不能改变本次成功提示的篇数。
+    const resultJson = JSON.stringify({ documentCount: documents.length, hasDirectory: target.scope !== 'doc' });
     if (current?.digest === revisionDigest) {
-      done.run(current.publicationId, current.revisionId, null, now, job.id);
+      done.run(current.publicationId, current.revisionId, resultJson, now, job.id);
       return;
     }
     // 正文未变时已按 no-op 放行；其余任务只要基线不是当前版本就不能覆盖后来提交的内容。
@@ -359,7 +384,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (current) supersede.run(current.revisionId);
     switchRevision.run(revisionId, now, publicationId);
     // 轮询看到 done 时，访客已经能读到该事务提交的版本。
-    done.run(publicationId, revisionId, null, now, job.id);
+    done.run(publicationId, revisionId, resultJson, now, job.id);
   });
 
   /**
@@ -470,7 +495,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       removeInteractions(db, row.publicationId);
     }
     // 恢复历史仍读取 posts；来源只在有文章成功时记录，全草稿不会用掉首发确认。
-    const blogSource = posts.some((post) => post.hasBody) && posts.length === manifest.documents.length && manifest.target.treePath !== undefined
+    const blogSource = posts.some((post) => post.hasBody) && posts.length === manifest.documents.length &&
+      manifest.target.scope !== 'doc' && manifest.target.treePath !== undefined
       ? { notebookId, path: manifest.target.treePath } : undefined;
     done.run(null, null, JSON.stringify({ posts, blogSource }), now, job.id);
   });
