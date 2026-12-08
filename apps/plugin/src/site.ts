@@ -1,3 +1,4 @@
+import { parseUrl, type PublishTransport } from './publish-transport.js';
 import { postAliasSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError, pluginError } from './message-error.js';
@@ -9,7 +10,7 @@ const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
 // 站点与分享域名都必须是无路径、无查询的 origin；本机测试允许 HTTP。
 const localHosts = ['localhost', '127.0.0.1', '[::1]'];
 function isSiteOrigin(value: string): boolean {
-  const url = URL.parse(value);
+  const url = parseUrl(value);
   return !!url && url.origin === value && !url.username && !url.password &&
     (url.protocol === 'https:' || (url.protocol === 'http:' && localHosts.includes(url.hostname)));
 }
@@ -66,8 +67,8 @@ export class SiteError extends PluginMessageError {
 export class PublishSite {
   readonly origin: string;
 
-  constructor(address: string, private readonly transport: typeof fetch = fetch) {
-    const site = URL.parse(address.trim());
+  constructor(address: string, private readonly transport: PublishTransport = fetch) {
+    const site = parseUrl(address.trim());
     if (!site || site.username || site.password || site.pathname !== '/' || site.search || site.hash ||
       (site.protocol !== 'https:' && !(site.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname)))) {
       throw new PluginMessageError('errorSiteAddressInvalid', undefined,
@@ -274,7 +275,7 @@ export class PublishSite {
   }
 
   private parseShareUrl(value: unknown, origins: string[] = [this.origin], base = this.origin): string {
-    const link = typeof value === 'string' ? URL.parse(value, base) : undefined;
+    const link = typeof value === 'string' ? parseUrl(value, base) : undefined;
     if (!link || !origins.includes(link.origin) || !/^\/p\/[\w-]{22}$/.test(link.pathname) ||
         link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
     return link.href;
@@ -294,7 +295,7 @@ export class PublishSite {
     const { publicationId, kind, documentId, notebookId, title, path, status, updatedAt,
       visibility, hasPassword, expiresAt, alias } = entry as Record<string, unknown>;
     const link = typeof path === 'string'
-      ? URL.parse(path, kind === 'share' ? shareOrigins[1] ?? this.origin : this.origin) : undefined;
+      ? parseUrl(path, kind === 'share' ? shareOrigins[1] ?? this.origin : this.origin) : undefined;
     // 记录地址只可能是本站分享或博客文章；分享域名可以不同于博客主域，博客地址仍只认主域。
     const allowedOrigins = kind === 'share' ? shareOrigins : [this.origin];
     if (typeof publicationId !== 'string' || !uuidPattern.test(publicationId) ||
@@ -367,7 +368,7 @@ export class PublishSite {
       // 地址必须是本站 /blog/<alias>，避免把设备凭据之外的数据当成结果。
       const parsed = posts.map((entry: unknown) => {
         const { documentId, alias, url, hasBody } = (entry ?? {}) as Record<string, unknown>;
-        const link = typeof url === 'string' ? URL.parse(url, this.origin) : undefined;
+        const link = typeof url === 'string' ? parseUrl(url, this.origin) : undefined;
         if (typeof documentId !== 'string' || typeof alias !== 'string' || !postAliasSchema.safeParse(alias).success ||
             (hasBody !== undefined && typeof hasBody !== 'boolean') ||
             link?.origin !== this.origin || link.pathname !== `/blog/${encodeURIComponent(alias)}` ||
@@ -403,7 +404,7 @@ export class PublishSite {
   }
 
   private async request(path: string, options: RequestInit) {
-    let response: Response;
+    let response: Awaited<ReturnType<PublishTransport>>;
     try {
       // 设备凭据仅交给绑定站点，不携带思源或作者会话，也不跟随跳转。
       response = await this.transport(this.origin + path, {

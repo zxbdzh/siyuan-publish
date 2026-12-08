@@ -1,3 +1,4 @@
+import { type PublishTransport, type PublishResponse } from './publish-transport.js';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
 import { pluginError, type MessageParams } from './message-error.js';
 import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type PublishManifest } from '@siyuan-publish/shared';
@@ -142,7 +143,7 @@ function cancelBody(body: ReadableStream | null) {
   void body?.cancel().catch(() => undefined);
 }
 
-async function readChunks(response: Response, limit: number, key: Parameters<typeof pluginError>[0], message: string,
+async function readChunks(response: PublishResponse, limit: number, key: Parameters<typeof pluginError>[0], message: string,
   params?: MessageParams): Promise<ArrayBuffer[]> {
   const chunks: ArrayBuffer[] = [];
   if (Number(response.headers.get('content-length')) > limit) {
@@ -172,7 +173,7 @@ async function readChunks(response: Response, limit: number, key: Parameters<typ
 
 const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
 
-async function readAsset(transport: typeof fetch, path: string, link: AssetLink, notebookId: string, directory: string,
+async function readAsset(transport: PublishTransport, path: string, link: AssetLink, notebookId: string, directory: string,
   remaining: number, sourceLimitMib: number) {
   // 普通附件走 dataPath 精确读取，避免无作用域的 /assets 从其他笔记本命中同名文件。
   // 带 box 的是内核的笔记本作用域（含加密附件），不能降级到普通目录。
@@ -200,7 +201,7 @@ async function readAsset(transport: typeof fetch, path: string, link: AssetLink,
   throw pluginError('errorSiyuanAssetMissing', '思源附件不存在，未能导出文档。');
 }
 
-async function kernelJson(transport: typeof fetch, path: string, body: object, metadataLimit = 64 * 1024): Promise<unknown> {
+async function kernelJson(transport: PublishTransport, path: string, body: object, metadataLimit = 64 * 1024): Promise<unknown> {
   const response = await transport(path, {
     ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
@@ -229,7 +230,7 @@ function sourceTimestamp(value: unknown): number {
   return Math.max(0, date.getTime());
 }
 
-async function documentPath(documentId: string, notebookId: string, transport: typeof fetch) {
+async function documentPath(documentId: string, notebookId: string, transport: PublishTransport) {
   if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) {
     throw pluginError('errorSiyuanDocumentIdInvalid', '思源文档或笔记本 ID 无效。');
   }
@@ -246,7 +247,7 @@ type ShareBudget = { files: number; bytes: number };
 const tooManyShareFiles = () => pluginError('shareTooManyFiles', '一次分享最多上传 {limit} 个文件（含正文和附件）。', { limit: MAX_PUBLISH_FILES });
 const shareTooLarge = () => pluginError('shareTooLarge', '本次分享的正文和附件超过 48 MiB。');
 
-export async function exportDocument(documentId: string, notebookId: string, transport: typeof fetch = fetch,
+export async function exportDocument(documentId: string, notebookId: string, transport: PublishTransport = fetch,
   blog = false, untitledTitle = '无标题', budget?: ShareBudget): Promise<SourceDocument> {
   const id = { id: documentId };
   const path = await documentPath(documentId, notebookId, transport);
@@ -303,7 +304,7 @@ export async function exportDocument(documentId: string, notebookId: string, tra
 }
 
 /** 普通分享只查询指定范围的目录，不请求或继承博客草稿属性。 */
-async function shareRows(notebookId: string, root: string, transport: typeof fetch, untitledTitle: string): Promise<BlogTreeRow[]> {
+async function shareRows(notebookId: string, root: string, transport: PublishTransport, untitledTitle: string): Promise<BlogTreeRow[]> {
   const rows: BlogTreeRow[] = [];
   const ids = new Set<string>();
   const scope = root === '/' ? '' : ` AND (path = '${root}.sy' OR path LIKE '${root}/%')`;
@@ -332,7 +333,7 @@ async function shareRows(notebookId: string, root: string, transport: typeof fet
 }
 
 async function readShareTree(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
-  transport: typeof fetch, untitledTitle: string) {
+  transport: PublishTransport, untitledTitle: string) {
   const currentPath = await documentPath(documentId, notebookId, transport);
   const treePath = scope === 'notebook' ? '/' : currentPath.slice(0, -3);
   const rows = await shareRows(notebookId, treePath, transport, untitledTitle);
@@ -344,14 +345,14 @@ async function readShareTree(documentId: string, notebookId: string, scope: Publ
 
 /** 实时预览只读目录索引，正文和附件留到用户查看最终清单时打包。 */
 export async function previewShareDocuments(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
-  transport: typeof fetch, untitledTitle: string) {
+  transport: PublishTransport, untitledTitle: string) {
   const { rows } = await readShareTree(documentId, notebookId, scope, transport, untitledTitle);
   return rows.map(({ id, title, hpath, path }) => ({ documentId: id, title, hpath, treePath: path.slice(0, -3) }));
 }
 
 export async function exportSelectedShareDocuments(documentId: string, notebookId: string,
   members: readonly { documentId: string; title: string }[], keepDirectory: boolean,
-  transport: typeof fetch, untitledTitle: string, progress: (current: number, total: number) => void,
+  transport: PublishTransport, untitledTitle: string, progress: (current: number, total: number) => void,
   failed: (title: string, error: unknown) => void): Promise<{ sources: SourceDocument[]; target: PublishManifest['target'] } | undefined> {
   if (members.length > MAX_PUBLISH_FILES) throw tooManyShareFiles();
   const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: SHARE_SOURCE_MIB * mib };
@@ -382,7 +383,7 @@ export async function exportSelectedShareDocuments(documentId: string, notebookI
 }
 
 export async function exportShareDocuments(documentId: string, notebookId: string, scope: PublishManifest['target']['scope'],
-  transport: typeof fetch, untitledTitle: string, progress: (current: number, total: number) => void):
+  transport: PublishTransport, untitledTitle: string, progress: (current: number, total: number) => void):
   Promise<{ sources: SourceDocument[]; target: PublishManifest['target'] }> {
   const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: SHARE_SOURCE_MIB * mib };
   if (scope === 'doc') {
@@ -392,7 +393,7 @@ export async function exportShareDocuments(documentId: string, notebookId: strin
   }
   const { rows, treePath } = await readShareTree(documentId, notebookId, scope, transport, untitledTitle);
   // 复用思源的目录排序；只读一次每个目录，并限制排序元数据的响应体。
-  const boundedTransport: typeof fetch = async (input, init) => {
+  const boundedTransport: PublishTransport = async (input, init) => {
     const response = await transport(input, init);
     if (!response.ok) { cancelBody(response.body); return response; }
     const chunks = await readChunks(response, 4 * mib, 'errorSiyuanMetadataTooLarge', '思源文档元数据超过大小上限。');

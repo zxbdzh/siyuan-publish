@@ -1,3 +1,4 @@
+import { parseUrl, type PublishTransport } from './publish-transport.js';
 // 思源文档树右键「设为博客根目录」的入口逻辑：只负责选出唯一来源并解析成站点可校验的参数。
 import { pluginError } from './message-error.js';
 
@@ -26,7 +27,7 @@ export function docTreeTarget(event: DocTreeEvent): DocTreeTarget | undefined {
   return undefined;
 }
 
-async function kernelJson(transport: typeof fetch, path: string, body: object): Promise<unknown> {
+async function kernelJson(transport: PublishTransport, path: string, body: object): Promise<unknown> {
   const response = await transport(path, {
     ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
@@ -48,7 +49,7 @@ function internalPath(value: unknown, documentId: string): string | undefined {
  * 来源以思源内核为准，不采用菜单事件的 path 快照（离屏元素不可靠）。
  * 笔记本取名称作导航名；文档取内部路径与标题末段。
  */
-export async function resolveBlogRootSource(target: DocTreeTarget, transport: typeof fetch = fetch,
+export async function resolveBlogRootSource(target: DocTreeTarget, transport: PublishTransport = fetch,
   unnamedTitle = '未命名文档'): Promise<BlogRootSource> {
   if (target.kind === 'notebook') {
     const data = await kernelJson(transport, '/api/notebook/lsNotebooks', {}) as
@@ -70,7 +71,7 @@ export async function resolveBlogRootSource(target: DocTreeTarget, transport: ty
 
 /** 确认页只接受站内路径，来源参数交由站点重新校验。 */
 export function blogRootConfirmUrl(origin: string, source: BlogRootSource): string {
-  const site = URL.parse(origin);
+  const site = parseUrl(origin);
   if (!site) throw pluginError('errorSiteAddressInvalid', '发布站地址无效。');
   const query = new URLSearchParams({ notebook: source.notebookId, path: source.path, name: source.navName });
   return `${site.origin}/admin/blog-roots?${query}`;
@@ -82,7 +83,7 @@ export type PublishRoot = { documentId: string; notebookId: string; path: string
  * 发布批次需要同时带上内部路径（扫描子树）和人类路径（服务端撤下时按 hpath 比对）。
  * 笔记本根没有对应文档，用笔记本自身作为 target。
  */
-export async function resolvePublishRoot(target: DocTreeTarget, transport: typeof fetch = fetch): Promise<PublishRoot> {
+export async function resolvePublishRoot(target: DocTreeTarget, transport: PublishTransport = fetch): Promise<PublishRoot> {
   if (target.kind === 'notebook') {
     return { documentId: target.notebookId, notebookId: target.notebookId, path: '/', hpath: '/' };
   }

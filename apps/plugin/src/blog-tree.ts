@@ -1,3 +1,4 @@
+import { type PublishTransport } from './publish-transport.js';
 // 文档树扫描：一次取出整本笔记本的文档，按内部路径前缀还原子树并继承草稿标记。
 import { pluginError } from './message-error.js';
 
@@ -52,7 +53,7 @@ export function scanBlogTree(rows: readonly BlogTreeRow[], rootPath: string): Bl
 }
 
 /** 取各层同级次序，局部重发时也能与未重发的兄弟文档比较。 */
-export async function fetchBlogSiblingOrder(notebookId: string, rows: readonly BlogTreeRow[], transport: typeof fetch = fetch) {
+export async function fetchBlogSiblingOrder(notebookId: string, rows: readonly BlogTreeRow[], transport: PublishTransport = fetch) {
   const groups = new Map<string, Set<string>>();
   for (const row of rows) {
     const parent = row.path.slice(0, row.path.lastIndexOf('/')) || '/';
@@ -83,7 +84,7 @@ export async function fetchBlogSiblingOrder(notebookId: string, rows: readonly B
 type KernelRow = { id?: unknown; path?: unknown; hpath?: unknown; content?: unknown } | null;
 
 /** 批量读取文档属性；SQL 索引里的 ial 不保证包含刚写入的自定义属性。 */
-export async function fetchDrafts(ids: readonly string[], transport: typeof fetch): Promise<Set<string>> {
+export async function fetchDrafts(ids: readonly string[], transport: PublishTransport): Promise<Set<string>> {
   const drafts = new Set<string>();
   for (let offset = 0; offset < ids.length; offset += attrBatch) {
     const response = await transport('/api/attr/batchGetBlockAttrs', {
@@ -101,7 +102,7 @@ export async function fetchDrafts(ids: readonly string[], transport: typeof fetc
 }
 
 /** 分页读取整本笔记本的文档行；遇到截断按已收到的行数继续，避免漏掉大子树。 */
-export async function fetchBlogTree(notebookId: string, transport: typeof fetch = fetch): Promise<BlogTreeRow[]> {
+export async function fetchBlogTree(notebookId: string, transport: PublishTransport = fetch): Promise<BlogTreeRow[]> {
   if (!siyuanId.test(notebookId)) throw pluginError('errorSiyuanNotebookIdInvalid', '思源笔记本 ID 无效。');
   const rows: Omit<BlogTreeRow, 'ownDraft'>[] = [];
   for (;;) {
