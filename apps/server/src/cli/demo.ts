@@ -9,7 +9,7 @@ import { openDatabase } from '../db.js';
 import { hashToken, randomToken } from '../http/auth-tokens.js';
 import { importStaticAssets } from '../static-assets.js';
 
-// 用法：tsx src/cli/demo.ts [--data <目录>] [--port 5178] [--siyuan <思源安装目录>]
+// 用法：tsx src/cli/demo.ts [--data <目录>] [--port 5178] [--siyuan <思源安装目录>] [--site-url <公网地址>]
 // 造一个能直接点开的演示站：带题头图与引用的文章、公开分享、关系图数据，只监听本机。
 // 数据目录已有内容时不会重复生成，可以反复启动。
 
@@ -23,6 +23,8 @@ const dataDir = resolve(value(args, '--data') ?? join(tmpdir(), 'siyuan-publish-
 const port = Number(value(args, '--port') ?? 5178);
 const siyuanDir = value(args, '--siyuan');
 const origin = `http://127.0.0.1:${port}`;
+// 分享卡的 og:image / og:url 必须是公开可访问的绝对地址，做外链预览时要换成公网地址。
+const siteUrl = (value(args, '--site-url') ?? origin).replace(/\/$/, '');
 const notebookId = '20261208000000-demo001';
 
 const db = await openDatabase(dataDir);
@@ -41,14 +43,17 @@ if (!existsSync(join(dataDir, 'static', 'manifest.json'))) {
 
 const config: Config = {
   nodeEnv: 'development', host: '127.0.0.1', port, dataDir, logLevel: 'warn',
-  siteUrl: origin, siteName: '山间笔记', authorName: '林深',
+  siteUrl, siteName: '山间笔记', authorName: '林深',
   siteDescription: '记录代码、山路与一些想不清楚的问题',
   githubClientId: 'demo', githubClientSecret: 'demo',
 };
 const app = buildApp({ config, db, setupToken: 'demo-token', logger: false });
 const setup = await app.inject({ method: 'POST', url: '/api/setup',
   payload: { setupToken: 'demo-token', githubLogin: 'author' } });
-if (setup.statusCode !== 303) throw new Error(`初始化失败 ${setup.statusCode} ${setup.body}`);
+// 数据目录已经初始化过时 setup 返回 409，重复启动按正常情况处理。
+if (setup.statusCode !== 303 && setup.statusCode !== 409) {
+  throw new Error(`初始化失败 ${setup.statusCode} ${setup.body}`);
+}
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const html = (text: string) => Buffer.from(text);
@@ -181,6 +186,8 @@ const shares = db.prepare('SELECT short_id AS id, visibility FROM shares ORDER B
   Array<{ id: string; visibility: string }>;
 console.log(JSON.stringify({
   首页: origin,
+  // 外链预览工具要抓的就是这个域的页面，与本机地址分开列出。
+  公开地址: siteUrl === origin ? '（未设置 --site-url，仅本机可访问）' : siteUrl,
   文章: articles.map(({ alias, title, titleImage }) => ({ title,
     封面: titleImage ? '题头图' : '生成的标题卡', url: `${origin}/blog/${encodeURIComponent(alias)}` })),
   分享: shares.map(({ id, visibility }) => ({ visibility, url: `${origin}/p/${id}` })),

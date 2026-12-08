@@ -800,15 +800,23 @@ function socialMeta(options: ArticlePageOptions, meta: ArticleMeta): string[] {
   const published = iso(meta.publishedAt);
   const updated = iso(meta.updatedAt);
   const keywords = meta.keywords?.length ? meta.keywords.join(', ') : undefined;
+  // 摘要可能带换行，属性值里的换行会让部分抓取器截断，统一压成单行空格。
+  const description = meta.description?.replace(/\s+/g, ' ').trim();
   const tags = [
-    meta.description ? `<meta name="description" content="${escapeHtml(meta.description)}">` : '',
+    description ? `<meta name="description" content="${escapeHtml(description)}">` : '',
     keywords ? `<meta name="keywords" content="${escapeHtml(keywords)}">` : '',
     meta.url ? `<link rel="canonical" href="${escapeHtml(meta.url)}">` : '',
     '<meta property="og:type" content="article">',
     `<meta property="og:title" content="${escapeHtml(options.title)}">`,
-    meta.description ? `<meta property="og:description" content="${escapeHtml(meta.description)}">` : '',
+    description ? `<meta property="og:description" content="${escapeHtml(description)}">` : '',
     meta.url ? `<meta property="og:url" content="${escapeHtml(meta.url)}">` : '',
     meta.image ? `<meta property="og:image" content="${escapeHtml(meta.image)}">` : '',
+    // Twitter/X 不读 og:*，缺这组标签时链接卡片只有纯文本。
+    meta.image ? '<meta name="twitter:card" content="summary_large_image">'
+      : '<meta name="twitter:card" content="summary">',
+    `<meta name="twitter:title" content="${escapeHtml(options.title)}">`,
+    description ? `<meta name="twitter:description" content="${escapeHtml(description)}">` : '',
+    meta.image ? `<meta name="twitter:image" content="${escapeHtml(meta.image)}">` : '',
   ];
   // 只输出有值的字段，缺省时不留空字符串影响富结果解析。
   const ld = {
