@@ -4,6 +4,17 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.4',
+    zh_CN: [
+      '升级后第一次打开插件会显示这次的更新内容，首页也能随时回看历史版本。',
+      '博客文章页的图片可以点开看大图，手机上能左右滑动换图。',
+    ],
+    en_US: [
+      'The first launch after an update shows what changed, and the home panel keeps the history.',
+      'Images on blog posts open in a lightbox, and you can swipe between them on mobile.',
+    ],
+  },
+  {
     version: '0.1.3',
     zh_CN: [
       '分享页和博客文章页都能点开图片看大图，手机上可以左右滑动换图。',
