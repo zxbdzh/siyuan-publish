@@ -1,11 +1,14 @@
 import { z } from 'zod';
+export { renderAvSnapshot } from './av-snapshot.js';
 
 /** 发布协议版本；服务端拒绝不认识的版本，避免新旧插件静默不兼容。 */
 export const PROTOCOL_VERSION = 1;
 // 旧站点必须拒绝新分享格式，不能丢掉未知访问设置后发布为无密码链接。
 export const SHARE_PROTOCOL_VERSION = 2;
-// 独立协议确保旧站拒绝后台任务，不会把它当手动发布放行。
-export const AUTO_POST_PROTOCOL_VERSION = 3;
+// 动态范围保护使用独立版本，旧站必须拒绝，不能忽略确认范围后自动公开新来源。
+export const AUTO_POST_PROTOCOL_VERSION = 4;
+/** 旧插件的普通文章仍按自动任务校验；缺失动态范围时不能覆盖已保护的文章。 */
+export const isAutomaticPostProtocol = (protocol: number) => protocol === 3 || protocol === AUTO_POST_PROTOCOL_VERSION;
 
 // 博客保留原有篇数上限；分享每篇正文都占一个上传文件名额。
 const MAX_POST_DOCUMENTS = 1_000;
@@ -22,6 +25,7 @@ export const API_ERROR_CODES = [
   'DEVICE_REVOKED',
   'EPOCH_STALE',
   'BASE_CONFLICT',
+  'DYNAMIC_SCOPE_EXPANDED',
   'SPACE_INSUFFICIENT',
   'EXPORT_FAILED',
   'RATE_LIMITED',
@@ -65,12 +69,37 @@ export const assetRefSchema = z.object({
 export type AssetRef = z.infer<typeof assetRefSchema>;
 
 export const avSnapshotSchema = z.object({
-  avId: z.string().min(1),
-  viewType: z.string().min(1),
-  columns: z.array(z.record(z.unknown())),
-  rows: z.array(z.record(z.unknown())),
+  blockId: documentIdSchema,
+  avId: documentIdSchema,
+  viewId: documentIdSchema,
+  viewType: z.string().min(1).max(32),
+  columns: z.array(z.object({ id: z.string().min(1).max(128), name: z.string().max(512), type: z.string().min(1).max(32) }).strict()).max(100),
+  rows: z.array(z.object({ id: z.string().min(1).max(128),
+    cells: z.array(z.object({ text: z.string().max(20_000), href: z.string().max(2048).optional() }).strict()).max(100),
+  }).strict()).max(10_000),
+}).strict().superRefine((snapshot, ctx) => {
+  if (new Set(snapshot.columns.map((column) => column.id)).size !== snapshot.columns.length ||
+      new Set(snapshot.rows.map((row) => row.id)).size !== snapshot.rows.length ||
+      snapshot.rows.some((row) => row.cells.length !== snapshot.columns.length)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: '快照的行、字段必须唯一且每行单元格完整' });
+  }
 });
 export type AvSnapshot = z.infer<typeof avSnapshotSchema>;
+
+// 范围只记录稳定身份，不记录值；值修改不需要重新确认，新增身份才需要。
+const scopeIds = z.array(z.string().min(1).max(128)).max(10_000)
+  .refine((ids) => new Set(ids).size === ids.length, '范围身份不能重复');
+export const dynamicScopeSchema = z.array(z.object({
+  blockId: documentIdSchema,
+  kind: z.enum(['av', 'query']),
+  sourceId: z.string().min(1).max(128),
+  viewId: z.string().max(128),
+  rowIds: scopeIds,
+  fieldIds: scopeIds,
+  sourceIds: scopeIds,
+}).strict()).max(100).refine((regions) => new Set(regions.map((region) => region.blockId)).size === regions.length,
+  '动态区域不能重复');
+export type DynamicScope = z.infer<typeof dynamicScopeSchema>;
 
 // 发布树的内部路径只含文档 ID，历史清单仍可不带这组字段。
 const treePathSchema = z.string().max(1024).regex(/^(?:\/\d{14}-[a-z0-9]{7})+$/);
@@ -93,6 +122,8 @@ const manifestDocumentFields = z.object({
   // 多篇分享在上传中按文档隔离同名附件，正文仍以本篇的原始路径引用。
   assets: z.array(assetRefSchema.extend({ uploadPath: safeRelativePathSchema.optional() })).max(10_000).default([]),
   av: z.array(avSnapshotSchema).max(100).default([]),
+  // 缺省表示旧客户端尚未采集；不能把缺省当成作者确认了空范围。
+  dynamicScope: dynamicScopeSchema.optional(),
   tags: z.array(z.string().min(1).max(128)).max(100).default([]),
   summary: z.string().max(2_000).optional(),
   /** 题头图在清单里的相对路径；服务端按资源哈希映射成站内地址，用作分享卡封面。 */
@@ -136,7 +167,7 @@ const storedShareAccessSchema = z.object({ ...shareAccessFields,
 
 export const publishManifestSchema = z
   .object({
-    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(AUTO_POST_PROTOCOL_VERSION)]),
+    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION)]),
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
@@ -153,10 +184,11 @@ export const publishManifestSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.too_big, path: ['documents'], type: 'array', maximum: MAX_POST_DOCUMENTS, inclusive: true });
     }
     // 后台任务必须带逐篇基线，不能使用手动发布的宽松冲突规则。
-    if (manifest.protocol === AUTO_POST_PROTOCOL_VERSION) {
+    if (isAutomaticPostProtocol(manifest.protocol)) {
       if (manifest.kind !== 'post' || manifest.baseRevisionId !== null || !target.treePath ||
           documents.length !== 1 || documents.some((doc) => doc.expectedRevisionId === undefined ||
-            doc.expectedMetadataDigest === undefined || (doc.expectedRevisionId === null) !== (doc.expectedMetadataDigest === null) ||
+            doc.expectedMetadataDigest === undefined || (manifest.protocol === AUTO_POST_PROTOCOL_VERSION && doc.dynamicScope === undefined) ||
+            (doc.expectedRevisionId === null) !== (doc.expectedMetadataDigest === null) ||
             !doc.treePath || doc.alias !== undefined)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '自动博客任务必须包含单篇文档、内部路径及当前版本' });
       }
