@@ -319,6 +319,27 @@ export default class SiyuanPublish extends Plugin {
   }
 
   /**
+   * 内核把最近一轮后台更新的结论写在同一个插件目录里。
+   * 只有当前目录已开启自动更新时才展示，避免把别的目录的失败算到这篇文档上。
+   */
+  private async backgroundStatusText(target: DocTreeTarget): Promise<string | undefined> {
+    if (!await this.readAutoUpdate(target).catch(() => false)) return undefined;
+    const data = await this.loadData('background-status.json').catch(() => undefined) as
+      { state?: unknown; code?: unknown } | undefined;
+    if (!data || typeof data !== 'object') return undefined;
+    if (data.state === 'no-secret') return this.t('backgroundNoSecret');
+    if (data.state !== 'error') return undefined;
+    // 服务端只回固定分类码，这里逐类翻译成作者可读的原因。
+    switch (data.code) {
+      case 'FORBIDDEN': case 'EPOCH_STALE': return this.t('backgroundNotAutoDevice');
+      case 'AUTH_REQUIRED': case 'DEVICE_REVOKED': return this.t('backgroundAuthFailed');
+      case 'UNREACHABLE': return this.t('backgroundUnreachable');
+      case 'BASE_CONFLICT': return this.t('backgroundConflict');
+      default: return this.t('backgroundFailed');
+    }
+  }
+
+  /**
    * 旧版本用浏览器本机键记录开关，升级后这些目录会悄悄停更。
    * 迁移只搬目录标记，不带令牌；解析不出内部路径的条目直接丢弃，交给用户重新开启。
    */
@@ -1246,13 +1267,18 @@ export default class SiyuanPublish extends Plugin {
     const refreshPostState = async (): Promise<void> => {
       const { origin, device } = this.session.current;
       if (!target || !device || !origin) { if (alive()) autoUpdateRow.hidden = true; return; }
+      // 站点暂停说明这一篇为什么停更；后台状态说明目录为什么整体没上线，两种原因不同时成立。
+      const background = await this.backgroundStatusText({ kind: 'doc', id: target.id, notebookId: target.notebookId });
       try {
         const state = await new PublishSite(origin, this.transport).getPostState(device, target.id);
         if (!alive()) return;
-        autoUpdateRow.hidden = state?.autoUpdatePaused !== true;
-        if (state?.autoUpdatePaused) autoUpdateText.textContent = this.t('autoUpdatePaused');
+        const paused = state?.autoUpdatePaused === true;
+        autoUpdateRow.hidden = !paused && !background;
+        autoUpdateText.textContent = paused ? this.t('autoUpdatePaused') : background ?? '';
       } catch {
-        if (alive()) autoUpdateRow.hidden = true;
+        if (!alive()) return;
+        autoUpdateRow.hidden = !background;
+        autoUpdateText.textContent = background ?? '';
       }
     };
 

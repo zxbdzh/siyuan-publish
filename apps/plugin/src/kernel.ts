@@ -59,7 +59,10 @@ siyuan.plugin.lifecycle.onrunning = () => {
         run = createAutoPostRunner(site, { deviceId, deviceToken }, transport);
         binding = value;
       }
-      await run(await readRoots(), work, signal, async (root) => siyuan.secrets.resolve(secret) === value &&
+      const roots = await readRoots();
+      // 没有启用目录时不写状态，避免把“没开启”显示成“已就绪”。
+      if (!roots.length) return;
+      await run(roots, work, signal, async (root) => siyuan.secrets.resolve(secret) === value &&
         (await readRoots()).some((entry) => entry.notebookId === root.notebookId && entry.path === root.path));
       await report('ready');
     } catch (error) {

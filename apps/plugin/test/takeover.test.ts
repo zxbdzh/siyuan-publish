@@ -758,6 +758,22 @@ it('旧版本的目录开关迁移到后台清单后清除本机键', async () =
   expect(storage.has(key)).toBe(false);
 });
 
+it('后台状态按固定分类码说明目录为什么没有更新', async () => {
+  const text = (id: string) => (plugin as unknown as {
+    backgroundStatusText(target: DocTreeTarget): Promise<string | undefined>;
+  }).backgroundStatusText({ kind: 'doc', id, notebookId: target.notebookId });
+  host.petal.set('background-status.json', { state: 'no-secret' });
+  // 目录没开启自动更新时，后台状态与这篇文档无关。
+  expect(await text(target.id)).toBeUndefined();
+  host.petal.set('background-roots.json', [{ origin: 'https://share.example.test', deviceId: device.deviceId,
+    notebookId: target.notebookId, path: '/', hpath: '/笔记' }]);
+  expect(await text(target.id)).toBe(zh_CN.backgroundNoSecret);
+  host.petal.set('background-status.json', { state: 'error', code: 'FORBIDDEN' });
+  expect(await text(target.id)).toBe(zh_CN.backgroundNotAutoDevice);
+  host.petal.set('background-status.json', { state: 'ready' });
+  expect(await text(target.id)).toBeUndefined();
+});
+
 it('标草稿后保留线上文章，下线确认可取消且失败能重查', async () => {
   const publicationId = '00000000-0000-4000-8000-000000000022';
   onlinePost = { documentId: target.id, publicationId, title: '<合成文章>', alias: 'post',
