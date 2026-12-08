@@ -97,7 +97,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         <label data-expiry-row hidden>${t('shareExpiryLocalTime')}
           <input id="syp-expiry-date" class="b3-text-field" type="datetime-local">
         </label>
-        <label for="syp-burn" data-share-access>
+        <label class="syp-check-row" for="syp-burn" data-share-access>
           <input id="syp-burn" type="checkbox" data-share-access>
           ${t('shareBurnAfterRead')}
         </label>
@@ -674,7 +674,7 @@ export default class SiyuanPublish extends Plugin {
       <label for="syp-record-expiry">${this.t('shareExpiryLocalTime')}
         <input id="syp-record-expiry" class="b3-text-field" type="datetime-local" data-record-expiry value="${expiry}">
       </label>
-      <label for="syp-record-burn">
+      <label class="syp-check-row" for="syp-record-burn">
         <input id="syp-record-burn" type="checkbox" data-record-burn${record.burnAfterRead ? ' checked' : ''}>
         ${this.t('shareBurnAfterRead')}
       </label>
