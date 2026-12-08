@@ -50,8 +50,10 @@ export type ArticlePageOptions = {
   /** 首页或目录的站点内容，由服务端模板生成。 */
   listing?: string;
   /** 仅公开博客使用索引导航；分享页和不可用页保留各自的阅读结构。 */
-  blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article' | 'search'; note?: string;
+  blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article' | 'search' | 'graph'; note?: string;
     parent?: { url: string; label: string } };
+  /** 页面专属样式；关系图等单页的样式就近维护，不进公共样式表。 */
+  extraStyle?: string;
   /** 是否上报访问统计；不可用页、历史预览等非公开阅读默认关闭。 */
   trackVisits?: boolean;
   /** 分享卡与结构化数据；缺省时 head 只保留原有标签。 */
@@ -769,7 +771,7 @@ const notebooks = `<svg class="cover-books" aria-hidden="true" viewBox="0 0 260 
 function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, titleHeading: string) {
   const parent = blog.parent;
   const location = parent ? `<a href="${escapeHtml(parent.url)}">${escapeHtml(parent.label)}</a>`
-    : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文', search: '搜索' }[blog.section];
+    : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文', search: '搜索', graph: '关系图' }[blog.section];
   return `<header class="blog-cover"><div class="cover-text"><div class="cover-tab">${location}</div>
     ${titleHeading}${blog.note ? `<p class="cover-note">${escapeHtml(blog.note)}</p>` : ''}</div>
     ${blog.section === 'home' ? notebooks : ''}</header>`;
@@ -887,7 +889,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
   const name = escapeHtml(options.siteName || (blog?.section === 'home' ? options.title : '返回首页'));
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
-    <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['search', '/search', '搜索']] as const)
+    <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['graph', '/graph', '关系图'], ['search', '/search', '搜索']] as const)
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
@@ -931,7 +933,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <title>${title}</title>
 <link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32">
 ${head}
-<style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}</style>
+<style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
 <body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${options.shareDirectory ? ' reader-share-page' : ''}`}">

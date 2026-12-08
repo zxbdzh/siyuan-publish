@@ -7,6 +7,7 @@ import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
 import { generatedCover } from '../render/share-image.js';
 import { archiveIndex, articleNavigation, backlinkSection, blogUrl, categoryUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
+import { graphSection, graphStyles } from '../render/graph-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import { renderAtom, renderRobots, renderRss, renderSitemap, type FeedPost } from '../render/feeds.js';
 import { searchPosts } from '../search/query.js';
@@ -18,6 +19,8 @@ import type { PageContext } from './shares.js';
 // 手动别名允许中文等文字（URL 会按 UTF-8 编码），保留字符在清单校验时已排除。
 const aliasPattern = /^[\p{L}\p{N}_-]{1,128}$/u;
 const recentLimit = 20;
+// 关系图页的文字降级列表和数据端点用同一个首屏数量，避免两边对不上。
+const maxRecentSeed = 20;
 const defaultTitle = '思源发布站';
 
 /**
@@ -182,8 +185,18 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }));
   });
 
-  app.get<{ Querystring: { q?: string } }>('/search', async (request, reply) => {
+  // 关系图页：图数据由 /api/graph 提供，这里只负责外壳和无 JS 时的文章列表（R8）。
+  app.get('/graph', async (_request, reply) => {
     const nonce = publicPage(reply);
+    const roots = discovery.roots();
+    const recent = discovery.recent(maxRecentSeed).filter((entry) => roots.some((root) => discovery.coveredBy(entry, root)));
+    return reply.send(renderArticlePage({ ...page, nonce, title: '关系图', html: null, showSiteName: true,
+      blog: { section: 'graph', note: '文章之间的引用关系，只包含公开文章。' },
+      extraStyle: graphStyles,
+      listing: graphSection(recent.map((entry) => ({ title: entry.title, url: blogUrl(entry.alias) })), nonce) }));
+  });
+
+  app.get<{ Querystring: { q?: string } }>('/search', async (request, reply) => {    const nonce = publicPage(reply);
     if (!searchLimit.allow(hashToken(request.ip))) {
       return reply.code(429).send(renderArticlePage({ ...page, nonce, title: '搜索太频繁', html: null, showSiteName: true,
         unavailableText: '搜索请求过于频繁，请稍后再试。',

@@ -1130,4 +1130,15 @@ it('关系图只输出公开文章之间的引用，未发布的一端整体消�
   // 草稿自身和未知地址都不提供局部关系。
   expect((await app.inject(`/api/graph/${grandId}`)).statusCode).toBe(404);
   expect((await app.inject('/api/graph/no-such-post')).statusCode).toBe(404);
+
+  // 关系图页的文字列表由服务端渲染：脚本不执行时它就是全部内容，画布保持收起。
+  const page = await app.inject('/graph');
+  expect(page.statusCode).toBe(200);
+  expect(page.body).toContain('aria-current="page">关系图</a>');
+  expect(page.body).toMatch(/<div class="graph-stage" data-graph-stage hidden>/);
+  expect(page.body).toContain(`/blog/${rootId}`);
+  expect(page.body).toContain(`/blog/${childId}`);
+  expect(page.body).not.toContain(`/blog/${grandId}`);
 });
+
+
