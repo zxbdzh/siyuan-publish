@@ -1152,6 +1152,20 @@ it('关系图只输出公开文章之间的引用，未发布的一端整体消�
   expect(page.body).toContain(`/blog/${rootId}`);
   expect(page.body).toContain(`/blog/${childId}`);
   expect(page.body).not.toContain(`/blog/${grandId}`);
+
+  // 文章页局部图：只画本篇及其一跳邻居，且挂在原来的「引用这篇文章」列表之上（AC8）。
+  const article = await app.inject(`/blog/${childId}`);
+  expect(article.statusCode).toBe(200);
+  expect(article.body).toContain(`data-graph-src="/api/graph/${childId}"`);
+  expect(article.body).toContain('graph-stage graph-stage-compact');
+  expect(article.body).toContain('<h2 class="graph-heading">关系图</h2>');
+  // 紧凑变体不渲染文字列表和「加载更多」，降级内容就是下面的引用列表。
+  expect(article.body).not.toContain('class="graph-list"');
+  expect(article.body).not.toContain('class="graph-more"');
+  expect(article.body.indexOf('data-graph-stage')).toBeLessThan(article.body.indexOf('id="backlinks-heading"'));
+  // 没有反链的文章不显示这张图，避免留一个空区块。
+  const lonely = await app.inject(`/blog/${rootId}`);
+  expect(lonely.body).not.toContain('data-graph-stage');
 });
 
 

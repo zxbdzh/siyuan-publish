@@ -3,24 +3,37 @@ import { escapeHtml } from './article-page.js';
 /** 关系图页的节点来源：最近更新的公开文章，用于无 JS 时的文字降级。 */
 export type GraphListEntry = { title: string; url: string };
 
+export type GraphSectionOptions = {
+  /** 数据端点；缺省是全站首屏。文章页传入只含本篇及其邻居的局部端点。 */
+  src?: string;
+  /** 紧凑变体：画布更矮，不渲染文字列表和「加载更多」，用于文章页局部图。 */
+  compact?: boolean;
+  /** 局部图的小标题；紧凑变体必填。 */
+  heading?: string;
+};
+
 const maxRecent = 50;
 
 /**
  * 全站关系图主体。canvas 舞台默认隐藏，由脚本在能跑起来时打开；
- * 文字列表始终由服务端渲染，脚本失败或禁用时它就是可用的降级内容（AC7）。
+ * 全站变体的文字列表由服务端渲染，脚本失败或禁用时它就是可用的降级内容（AC7）。
+ * 文章页的紧凑变体不渲染列表：下方的「引用这篇文章」本身就是降级内容（AC8）。
  */
-export function graphSection(entries: readonly GraphListEntry[], nonce: string): string {
+export function graphSection(entries: readonly GraphListEntry[], nonce: string,
+  options: GraphSectionOptions = {}): string {
+  const { src, compact = false, heading } = options;
   const list = entries.map(({ title, url }) =>
     `<li><a href="${escapeHtml(url)}">${escapeHtml(title)}</a></li>`).join('');
-  return `<section class="blog-section graph-panel" data-graph>
-  <p class="graph-lead">节点是文章，连线是文中引用。滚轮或双指缩放，拖动移动节点，点击进入文章。</p>
-  <div class="graph-stage" data-graph-stage hidden>
+  const stage = `<div class="graph-stage${compact ? ' graph-stage-compact' : ''}" data-graph-stage${src ? ` data-graph-src="${escapeHtml(src)}"` : ''} hidden>
     <canvas data-graph-canvas aria-label="文章引用关系图"></canvas>
-    <p class="graph-hint" data-graph-status role="status">正在加载关系图…</p>
-    <button class="graph-more" type="button" data-graph-more hidden>加载更多文章</button>
-  </div>
+    <p class="graph-hint" data-graph-status role="status">正在加载关系图…</p>${compact ? '' : '\n    <button class="graph-more" type="button" data-graph-more hidden>加载更多文章</button>'}
+  </div>`;
+  return `<section class="blog-section graph-panel${compact ? ' graph-panel-compact' : ''}" data-graph>
+  ${heading ? `<h2 class="graph-heading">${escapeHtml(heading)}</h2>` : ''}${compact ? '' : `
+  <p class="graph-lead">节点是文章，连线是文中引用。滚轮或双指缩放，拖动移动节点，点击进入文章。</p>`}
+  ${stage}${compact ? `<noscript><style>.graph-panel-compact > .graph-heading { display: none; }</style></noscript>` : `
   <noscript><p class="graph-fallback">关系图需要 JavaScript，下面是最近更新的文章。</p></noscript>
-  <ul class="graph-list" data-graph-list>${list || '<li>还没有公开的文章。</li>'}</ul>
+  <ul class="graph-list" data-graph-list>${list || '<li>还没有公开的文章。</li>'}</ul>`}
   <script nonce="${escapeHtml(nonce)}">${graphScript}</script>
 </section>`;
 }
@@ -31,6 +44,12 @@ export const graphStyles = `
   background: var(--b3-theme-background, Canvas); overflow: hidden; }
 .graph-stage canvas { display: block; inline-size: 100%; block-size: clamp(22rem, 60vh, 38rem); touch-action: none;
   cursor: grab; }
+/* 文章页的局部图只用来看清本篇与谁相连，不需要占满一屏。 */
+.graph-stage-compact canvas { block-size: clamp(13rem, 34vh, 20rem); }
+/* 标题沿用 .blog-section > h2 的公共样式，这里只负责和上下文拉开距离。
+   桌面两栏时图和反链列表并排，上边距会让两块顶边错开，只在单列布局补。 */
+.graph-panel-compact { margin-block-end: 1.75rem; }
+@media (max-width: 65.999rem) { .graph-panel-compact { margin-block-start: 1.75rem; } }
 .graph-stage canvas:active { cursor: grabbing; }
 .graph-hint { position: absolute; inset-block-end: .6rem; inset-inline-start: .7rem; margin: 0;
   font-size: .78rem; color: var(--b3-theme-on-surface, inherit); opacity: .75; pointer-events: none; }
@@ -56,6 +75,9 @@ export const graphStyles = `
 export const graphScript = `(function(){
   var stage=document.querySelector('[data-graph-stage]');
   if(!stage||!window.fetch||!window.requestAnimationFrame) return;
+  // 文章页给的是局部端点（本篇及其一跳邻居），只有这一张图，没有分页。
+  var src=stage.getAttribute('data-graph-src');
+  var panel=stage.closest('[data-graph]');
   var canvas=stage.querySelector('canvas'), ctx=canvas.getContext('2d');
   var list=document.querySelector('[data-graph-list]');
   var statusEl=stage.querySelector('[data-graph-status]');
@@ -125,12 +147,15 @@ export const graphScript = `(function(){
   }
   function load(n,label){
     if(label&&statusEl) statusEl.textContent=label;
-    fetch('/api/graph?recent='+n).then(function(r){return r.json();}).then(function(data){
+    fetch(src||('/api/graph?recent='+n)).then(function(r){return r.json();}).then(function(data){
       add(data||{});
-      if(statusEl) statusEl.textContent=nodes.length?nodes.length+' 篇文章，'+links.length+' 条引用':'还没有公开的文章';
+      // 局部图只有一个节点时没有关系可画，整块收起，不留一个空标题。
+      if(src&&nodes.length<2){ if(panel) panel.hidden=true; return; }
+      if(statusEl) statusEl.textContent=nodes.length
+        ?(src?'点击节点进入文章':nodes.length+' 篇文章，'+links.length+' 条引用'):'还没有公开的文章';
       // 返回的节点数少于请求数，说明已经到最早一篇，按钮没有意义了。
       if(more) more.hidden=(data&&data.nodes?data.nodes.length:0)<n;
-    })['catch'](function(){ if(statusEl) statusEl.textContent='关系图加载失败，下面是文章列表。'; });
+    })['catch'](function(){ if(statusEl) statusEl.textContent=src?'关系图加载失败。':'关系图加载失败，下面是文章列表。'; });
   }
 
   // Fruchterman-Reingold：每轮算位移再限幅，最后按温度收敛。

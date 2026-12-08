@@ -327,11 +327,18 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       publishedAt: current?.publishedAt,
       updatedAt: current?.updatedAt,
     };
+    // 局部关系图放在反链列表上方：有反链才有关系可画，图数据由 /api/graph/:alias 现取（W6）。
+    const backlinkGraph = backlinks.length
+      ? graphSection([], nonce, {
+          src: `/api/graph/${encodeURIComponent(alias)}`, compact: true, heading: '关系图',
+        })
+      : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
       headings: body.headings,
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
       features: body.features, showSiteName: true, meta,
-      afterArticle: afterArticle + backlinkSection(backlinks) + relatedSection(related) + previewHtml,
+      ...(backlinkGraph ? { extraStyle: graphStyles } : {}),
+      afterArticle: afterArticle + backlinkGraph + backlinkSection(backlinks) + relatedSection(related) + previewHtml,
     }));
   });
 }
