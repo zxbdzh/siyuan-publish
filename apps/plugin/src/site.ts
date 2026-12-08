@@ -1,4 +1,4 @@
-import { parseUrl, type PublishTransport } from './publish-transport.js';
+import { parseUrl, publishOrigin, type PublishTransport } from './publish-transport.js';
 import { postAliasSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError, pluginError } from './message-error.js';
@@ -11,7 +11,7 @@ const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
 const localHosts = ['localhost', '127.0.0.1', '[::1]'];
 function isSiteOrigin(value: string): boolean {
   const url = parseUrl(value);
-  return !!url && url.origin === value && !url.username && !url.password &&
+  return !!url && publishOrigin(url) === value && !url.username && !url.password &&
     (url.protocol === 'https:' || (url.protocol === 'http:' && localHosts.includes(url.hostname)));
 }
 export type Device = { deviceId: string; deviceToken: string };
@@ -74,7 +74,7 @@ export class PublishSite {
       throw new PluginMessageError('errorSiteAddressInvalid', undefined,
         '请输入发布站的 HTTPS 根地址（本机测试可用 HTTP）。');
     }
-    this.origin = site.origin;
+    this.origin = publishOrigin(site);
   }
 
   async testConnection(): Promise<void> {
@@ -161,6 +161,34 @@ export class PublishSite {
           ...(change === 'title' || change === 'content' || change === 'address' || change === 'multiple' ? { change } : {}) };
       }),
       withdrawn: withdrawn.map((entry: unknown) => this.parsePreviewEntry(entry)) };
+  }
+
+  async previewAutomaticPost(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>) {
+    const { epoch, baselines, added, modified } = await this.request('/api/publish/preview?automatic=1', {
+      method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+      body: JSON.stringify({ target, documents }),
+    });
+    // 旧站会忽略 automatic 并返回手动预览，缺少逐篇基线时绝不能继续提交。
+    if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0 ||
+        !Array.isArray(baselines) || !Array.isArray(added) || !Array.isArray(modified)) throw new SiteError('INVALID_RESPONSE');
+    const newPosts = new Set(added.map((entry: unknown) => this.parsePreviewEntry(entry).documentId));
+    const changedPosts = new Set(modified.map((entry: unknown) => this.parsePreviewEntry(entry).documentId));
+    const allowed = new Set(documents.map(({ documentId }) => documentId));
+    const seen = new Set<string>();
+    const revisions = new Map<string, string | null>();
+    for (const entry of baselines) {
+      const { documentId, expectedRevisionId } = (entry ?? {}) as Record<string, unknown>;
+      if (typeof documentId !== 'string' || !allowed.has(documentId) || seen.has(documentId) ||
+          (expectedRevisionId !== null && (typeof expectedRevisionId !== 'string' || !uuidPattern.test(expectedRevisionId)))) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+      seen.add(documentId);
+      // 已有文章移动后也可能被预览列为新增，仍须沿用站点给出的旧版本。
+      if (newPosts.has(documentId) || (changedPosts.has(documentId) && expectedRevisionId !== null)) {
+        revisions.set(documentId, expectedRevisionId);
+      }
+    }
+    return { epoch, revisions };
   }
 
   private parsePreviewEntry(entry: unknown): PreviewEntry {
@@ -276,7 +304,7 @@ export class PublishSite {
 
   private parseShareUrl(value: unknown, origins: string[] = [this.origin], base = this.origin): string {
     const link = typeof value === 'string' ? parseUrl(value, base) : undefined;
-    if (!link || !origins.includes(link.origin) || !/^\/p\/[\w-]{22}$/.test(link.pathname) ||
+    if (!link || !origins.includes(publishOrigin(link)) || !/^\/p\/[\w-]{22}$/.test(link.pathname) ||
         link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
     return link.href;
   }
@@ -303,7 +331,7 @@ export class PublishSite {
       typeof notebookId !== 'string' || !notebookId || typeof title !== 'string' ||
       !['active', 'expired', 'revoked', 'withdrawn'].includes(status as string) ||
       !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0 ||
-      !link || !allowedOrigins.includes(link.origin) || !(
+      !link || !allowedOrigins.includes(publishOrigin(link)) || !(
         (kind === 'share' && /^\/p\/[\w-]{22}$/.test(link.pathname)) ||
         (kind === 'post' && /^\/blog\/[^/]+$/.test(link.pathname))) ||
       link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
@@ -371,7 +399,7 @@ export class PublishSite {
         const link = typeof url === 'string' ? parseUrl(url, this.origin) : undefined;
         if (typeof documentId !== 'string' || typeof alias !== 'string' || !postAliasSchema.safeParse(alias).success ||
             (hasBody !== undefined && typeof hasBody !== 'boolean') ||
-            link?.origin !== this.origin || link.pathname !== `/blog/${encodeURIComponent(alias)}` ||
+            !link || publishOrigin(link) !== this.origin || link.pathname !== `/blog/${encodeURIComponent(alias)}` ||
             link.username || link.password || link.search || link.hash) throw new SiteError('INVALID_RESPONSE');
         return { documentId, alias, url: link.href, ...(typeof hasBody === 'boolean' ? { hasBody } : {}) };
       });

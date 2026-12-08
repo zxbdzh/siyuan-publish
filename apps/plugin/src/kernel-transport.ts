@@ -1,5 +1,5 @@
 import { pluginError } from './message-error.js';
-import { parseUrl, type PublishResponse, type PublishTransport } from './publish-transport.js';
+import { parseUrl, publishOrigin, type PublishResponse, type PublishTransport } from './publish-transport.js';
 
 type KernelFetch = (path: string, options?: RequestInit) => Promise<Omit<PublishResponse, 'headers'> & {
   headers: Record<string, string>;
@@ -19,8 +19,7 @@ export function createKernelTransport(localFetch: KernelFetch, origin: string): 
     }
 
     const remote = parseUrl(url);
-    // 思源 3.8.12 的 URL.origin 会漏掉自定义端口，改用完整 host 校验绑定地址。
-    if (!remote || `${remote.protocol}//${remote.host}` !== origin || remote.username || remote.password) {
+    if (!remote || publishOrigin(remote) !== origin || remote.username || remote.password) {
       throw pluginError('errorSiyuanProxyRequestInvalid', '后台请求必须发往绑定的发布站。');
     }
     const headers = Object.fromEntries(Object.entries(options?.headers ?? {}).filter(([name]) =>

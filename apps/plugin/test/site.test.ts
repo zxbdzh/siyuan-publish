@@ -230,6 +230,34 @@ it('用同一份批次清单预览新增、修改、撤下，并发送设备鉴�
   expect(JSON.parse(options?.body as string).documents[0].htmlPath).toBe(`docs/${entry.documentId}.html`);
 });
 
+it('自动预览只返回有明确版本基线的变化，旧站响应不允许自动发布', async () => {
+  const source = { documentId: entry.documentId, notebookId: 'notebook', title: entry.title,
+    hpath: '/笔记', html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1760000000000 };
+  const pausedId = '20260101000000-paused1';
+  const newId = '20260101000000-newdoc1';
+  const documents = [source, { ...source, documentId: newId }, { ...source, documentId: pausedId }]
+    .map((doc, siblingOrder) => ({ ...doc, treePath: `/${doc.documentId}`, siblingOrder }));
+  const { manifest } = await preparePostBatch(documents,
+    { documentId: entry.documentId, notebookId: 'notebook', hpath: '/', path: '/' }, device);
+  const data = { epoch: 3, added: [{ ...entry, documentId: newId }],
+    modified: [entry, { ...entry, documentId: pausedId }] };
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { ...data, baselines: [
+      { documentId: entry.documentId, expectedRevisionId: deviceId }, { documentId: newId, expectedRevisionId: null },
+    ] } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { ...data, baselines: [
+      { documentId: entry.documentId, expectedRevisionId: null },
+    ] } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data }));
+  const origin = 'http://127.0.0.1:18968';
+  const site = new PublishSite(origin, transport);
+  expect(await site.previewAutomaticPost(device, manifest)).toEqual({ epoch: 3,
+    revisions: new Map<string, string | null>([[entry.documentId, deviceId], [newId, null]]) });
+  expect(transport.mock.calls[0]![0]).toBe(`${origin}/api/publish/preview?automatic=1`);
+  expect((await site.previewAutomaticPost(device, manifest)).revisions.size).toBe(0);
+  await expect(site.previewAutomaticPost(device, manifest)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
+
 it('空批次与无差异响应也能用于接管预览', async () => {
   const result = { epoch: 0, added: [], modified: [], withdrawn: [] };
   const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: result }));
