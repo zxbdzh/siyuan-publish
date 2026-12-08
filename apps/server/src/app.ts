@@ -20,6 +20,7 @@ import { registerDeviceAuthRoutes } from './http/device-auth.js';
 import { registerPublishJobRoutes } from './http/publish-jobs.js';
 import { registerPublishPreviewRoutes } from './http/publish-preview.js';
 import { registerHistoryRoutes } from './publish/history.js';
+import { registerGraphRoutes } from './http/graph.js';
 import { registerPostRoutes } from './http/posts.js';
 import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
@@ -165,6 +166,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     // 分域时分享页的「返回首页」指向博客主域；单域名时保持相对路径。
     options.config.siteUrl ? new URL('/', options.config.siteUrl).href : '/');
   registerPostRoutes(app, options.db, page, options.config);
+  registerGraphRoutes(app, options.db, options.config);
   registerHistoryRoutes(app, options.db, authorAuth, page);
   registerStaticRoutes(app, options.config.dataDir);
 

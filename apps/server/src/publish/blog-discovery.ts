@@ -6,7 +6,7 @@ export type BlogArticle = { alias: string; title: string };
 type DirectoryEntry = {
   documentId: string; title: string; treePath: string | null; hpath: string; siblingOrder: number | null; hasBody: number;
 };
-type BlogEntry = BlogArticle & DirectoryEntry & {
+export type BlogEntry = BlogArticle & DirectoryEntry & {
   publicationId: string; notebookId: string; indexable: number; publishedAt: number | null; updatedAt: number | null;
   summary: string;
 };
@@ -85,6 +85,8 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
     AND po.publication_id = ?`);
   const entryByDocument = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1
     AND d.id = ?`);
+  const entryByAlias = db.prepare(`SELECT ${entryColumns} ${liveBlogPost} AND po.discoverable = 1
+    AND po.alias = ?`);
   const listTags = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
     WHERE pt.publication_id = ? ORDER BY t.name`);
   // 列表页一次取回全部标签；按文章逐篇查询在 1 万篇时是 1 万次 SQL，会明显拖慢标签和归档页。
@@ -105,6 +107,7 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
     recent: (limit: number) => listRecent.all(limit) as BlogEntry[],
     entryByPublication: (id: string) => entryByPublication.get(id) as BlogEntry | undefined,
     entryByDocument: (id: string) => entryByDocument.get(id) as BlogEntry | undefined,
+    entryByAlias: (alias: string) => entryByAlias.get(alias) as BlogEntry | undefined,
     coveredBy,
     tags: (entry: BlogEntry): string[] => publicTags.length
       ? (listTags.pluck().all(entry.publicationId) as string[]).filter(isPublicTag) : [],

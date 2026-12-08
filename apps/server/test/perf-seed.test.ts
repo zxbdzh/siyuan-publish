@@ -56,3 +56,30 @@ it('合成文章可以走真实的首页、文章、搜索、标签和归档查�
     await app.close();
   }
 });
+
+it('一万篇文章下关系图首屏仍受节点上限约束，响应不随总量线性增长', async () => {
+  seedSyntheticBlog({ db, count: 10_000 });
+  // 链式引用：每篇引用上一篇的文档 ID，造出一万条真实边供端点查询。
+  const rows = db.prepare(`SELECT p.id AS id, p.document_id AS documentId FROM publications p
+    WHERE p.kind = 'post' ORDER BY p.rowid`).all() as Array<{ id: string; documentId: string }>;
+  const addRef = db.prepare('INSERT OR IGNORE INTO post_refs (source_publication_id, ref_id) VALUES (?, ?)');
+  db.transaction(() => {
+    for (let index = 1; index < rows.length; index += 1) addRef.run(rows[index]!.id, rows[index - 1]!.documentId);
+  })();
+
+  const app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  try {
+    const started = performance.now();
+    const response = await app.inject('/api/graph?recent=20');
+    const elapsed = performance.now() - started;
+    expect(response.statusCode).toBe(200);
+    const graph = response.json() as { nodes: Array<{ id: string }>; links: unknown[] };
+    // 首屏只画最近 20 篇及其一跳邻居，不会退回成整站节点列表。
+    expect(graph.nodes.length).toBeLessThanOrEqual(40);
+    expect(graph.links.length).toBeGreaterThan(0);
+    // 一万篇下仍在毫秒量级；上限放到一秒，给慢机器留余量。
+    expect(elapsed).toBeLessThan(1_000);
+  } finally {
+    await app.close();
+  }
+}, 60_000);

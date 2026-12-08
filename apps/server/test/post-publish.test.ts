@@ -1018,3 +1018,45 @@ it('已发布列表不把没有正文的父文档算作可访问记录', async (
   expect(await list('active')).not.toContainEqual(expect.objectContaining({ documentId: childId }));
   expect(await list('history')).toContainEqual(expect.objectContaining({ documentId: childId, status: 'withdrawn' }));
 });
+
+it('关系图只输出公开文章之间的引用，未发布的一端整体消失', async () => {
+  root('graph', `/${rootId}`, '技术笔记', 0);
+  const blockB = '20261203130000-graphb1';
+  const blockC = '20261203130001-graphc1';
+  await publish([
+    // 首篇同时引用 B 和 C 的块。
+    { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0,
+      body: `<p>参见 <span data-type="block-ref" data-ref-id="${blockB}">B</span>`
+        + `<span data-type="block-ref" data-ref-id="${blockC}">C</span></p>` },
+    { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0,
+      body: `<div data-node-id="${blockB}"><p>B 的块</p></div>` },
+    { ...docs[2]!, treePath: `/${rootId}/${childId}/${grandId}`, siblingOrder: 0,
+      body: `<div data-node-id="${blockC}"><p>C 的块</p></div>` },
+  ]);
+  // C 回到草稿：它的节点和指向它的边都必须一起消失。
+  db.prepare("UPDATE posts SET status = 'draft' WHERE alias = ?").run(grandId);
+  const publicationOf = (alias: string) =>
+    db.prepare('SELECT publication_id FROM posts WHERE alias = ?').pluck().get(alias) as string;
+  const [a, b, c] = [publicationOf(rootId), publicationOf(childId), publicationOf(grandId)];
+
+  const response = await app.inject('/api/graph?recent=10');
+  expect(response.statusCode).toBe(200);
+  const graph = response.json() as { nodes: Array<{ id: string; title: string; url: string }>;
+    links: Array<{ source: string; target: string }> };
+  expect(graph.nodes.map((node) => node.id).sort()).toEqual([a, b].sort());
+  expect(graph.links).toEqual([{ source: a, target: b }]);
+  expect(graph.nodes.find((node) => node.id === b)?.url).toBe(`/blog/${childId}`);
+  // C 的版本 ID、标题和别名都不能出现在响应的任何字段里。
+  expect(response.body).not.toContain(c);
+  expect(response.body).not.toContain(docs[2]!.title);
+
+  // 局部请求从任意一端出发都得到同一张子图。
+  for (const alias of [rootId, childId]) {
+    const local = await app.inject(`/api/graph/${alias}`);
+    expect(local.statusCode).toBe(200);
+    expect((local.json() as typeof graph).nodes.map((node) => node.id).sort()).toEqual([a, b].sort());
+  }
+  // 草稿自身和未知地址都不提供局部关系。
+  expect((await app.inject(`/api/graph/${grandId}`)).statusCode).toBe(404);
+  expect((await app.inject('/api/graph/no-such-post')).statusCode).toBe(404);
+});
