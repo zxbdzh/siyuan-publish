@@ -51,13 +51,22 @@ export const articleLightboxScript = `(function(){
   }
   function toggleZoom(x, y) { zoomTo(scale > 1 ? 1 : 2, x, y); }
   function show(index) {
-    current = (index + images.length) % images.length;
+    const target = (index + images.length) % images.length;
+    // 按索引差决定切图方向，首尾环绕时仍与按钮和手势的方向一致。
+    const step = target === current ? 0 : (index > current ? 1 : -1);
+    current = target;
     const image = images[current];
     count.textContent = (current + 1) + ' / ' + images.length;
     preview.alt = image.alt || ('图片 ' + (current + 1));
     preview.src = image.currentSrc || image.src;
     zoomTo(1);
     lastTap = null;
+    if (step) {
+      // 连续同向切图要重加 class 才会重新播放；减少动效时对应的样式不生效。
+      preview.classList.remove('is-sliding-next', 'is-sliding-prev');
+      void preview.offsetWidth;
+      preview.classList.add(step > 0 ? 'is-sliding-next' : 'is-sliding-prev');
+    }
     Array.from(thumbs.children).forEach(function(item, i) {
       item.setAttribute('aria-current', String(i === current));
     });
@@ -69,7 +78,8 @@ export const articleLightboxScript = `(function(){
     item.addEventListener('click', function() { show(index); }); thumbs.append(item);
   });
   function open(index) {
-    trigger = images[index]; show(index);
+    // 打开时就定位到目标图，避免首帧被当成一次切图而播放方向动画。
+    current = index; trigger = images[index]; show(index);
     background = Array.from(document.body.children).filter(function(el) { return el.matches('header, main, footer') && !el.inert; });
     document.body.append(dialog); document.body.classList.add('blog-lightbox-open');
     background.forEach(function(el) { el.inert = true; }); close.focus();

@@ -369,6 +369,15 @@ body.blog-lightbox-open { overflow: hidden; }
 .blog-lightbox-controls button:last-child { margin-inline-start: .25rem; border-inline-start-color: var(--viewer-rule); }
 .blog-lightbox-count { min-inline-size: 5ch; padding-inline: .5rem; color: #d3d4d0; text-align: center;
   white-space: nowrap; font: .78rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+/* 开关与切图只给方向感明确的短反馈；减少动效时不定义动画，直接呈现。 */
+@media (prefers-reduced-motion: no-preference) {
+  .blog-lightbox { animation: lightbox-in .14s ease-out both; }
+  .blog-lightbox-stage > img.is-sliding-next { animation: lightbox-next .16s ease-out both; }
+  .blog-lightbox-stage > img.is-sliding-prev { animation: lightbox-prev .16s ease-out both; }
+}
+@keyframes lightbox-in { from { opacity: 0; } }
+@keyframes lightbox-next { from { opacity: .35; translate: 1.25rem 0; } }
+@keyframes lightbox-prev { from { opacity: .35; translate: -1.25rem 0; } }
 .blog-lightbox button svg, .blog-article-body .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* 工具栏占独立一行，语言标签与复制按钮共享底线；反馈预留宽度，状态变化不挤动代码。 */
@@ -573,6 +582,14 @@ body.blog-lightbox-open { overflow: hidden; }
   .blog-page .av-view table.av-grid :is(th, td) { padding: .5rem .6rem; }
 }
 @media (max-width: 24rem) { .cover-books { display: none; } .blog-bar { flex-wrap: wrap; } }
+/* 首屏只入场一次：首页轻微上移，分类页只淡入；放在列表外层，条目仍整块出现。 */
+@media (prefers-reduced-motion: no-preference) {
+  .blog-home-page .blog-main > * { animation: blog-enter .34s cubic-bezier(.2, .7, .3, 1) both; }
+  .blog-home-page .blog-main > :nth-child(2) { animation-delay: .05s; }
+  .blog-directory-page .blog-main > * { animation: blog-enter-light .22s ease-out both; }
+}
+@keyframes blog-enter { from { opacity: 0; transform: translateY(.5rem); } }
+@keyframes blog-enter-light { from { opacity: 0; } }
 `.trim();
 
 // 只给带正文的阅读页追加覆盖，博客首页也可嵌入正文，但沿用自己的版式。
