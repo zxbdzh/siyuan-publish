@@ -297,5 +297,8 @@
   "blogStageResult": "查询发布结果",
   "errorOperationFailed": "操作未完成，请重试。",
   "unnamedDocument": "未命名文档",
-  "untitledDocument": "无标题"
+  "untitledDocument": "无标题",
+  "whatsNew": "更新日志",
+  "whatsNewClose": "知道了",
+  "changelogLocale": "zh_CN"
 }

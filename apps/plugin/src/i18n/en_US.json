@@ -297,5 +297,8 @@
   "blogStageResult": "Check publishing result",
   "errorOperationFailed": "The operation could not be completed. Please try again.",
   "unnamedDocument": "Untitled document",
-  "untitledDocument": "Untitled"
+  "untitledDocument": "Untitled",
+  "whatsNew": "Release notes",
+  "whatsNewClose": "Got it",
+  "changelogLocale": "en_US"
 }

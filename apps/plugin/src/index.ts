@@ -5,6 +5,7 @@ import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, fetchDrafts, scanBlogTree } from './blog-tree.js';
 import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
+import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { PublishSite, SiteError, type Device, type DocumentShare, type Pairing, type PublishRecord } from './site.js';
 import { exportDocument, exportSelectedShareDocuments, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
@@ -16,6 +17,9 @@ const labelKey = 'publish-current-document';
 // esbuild 构建时注入默认站点；测试环境没有该常量时回退为空字符串。
 declare const __DEFAULT_SITE__: string;
 const defaultSite = typeof __DEFAULT_SITE__ === 'string' ? __DEFAULT_SITE__ : '';
+// 版本号由构建注入，保证更新提示比对的是包里的真实版本；测试环境没有该常量时回退为空。
+declare const __PLUGIN_VERSION__: string;
+const pluginVersion = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION__ : '';
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
@@ -29,6 +33,7 @@ const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
       <button class="b3-button b3-button--outline" data-home-action="share" type="button">${t('shareLink')}</button>
       <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${t('publishBlogCurrent')}</button>
       <button class="b3-button b3-button--outline" data-home-action="published" type="button">${t('published')}</button>
+      <button class="b3-button b3-button--outline" data-home-changelog type="button">${t('whatsNew')}</button>
     </nav>
     <p class="syp-status" data-home-status role="status"></p>
     <button class="b3-button b3-button--text" data-home-settings type="button">${t('publishSettings')}</button>
@@ -236,6 +241,7 @@ export default class SiyuanPublish extends Plugin {
         } });
       read();
     });
+    this.announceChangelog();
   }
 
   onunload() {
@@ -344,6 +350,30 @@ export default class SiyuanPublish extends Plugin {
       button.onclick = () => this.onHomeAction(button.dataset.homeAction as PublishHomeAction, target);
     }
     root.querySelector<HTMLButtonElement>('[data-home-settings]')!.onclick = () => this.switchDialog(() => this.open());
+    root.querySelector<HTMLButtonElement>('[data-home-changelog]')!.onclick =
+      () => this.switchDialog(() => this.openChangelog(changelog));
+  }
+
+  /** 升级后第一次打开时提示本次更新；首次安装只记下版本，不打扰。 */
+  private announceChangelog() {
+    const lastSeen = localStorage.getItem(changelogReadKey);
+    const entries = newEntries(changelog, pluginVersion, lastSeen ?? undefined);
+    localStorage.setItem(changelogReadKey, pluginVersion);
+    if (entries.length) this.openChangelog(entries);
+  }
+
+  /** 升级提示和首页入口共用一份列表；条目是插件自带文案，不拼接站点返回的内容。 */
+  private openChangelog(entries: ChangelogEntry[]) {
+    const locale = this.t('changelogLocale') === 'zh_CN' ? 'zh_CN' : 'en_US';
+    const body = entries.map((entry) => `<section class="syp-section syp-changelog-version">
+      <h3>${entry.version}</h3>
+      <ul>${entry[locale].map((line) => `<li>${line}</li>`).join('')}</ul>
+    </section>`).join('');
+    const dialog = new Dialog({ title: this.t('whatsNew'), width: 'min(560px, 92vw)',
+      content: `<div class="syp-dialog syp-changelog">${body}
+        <div class="syp-actions"><button class="b3-button" data-whats-new-close type="button">${this.t('whatsNewClose')}</button></div>
+      </div>` });
+    dialog.element.querySelector<HTMLButtonElement>('[data-whats-new-close]')!.onclick = () => dialog.destroy();
   }
 
   private documentShares(documentId: string) {
