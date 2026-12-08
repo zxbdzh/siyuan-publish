@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
-import { MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
+import { AUTO_POST_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
 import type { Device } from './site.js';
 import { SiteError } from './site.js';
 import type { SourceDocument } from './siyuan-document.js';
@@ -74,6 +74,22 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
   return { jobId, form, manifest: manifest.data };
 }
 
+/** 复用已经预览过的单篇正文和附件，后台只替换任务协议及其逐篇基线。 */
+export function prepareAutomaticPost(batch: PreparedShare & { manifest: PublishManifest },
+  preview: { epoch: number; revisions: ReadonlyMap<string, string | null> }) {
+  const [document] = batch.manifest.documents;
+  if (!document || batch.manifest.documents.length !== 1) throw new SiteError('INVALID_MANIFEST');
+  const expectedRevisionId = preview.revisions.get(document.documentId);
+  // 缺失表示站点未授权这篇；null 才是站点明确确认的首次发布。
+  if (expectedRevisionId === undefined) return undefined;
+  const parsed = publishManifestSchema.safeParse({ ...batch.manifest, protocol: AUTO_POST_PROTOCOL_VERSION,
+    deviceEpoch: preview.epoch, documents: [{ ...document, expectedRevisionId }] });
+  if (!parsed.success) throw new SiteError('INVALID_MANIFEST');
+  const json = JSON.stringify(parsed.data);
+  if (new Blob([json]).size > 1024 * 1024) throw new SiteError('UPLOAD_TOO_LARGE');
+  batch.form.set('manifest', json);
+  return { ...batch, manifest: parsed.data };
+}
 export type PostBatchTarget = { documentId: string; notebookId: string; hpath: string; path?: string; single?: boolean;
   /** 作者为该文档手动指定的文章地址；整棵树只有当前文档生效。 */
   alias?: string };

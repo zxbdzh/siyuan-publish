@@ -247,6 +247,33 @@ type ShareBudget = { files: number; bytes: number };
 const tooManyShareFiles = () => pluginError('shareTooManyFiles', '一次分享最多上传 {limit} 个文件（含正文和附件）。', { limit: MAX_PUBLISH_FILES });
 const shareTooLarge = () => pluginError('shareTooLarge', '本次分享的正文和附件超过 48 MiB。');
 
+/** 预览可能已把动态块渲染成普通 HTML，后台必须检查落盘源文档。 */
+export async function readAutomaticSource(documentId: string, notebookId: string, path: string, transport: PublishTransport) {
+  if (!siyuanId.test(notebookId) || !siyuanId.test(documentId) || !path.startsWith('/') ||
+      !path.endsWith(`/${documentId}.sy`) || !path.slice(1, -3).split('/').every((part) => siyuanId.test(part))) {
+    throw pluginError('errorSiyuanDocumentPathInvalid', '思源未返回有效的文档路径。');
+  }
+  const response = await transport('/api/file/getFile', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: `/data/${notebookId}${path}` }), signal: AbortSignal.timeout(30_000) });
+  if (response.status !== 200) {
+    cancelBody(response.body);
+    throw pluginError('errorSiyuanDocumentTreeReadFailed', '思源未能读取源文档。');
+  }
+  const raw = await new Blob(await readChunks(response, maxPreview, 'errorSiyuanPreviewTooLarge', '思源源文档超过大小上限。')).text();
+  const document = JSON.parse(raw) as { ID?: unknown; Type?: unknown; Children?: unknown } | null;
+  if (document?.ID !== documentId || document.Type !== 'NodeDocument') {
+    throw pluginError('errorSiyuanDocumentPreviewInvalid', '思源未返回有效的根文档。');
+  }
+  const nodes: unknown[] = [document];
+  while (nodes.length) {
+    const node = nodes.pop() as { Type?: unknown; Children?: unknown } | null;
+    // shortcut: 当前无法比对动态块的已确认行和字段，等结构化快照接入后再允许自动更新这类整篇。
+    if (node?.Type === 'NodeBlockQueryEmbed' || node?.Type === 'NodeAttributeView') return undefined;
+    if (Array.isArray(node?.Children)) for (const child of node.Children) nodes.push(child);
+  }
+  return raw;
+}
+
 export async function exportDocument(documentId: string, notebookId: string, transport: PublishTransport = fetch,
   blog = false, untitledTitle = '无标题', budget?: ShareBudget): Promise<SourceDocument> {
   const id = { id: documentId };
