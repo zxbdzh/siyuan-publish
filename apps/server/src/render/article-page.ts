@@ -24,6 +24,8 @@ export type ArticlePageOptions = {
   showSiteName?: boolean;
   unavailableText?: string;
   shareDirectory?: string;
+  /** 分享页：单篇也显示本文目录，右栏和正文并排。 */
+  sharePage?: boolean;
   shareUnlock?: string;
   /** 分享页「返回首页」的目标；独立分享域名下指向博客主域，缺省为站内根路径。 */
   homeHref?: string;
@@ -781,9 +783,10 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const merged = options.html !== null && (!blog || article) ? mergeArticleTitle(options.html, options.title) : undefined;
   // 目录与文内链接继续使用原 id，合并后唯一的跳转目标是页标题。
   const titleHeading = `<h1 class="article-title"${merged?.id ? ` id="${escapeHtml(merged.id)}"` : ''}>${title}</h1>`;
-  // 多篇分享的右栏同时放文档树和本文目录；单篇分享维持单列，不额外占宽。
-  const toc = (article || options.shareDirectory) && options.headings
-    ? tocSection(options.headings, options.shareDirectory ? '本文目录' : '目录') : '';
+  const sharePage = options.sharePage === true;
+  // 分享页（单篇或多篇）都显示本文目录；博客文章沿用原标题。
+  const toc = (article || sharePage) && options.headings
+    ? tocSection(options.headings, article ? '目录' : '本文目录') : '';
   // 图片灯箱与博客代码复制分开挂载；分享页只使用本次渲染的 article 正文。
   const hasImages = Boolean(options.html && /<img\b/i.test(options.html));
   const copyTools = article && options.html && options.html.includes('code-block');
@@ -842,6 +845,11 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   ${options.afterArticle ?? ''}</article>
   <div class="share-side">${toc}${options.shareDirectory}</div>
 </main>`
+    : sharePage && toc ? `<main class="article-wrap share-reading">
+  <article>${titleHeading}${articleContent}
+  ${options.afterArticle ?? ''}</article>
+  <div class="share-side">${toc}</div>
+</main>`
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
   ${blog ? blogHeader(blog, titleHeading) : titleHeading}
   ${toc}
@@ -865,7 +873,7 @@ ${head}
 <style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
-<body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${options.shareDirectory ? ' reader-share-page' : ''}`}">
+<body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${sharePage ? ' reader-share-page' : ''}`}">
 ${textureLayer}${bar}
 ${main}
 ${blog ? `<footer class="blog-foot"><span>${name}</span><a href="${blog.section === 'home' ? '/auth/github' : '/'}">${blog.section === 'home' ? '作者登录' : '返回首页'}</a></footer>` : ''}

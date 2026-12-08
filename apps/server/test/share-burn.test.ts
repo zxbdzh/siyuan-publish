@@ -210,7 +210,7 @@ it('没有勾选的分享照旧直接可读', async () => {
   expect(page.body).not.toContain('查看并焚毁');
 });
 
-it('多篇分享在右栏同时给出本文目录，单篇不额外占栏', async () => {
+it('多篇分享在右栏同时给出本文目录', async () => {
   const multi = await app.inject((await publishShare({ visibility: 'link' }, 'tree')).path);
   const $ = load(multi.body);
   expect($('nav[aria-label="分享文档"]').length).toBe(1);
@@ -218,9 +218,18 @@ it('多篇分享在右栏同时给出本文目录，单篇不额外占栏', asyn
   expect($('nav.blog-toc summary').text()).toContain('本文目录');
   // 标题顺序与层级来自正文锚点，和文档树互不影响。
   expect($('nav.blog-toc a').map((_, a) => $(a).text()).get()).toEqual(['路线', '第一站']);
-  // 单篇分享保持单列，不因为正文有标题就多出一栏。
+});
+
+it('单篇分享也给本文目录，标题不足两节时不占栏', async () => {
   const single = await app.inject((await publishShare({ visibility: 'link' })).path);
-  expect(load(single.body)('nav.blog-toc').length).toBe(0);
+  const $ = load(single.body);
+  expect($('nav.blog-toc').length).toBe(1);
+  expect($('.share-side nav.blog-toc').length).toBe(1);
+  expect($('nav[aria-label="分享文档"]').length).toBe(0);
+  // 子文档没有标题，目录块不出现，正文仍按单列排。
+  const tree = await publishShare({ visibility: 'link' }, 'tree');
+  const child = await app.inject(`${tree.path}?doc=${childId}`);
+  expect(load(child.body)('nav.blog-toc').length).toBe(0);
 });
 
 it('阅读窗口结束后清掉正文与附件，旧链接仍显示已焚毁', async () => {

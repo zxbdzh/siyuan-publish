@@ -184,7 +184,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       }).join('')}</ul></details></nav>` : '';
     const body = prepareArticleHtml(document.html, { share: shortId });
     return reply.send(renderArticlePage({
-      title: document.title, html: body.html, features: body.features, headings: body.headings, nonce, ...page, homeHref,
+      title: document.title, html: body.html, features: body.features, headings: body.headings, sharePage: true, nonce, ...page, homeHref,
       ...(navigation ? { shareDirectory: navigation } : {}),
     }));
   });
