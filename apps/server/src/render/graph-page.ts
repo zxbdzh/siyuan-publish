@@ -75,11 +75,20 @@ export const graphScript = `(function(){
   }
   function resize(){
     var dpr=Math.min(window.devicePixelRatio||1,2);
+    var prevW=W,prevH=H;
     W=canvas.clientWidth||stage.clientWidth||320; H=canvas.clientHeight||360;
     canvas.width=Math.round(W*dpr); canvas.height=Math.round(H*dpr);
-    ctx.setTransform(dpr,0,0,dpr,0,0); draw();
-    // 尺寸变了要重新舒展，否则节点还停在旧画布的范围里。
-    if(nodes.length) reheat(Math.min(W,H)*0.08);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    if(prevW&&prevH&&nodes.length){
+      // 手机地址栏收放会让高度小幅变化，这时只按比例挪动，重新布局会让图当场抖一下。
+      var sx=W/prevW,sy=H/prevH;
+      if(Math.abs(sx-1)<0.25&&Math.abs(sy-1)<0.25){
+        for(var i=0;i<nodes.length;i++){ nodes[i].x*=sx; nodes[i].y*=sy; }
+      }else{
+        reheat(Math.min(W,H)*0.06);
+      }
+    }
+    draw();
   }
   function screen(e){
     var r=canvas.getBoundingClientRect();
@@ -127,7 +136,7 @@ export const graphScript = `(function(){
   // Fruchterman-Reingold：每轮算位移再限幅，最后按温度收敛。
   // 用速度积分会在节点少时被向心力压在中间，节点多时又抖，位移法两头都稳。
   var temp=0;
-  function reheat(t){ temp=Math.max(temp,t||Math.min(W,H)*0.12); kick(); }
+  function reheat(t){ temp=Math.max(temp,t||Math.min(W,H)*0.08); kick(); }
   function tick(){
     var i,j,a,b,dx,dy,d,f,n=nodes.length;
     if(!n) return 0;
@@ -161,7 +170,7 @@ export const graphScript = `(function(){
       a.x=Math.min(Math.max(a.x,pad+30),W-pad-30);
       a.y=Math.min(Math.max(a.y,pad),H-pad-18);
     }
-    temp*=0.97;
+    temp*=0.94;
     return temp;
   }
   function draw(){
