@@ -54,7 +54,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
           const expectedRevisionId = getAutoPostBaseline(db, target, doc);
           return expectedRevisionId === undefined ? [] : [{ documentId: doc.documentId, expectedRevisionId }];
         });
-        return ok(request, { epoch, ...computePostDiff(db, target, documents, false), baselines });
+        return ok(request, { epoch, ...computePostDiff(db, target, documents, false, true), baselines });
       }
       return ok(request, { epoch, ...computePostDiff(db, target, documents, withdraw.data !== '0') });
     });

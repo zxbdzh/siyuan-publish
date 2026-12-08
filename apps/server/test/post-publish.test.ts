@@ -781,6 +781,13 @@ it('自动博客更新沿用预览版本，保留同目录其余文章，并尊�
   expect(response.statusCode).toBe(200);
   const baseline = response.json().data.baselines[0];
   expect(baseline).toEqual({ documentId: rootId, expectedRevisionId: revisionIds(rootId)[0] });
+  for (const metadata of [{ siblingOrder: 1 }, { hpath: '/重命名的路径' }, { titleImage: 'assets/cover.png' }]) {
+    const metadataOnly = manifest([{ ...parent, ...metadata }], { treePath: parent.treePath });
+    const metadataPreview = await app.inject({ method: 'POST', url: '/api/publish/preview?automatic=1',
+      headers: { authorization: device.authorization }, payload: { target: metadataOnly.target, documents: metadataOnly.documents } });
+    expect(metadataPreview.json().data.modified).toEqual([expect.objectContaining({ documentId: rootId })]);
+    expect((await previewManifest(metadataOnly)).json().data.modified).toEqual([]);
+  }
   const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
     documents: [{ ...batch.documents[0], expectedRevisionId: baseline.expectedRevisionId }] });
   expect((await upload(automatic)).statusCode).toBe(202);

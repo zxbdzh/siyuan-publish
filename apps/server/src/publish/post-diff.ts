@@ -26,7 +26,7 @@ export type PostDiffItem = { documentId: string; title: string; alias: string; c
   change?: 'title' | 'content' | 'address' | 'multiple' };
 export type PostDiff = { firstPublish: boolean; added: PostDiffItem[]; modified: PostDiffItem[]; withdrawn: PostDiffItem[] };
 type CurrentPost = { documentId: string; alias: string; hpath: string; treePath: string | null;
-  title: string; revisionDigest: string };
+  title: string; revisionDigest: string; siblingOrder: number | null; titleImage: string | null };
 
 /** 批次撤下与接管预览共用同一判定，避免两边对“是否在根范围内”给出不同答案。 */
 export function isPostInScope(row: Pick<CurrentPost, 'documentId' | 'hpath' | 'treePath'>,
@@ -45,9 +45,10 @@ export function isPostInScope(row: Pick<CurrentPost, 'documentId' | 'hpath' | 't
  * restoreWithdrawn 与提交侧的 no-withdraw 相反：两者必须同源，预览才不会多报或少报恢复。
  */
 export function computePostDiff(db: AppDatabase, target: PublishTarget,
-  documents: PublishPreview['documents'], restoreWithdrawn = true): PostDiff {
+  documents: PublishPreview['documents'], restoreWithdrawn = true, compareMetadata = false): PostDiff {
   const rows = db.prepare(`SELECT d.id AS documentId, po.alias, COALESCE(po.hpath, d.hpath) AS hpath,
-      po.tree_path AS treePath, r.title, r.digest AS revisionDigest
+      po.tree_path AS treePath, po.sibling_order AS siblingOrder, r.title, r.digest AS revisionDigest,
+      r.title_image AS titleImage
     FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
     JOIN documents d ON d.id = p.document_id
     JOIN revisions r ON r.id = p.current_revision_id
@@ -73,11 +74,15 @@ export function computePostDiff(db: AppDatabase, target: PublishTarget,
     const alias = doc.alias ?? row?.alias ?? doc.documentId;
     if (!row) {
       added.push({ documentId: doc.documentId, title: doc.title, alias });
-    } else if (row.revisionDigest !== postRevisionDigest(doc) || row.alias !== alias) {
+    } else {
+      // 后台只提交有变化的文章，也要识别不产生正文新版本的封面和目录变化。
+      const metadataChanged = compareMetadata && (row.hpath !== doc.hpath || row.treePath !== doc.treePath ||
+        row.siblingOrder !== doc.siblingOrder || row.titleImage !== (doc.titleImage ?? null));
       const titleChanged = row.title !== doc.title;
       const contentChanged = row.revisionDigest !== postRevisionDigest({ ...doc, title: row.title });
       const addressChanged = row.alias !== alias;
-      const change = Number(titleChanged) + Number(contentChanged) + Number(addressChanged) > 1 ? 'multiple'
+      if (!titleChanged && !contentChanged && !addressChanged && !metadataChanged) continue;
+      const change = Number(titleChanged) + Number(contentChanged || metadataChanged) + Number(addressChanged) > 1 ? 'multiple'
         : titleChanged ? 'title' : addressChanged ? 'address' : 'content';
       modified.push({ documentId: doc.documentId, title: doc.title, alias, currentTitle: row.title, change });
     }
