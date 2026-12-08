@@ -116,6 +116,31 @@ it('设备上传后得到分享链接，访客立即可阅读处理后的正文'
   const table = $('main [role="region"][tabindex="0"][aria-label="表格"] table');
   expect(table.find('th[scope="col"]').text()).toBe('日期');
   expect(table.find('td').text()).toBe('周六');
+  // 默认的仅链接分享不输出分享卡（AC2）。
+  expect($('meta[property^="og:"]').length).toBe(0);
+});
+
+it('公开分享输出分享卡，站内封面带分享短码才能匿名取到', async () => {
+  const manifest = { ...fixture(), protocol: 2, access: { visibility: 'public' } };
+  const body = Buffer.from('<p>公开分享正文</p><img src="assets/pixel.png">');
+  manifest.documents[0]!.digest = digest(body);
+  manifest.documents[0]!.summary = '公开分享摘要';
+  expect((await upload(manifest, [{ ...files[0]!, bytes: body }, files[1]!])).statusCode).toBe(202);
+  const result = await finished(manifest.jobId);
+  const path = new URL(result.shareUrl).pathname;
+  const page = await app.inject(path);
+  expect(page.statusCode).toBe(200);
+  const $ = load(page.body);
+  expect($('meta[property="og:title"]').attr('content')).toBe('合成文档');
+  expect($('meta[property="og:description"]').attr('content')).toBe('公开分享摘要');
+  expect($('link[rel="canonical"]').attr('href')).toBe(`https://publish.example.test${path}`);
+
+  const ogImage = $('meta[property="og:image"]').attr('content') ?? '';
+  expect(ogImage).toBe(`https://publish.example.test/assets/${digest(png)}/pixel.png?share=${path.slice(3)}`);
+  const image = new URL(ogImage);
+  const served = await app.inject(image.pathname + image.search);
+  expect(served.statusCode).toBe(200);
+  expect(served.rawPayload).toEqual(png);
 });
 
 it('一条树分享只展示清单中的文档，并校验子文档的读取地址', async () => {
@@ -203,6 +228,8 @@ it('密码保护同时适用于正文与附件，改密和到期会使已解锁�
   const headers = { cookie: `${cookie!.name}=${cookie!.value}` };
   const readable = await app.inject({ url: path, headers });
   expect(readable.body).toContain('受保护的合成正文');
+  // 密码分享即使解锁也不输出分享卡（AC2）。
+  expect(load(readable.body)('meta[property^="og:"]').length).toBe(0);
   const asset = load(readable.body)('article img').attr('src')!;
   expect((await app.inject(asset)).statusCode).toBe(404);
   expect((await app.inject({ url: asset, headers })).rawPayload).toEqual(png);
@@ -934,6 +961,12 @@ it('配置独立分享域名时，分享链接使用分享域，阅读页返回�
   const page = await app.inject(new URL(result.shareUrl).pathname);
   expect(page.statusCode).toBe(200);
   expect(page.body).toContain('href="https://publish.example.test/"');
+  // 公开分享的规范地址跟着分享域走，不能指回博客主域。
+  const openManifest = { ...fixture(), protocol: 2, access: { visibility: 'public' as const } };
+  expect((await upload(openManifest)).statusCode).toBe(202);
+  const openPath = new URL((await finished(openManifest.jobId)).shareUrl).pathname;
+  expect(load((await app.inject(openPath)).body)('link[rel="canonical"]').attr('href'))
+    .toBe(`https://share.example.test${openPath}`);
   // 密码页在分享域提交同源解锁，确认 CSP 与表单仍允许当前域完成解锁。
   const passwordManifest = { ...fixture(), protocol: 2,
     access: { visibility: 'password' as const, password: '合成分享密码' } };

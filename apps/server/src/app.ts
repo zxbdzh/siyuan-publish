@@ -161,7 +161,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     codeDarkTheme: options.config.codeDarkTheme ?? 'base16/dracula',
     siteName: options.config.siteName,
   };
-  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page,
+  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page, options.config,
     // 分域时分享页的「返回首页」指向博客主域；单域名时保持相对路径。
     options.config.siteUrl ? new URL('/', options.config.siteUrl).href : '/');
   registerPostRoutes(app, options.db, page, options.config);

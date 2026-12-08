@@ -5,6 +5,7 @@ import { documentIdSchema, sha256HexSchema, sharePasswordSchema } from '@siyuan-
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
+import type { Config } from '../config.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { escapeHtml, renderArticlePage } from '../render/article-page.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
@@ -38,11 +39,24 @@ function privateResponse(reply: FastifyReply) {
     .header('referrer-policy', 'no-referrer').header('x-content-type-options', 'nosniff');
 }
 
+/**
+ * 公开分享的封面取正文首图。站内资源必须带分享短码，匿名请求才能通过授权；
+ * 外部图片直接可用，相对路径和数据地址一律放弃（R1）。
+ */
+function shareCover(html: string, siteUrl: string | undefined, shortId: string): string | undefined {
+  const src = /<img\b[^>]*\bsrc="([^"]+)"/i.exec(html)?.[1];
+  if (!src) return undefined;
+  if (/^https?:\/\//i.test(src)) return src;
+  return src.startsWith('/') && siteUrl
+    ? `${siteUrl}${src}${src.includes('?') ? '&' : '?'}share=${shortId}` : undefined;
+}
+
 export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string,
-  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext, homeHref = '/') {
+  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext,
+  config: Pick<Config, 'siteUrl' | 'shareUrl' | 'authorName'>, homeHref = '/') {
   const active = db.prepare(`SELECT r.id AS revisionId, p.document_id AS documentId, s.visibility,
     s.password_hash AS passwordHash ${shareRevisions} WHERE ${canReadShare}`);
-  const mainDocument = db.prepare('SELECT title, html FROM revisions WHERE id = ?');
+  const mainDocument = db.prepare('SELECT title, html, summary FROM revisions WHERE id = ?');
   const extraDocument = db.prepare('SELECT title, html FROM share_revision_documents WHERE revision_id = ? AND document_id = ?');
   const directory = db.prepare(`SELECT document_id AS documentId, title, tree_path AS treePath FROM share_revision_documents
     WHERE revision_id = ? ORDER BY position`);
@@ -108,7 +122,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     const selected = !share ? undefined : requested === undefined || requested === share.documentId
       ? mainDocument.get(share.revisionId)
       : documentIdSchema.safeParse(requested).success ? extraDocument.get(share.revisionId, requested) : undefined;
-    const document = selected as { title: string; html: string } | undefined;
+    const document = selected as { title: string; html: string; summary?: string | null } | undefined;
     const nonce = randomBytes(16).toString('base64');
     privateResponse(reply).type('text/html; charset=utf-8').header('content-security-policy', contentSecurityPolicy(nonce));
     if (!share || !document) {
@@ -132,8 +146,19 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
           title="${escapeHtml(entry.title)}"${entry.documentId === (requested ?? share.documentId) ? ' aria-current="page"' : ''}>${escapeHtml(entry.title)}</a></li>`;
       }).join('')}</ul></details></nav>` : '';
     const body = prepareArticleHtml(document.html, { share: shortId });
+    // 只有设为公开的普通分享才输出分享卡；仅链接和密码分享保持无 og 标签（R1、AC2）。
+    // 分域部署时分享页在分享域上，规范地址必须跟着分享域走。
+    const siteUrl = (config.shareUrl ?? config.siteUrl)?.replace(/\/$/, '');
+    const meta = share.visibility !== 'public' ? undefined : {
+      description: document.summary ?? undefined,
+      url: siteUrl ? `${siteUrl}${requested === undefined || requested === share.documentId
+        ? sharePath(shortId) : documentPath(shortId, requested as string)}` : undefined,
+      image: shareCover(document.html, siteUrl, shortId),
+      author: config.authorName ?? page.siteName,
+    };
     return reply.send(renderArticlePage({
       title: document.title, html: body.html, features: body.features, nonce, ...page, homeHref,
+      ...(meta ? { meta } : {}),
       ...(navigation ? { shareDirectory: navigation } : {}),
     }));
   });
