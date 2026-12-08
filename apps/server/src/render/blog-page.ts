@@ -19,9 +19,9 @@ function directoryLinks(links: readonly DirectoryLink[]) {
 }
 
 export function renderBlogTree(nodes: readonly BlogNode[]): string {
-  if (!nodes.length) return '';
+  if (!nodes.length) return emptyListing('这个目录还没有文章。');
   return `<ul class="blog-tree">${nodes.map(({ entry, children }) =>
-    `<li>${entry.hasBody ? articleLink(entry) : `<span>${escapeHtml(entry.title)}</span>`}${renderBlogTree(children)}</li>`).join('')}</ul>`;
+    `<li>${entry.hasBody ? articleLink(entry) : `<span>${escapeHtml(entry.title)}</span>`}${children.length ? renderBlogTree(children) : ''}</li>`).join('')}</ul>`;
 }
 
 type BlogPost = BlogArticle & { summary: string; updatedAt: number | null; tags: string[] };
@@ -34,8 +34,13 @@ function postMeta(post: BlogPost) {
   return time || tags ? `<div class="blog-meta">${time}${tags}</div>` : '';
 }
 
+// 空态只引导回已有入口，不给访客添加作者侧操作。
+function emptyListing(message: string, searching = false) {
+  return `<div class="blog-empty"><p>${escapeHtml(message)}</p><p>${searching ? '试试更短的关键词，或' : '可以'}<a href="/">返回首页</a>${searching ? '浏览最近更新。' : '浏览最近更新，或从站点导航换个方式查找。'}</p></div>`;
+}
+
 export function postListing(posts: readonly BlogPost[], emptyText: string, heading: 'h2' | 'h3' = 'h2') {
-  if (!posts.length) return `<p class="blog-empty">${escapeHtml(emptyText)}</p>`;
+  if (!posts.length) return emptyListing(emptyText);
   const items = posts.map((post) => {
     // 上游可能以标题代替缺失的摘要，不重复占用阅读空间。
     const summary = post.summary && post.summary !== post.title ? `<p>${escapeHtml(post.summary)}</p>` : '';
@@ -51,7 +56,7 @@ export function searchForm(query: string) {
 }
 
 export function searchResults(posts: readonly (BlogPost & { snippet: string })[], query: string) {
-  if (!posts.length) return `<p class="blog-empty">没有找到与「${escapeHtml(query)}」匹配的文章。</p>`;
+  if (!posts.length) return emptyListing(`没有找到与「${query}」匹配的文章。`, true);
   return `<ol class="blog-recent">${posts.map((post) => `<li>
   <h2>${articleLink(post)}</h2><p>${escapeHtml(post.snippet)}</p>${postMeta(post)}</li>`).join('')}</ol>`;
 }
@@ -67,13 +72,13 @@ export function homeListing(links: readonly DirectoryLink[], posts: readonly Blo
 export function tagIndex(tags: readonly { name: string; count: number }[]) {
   return tags.length ? `<ul class="blog-tags">${tags.map(({ name, count }) =>
     `<li><a href="${tagUrl(name)}"><span class="tag-mark" aria-hidden="true">#</span><strong>${escapeHtml(name)}</strong><small>${count} 篇文章</small></a></li>`).join('')}</ul>`
-    : '<p class="blog-empty">还没有公开标签。</p>';
+    : emptyListing('还没有公开标签。');
 }
 
 export function archiveIndex(years: readonly { year: number; count: number }[]) {
   return years.length ? `<ol class="blog-years">${years.map(({ year, count }) =>
     `<li><a href="/archive/${year}"><strong>${year}<small> 年</small></strong><span>${count} 篇文章</span></a></li>`).join('')}</ol>`
-    : '<p class="blog-empty">还没有发布文章。</p>';
+    : emptyListing('还没有发布文章。');
 }
 
 export function articleNavigation(root: BlogRoot, node: BlogNode, previous?: BlogArticle, next?: BlogArticle) {
