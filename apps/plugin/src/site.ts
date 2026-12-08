@@ -48,6 +48,7 @@ const siteMessages: Record<string, { key: MessageKey; fallback: string }> = {
   UPLOAD_TOO_LARGE: { key: 'errorSiteUploadTooLarge', fallback: '文档和附件超过发布限制，请减少附件后重试。' },
   EXPORT_FAILED: { key: 'errorSiteExportFailed', fallback: '发布站未能处理正文或附件，请检查文档后重试。' },
   EPOCH_STALE: { key: 'errorSiteEpochStale', fallback: '自动发布设备已切换，请重新发布。' },
+  DYNAMIC_SCOPE_EXPANDED: { key: 'backgroundScopeExpanded', fallback: '动态内容范围扩大，请预览确认后重新发布。网站保留上一版。' },
   BASE_CONFLICT: { key: 'errorSiteBaseConflict', fallback: '内容已被更新，请重新发布。' },
   PUBLISH_JOB_CONFLICT: { key: 'errorSitePublishJobConflict', fallback: '原上传内容已不可用，请重新发布。' },
   NOT_FOUND: { key: 'errorSiteNotFound', fallback: '发布站尚未找到这条任务。' },
@@ -164,13 +165,18 @@ export class PublishSite {
   }
 
   async previewAutomaticPost(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>) {
-    const { epoch, baselines, added, modified } = await this.request('/api/publish/preview?automatic=1', {
+    const { epoch, baselines, added, modified, blocked } = await this.request('/api/publish/preview?automatic=1', {
       method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
       body: JSON.stringify({ target, documents }),
     });
     // 旧站会忽略 automatic 并返回手动预览，缺少逐篇基线时绝不能继续提交。
     if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0 ||
         !Array.isArray(baselines) || !Array.isArray(added) || !Array.isArray(modified)) throw new SiteError('INVALID_RESPONSE');
+    if (blocked !== undefined && (!Array.isArray(blocked) || blocked.some((entry: unknown) => {
+      const item = entry as Record<string, unknown> | null;
+      return !item || !documents.some((doc) => doc.documentId === item.documentId) || item.code !== 'DYNAMIC_SCOPE_EXPANDED';
+    }))) throw new SiteError('INVALID_RESPONSE');
+    if (Array.isArray(blocked) && blocked.length) throw new SiteError('DYNAMIC_SCOPE_EXPANDED');
     const newPosts = new Set(added.map((entry: unknown) => this.parsePreviewEntry(entry).documentId));
     const changedPosts = new Set(modified.map((entry: unknown) => this.parsePreviewEntry(entry).documentId));
     const allowed = new Set(documents.map(({ documentId }) => documentId));

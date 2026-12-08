@@ -13,6 +13,7 @@ function kernel(html = content, preview: Record<string, unknown> = {}, readAsset
     if (url.startsWith('/assets/') && readAsset) return readAsset(input, init);
     expect(init?.method).toBe('POST');
     const body = JSON.parse(String(init?.body));
+    if (url === '/api/file/getFile') return Response.json({ ID: documentId, Type: 'NodeDocument', Children: [] });
     expect(body.id).toBe(documentId);
     const success = (data: unknown) => Response.json({ code: 0, msg: '', data });
     switch (url) {
@@ -274,6 +275,11 @@ function selectedKernel(documents: Record<string, { parentId: string; title: str
     const url = String(input);
     expect(init).toMatchObject({ method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
     const body = JSON.parse(String(init?.body));
+    if (url === '/api/file/getFile') {
+      const id = String(body.path).split('/').at(-1)!.slice(0, -3);
+      if (!documents[id]) throw new Error(`意外读取了未指定文档 ${id}`);
+      return Response.json({ ID: id, Type: 'NodeDocument', Children: [] });
+    }
     const document = documents[body.id];
     if (!document) throw new Error(`意外读取了未指定文档 ${body.id}`);
     const success = (data: unknown) => Response.json({ code: 0, data });

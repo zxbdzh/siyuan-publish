@@ -45,7 +45,8 @@ it('整本分享用满 2,000 个上传文件名额，超出时不截断范围', 
     return { id, path: `/${id}.sy`, hpath: `/文档 ${i + 1}`, content: `文档 ${i + 1}` };
   });
   const transport: typeof fetch = async (input, init) => {
-    const { id, stmt } = JSON.parse(init?.body as string);
+    const { id, stmt, path } = JSON.parse(init?.body as string);
+    if (String(input) === '/api/file/getFile') return Response.json({ ID: String(path).split('/').at(-1)!.slice(0, -3), Type: 'NodeDocument', Children: [] });
     const row = rows.find((entry) => entry.id === id);
     switch (String(input)) {
       case '/api/query/sql': {

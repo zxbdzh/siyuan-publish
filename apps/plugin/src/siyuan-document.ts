@@ -1,7 +1,8 @@
 import { type PublishTransport, type PublishResponse } from './publish-transport.js';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
 import { pluginError, type MessageParams } from './message-error.js';
-import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type PublishManifest } from '@siyuan-publish/shared';
+import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type AvSnapshot, type DynamicScope, type PublishManifest } from '@siyuan-publish/shared';
+import { exportDynamicDocument } from './dynamic-document.js';
 import { fetchBlogSiblingOrder, type BlogTreeRow } from './blog-tree.js';
 
 export type SourceDocument = {
@@ -18,6 +19,8 @@ export type SourceDocument = {
   sourceUpdatedAt: number;
   html: string;
   assets: { path: string; blob: Blob }[];
+  av?: AvSnapshot[];
+  dynamicScope?: DynamicScope;
 };
 
 const siyuanId = /^\d{14}-[a-z0-9]{7}$/;
@@ -253,7 +256,7 @@ export async function readAutomaticSource(documentId: string, notebookId: string
       !path.endsWith(`/${documentId}.sy`) || !path.slice(1, -3).split('/').every((part) => siyuanId.test(part))) {
     throw pluginError('errorSiyuanDocumentPathInvalid', '思源未返回有效的文档路径。');
   }
-  const response = await transport('/api/file/getFile', { method: 'POST', headers: { 'content-type': 'application/json' },
+  const response = await transport('/api/file/getFile', { ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ path: `/data/${notebookId}${path}` }), signal: AbortSignal.timeout(30_000) });
   if (response.status !== 200) {
     cancelBody(response.body);
@@ -263,13 +266,6 @@ export async function readAutomaticSource(documentId: string, notebookId: string
   const document = JSON.parse(raw) as { ID?: unknown; Type?: unknown; Children?: unknown } | null;
   if (document?.ID !== documentId || document.Type !== 'NodeDocument') {
     throw pluginError('errorSiyuanDocumentPreviewInvalid', '思源未返回有效的根文档。');
-  }
-  const nodes: unknown[] = [document];
-  while (nodes.length) {
-    const node = nodes.pop() as { Type?: unknown; Children?: unknown } | null;
-    // shortcut: 当前无法比对动态块的已确认行和字段，等结构化快照接入后再允许自动更新这类整篇。
-    if (node?.Type === 'NodeBlockQueryEmbed' || node?.Type === 'NodeAttributeView') return undefined;
-    if (Array.isArray(node?.Children)) for (const child of node.Children) nodes.push(child);
   }
   return raw;
 }
@@ -282,6 +278,7 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (typeof hpath !== 'string' || !hpath.startsWith('/')) {
     throw pluginError('errorSiyuanDocumentPathInvalid', '思源未返回有效的文档路径。');
   }
+  const raw = await readAutomaticSource(documentId, notebookId, path, transport);
   const preview = await kernelJson(transport, '/api/export/exportPreviewHTML', {
     ...id, addTitle: false, merge: false, keepJSEmbed: false,
   }) as { id?: unknown; type?: unknown; content?: unknown; name?: unknown;
@@ -296,9 +293,16 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (title.length > 512) {
     throw pluginError('errorSiyuanDocumentTitleTooLong', '文档标题超过发布上限（512 字符）。', { limit: 512 });
   }
+  // 动态内容从保留原块身份的 DOM 生成同一份展示与范围，避免预览导出再次执行查询。
+  const dynamic = await exportDynamicDocument(raw, documentId,
+    (endpoint, body) => kernelJson(transport, endpoint, body, maxPreview));
+  const content = dynamic?.html ?? preview.content;
+  if (await readAutomaticSource(documentId, notebookId, path, transport) !== raw) {
+    throw pluginError('errorSiyuanDocumentTreeChanged', '导出期间源文档已变化，请重新预览。');
+  }
   const encoder = new TextEncoder();
-  if (encoder.encode(preview.content).byteLength > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
-  const { html, paths } = collectAssets(preview.content, notebookId, blog);
+  if (encoder.encode(content).byteLength > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
+  const { html, paths } = collectAssets(content, notebookId, blog);
   const htmlBytes = encoder.encode(html).byteLength;
   if (htmlBytes > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
   if (paths.size > maxAssets) {
@@ -321,12 +325,13 @@ export async function exportDocument(documentId: string, notebookId: string, tra
     remaining -= blob.size;
     assets.push({ path, blob });
   }
-  const source = { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets };
+  const source = { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets,
+    ...(dynamic ? { av: dynamic.av, dynamicScope: dynamic.dynamicScope } : {}) };
   if (!blog) return budget ? { ...source, treePath: path.slice(0, -3) } : source;
   const attrs = preview.attrs;
   const summary = typeof attrs?.['custom-blog-summary'] === 'string' ? attrs['custom-blog-summary'].trim().slice(0, 2_000) : undefined;
   const tags = typeof attrs?.tags === 'string' ? attrs.tags.split(',').map((tag) => tag.trim()) : [];
-  return { ...source, treePath: path.slice(0, -3), summary: summary || undefined, titleImage,
+  return { ...source, dynamicScope: dynamic?.dynamicScope ?? [], treePath: path.slice(0, -3), summary: summary || undefined, titleImage,
     tags: tags.filter((tag) => tag && tag.length <= 128).slice(0, 100) };
 }
 
