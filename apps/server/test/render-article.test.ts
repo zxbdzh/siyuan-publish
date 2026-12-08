@@ -179,6 +179,18 @@ it('手机端把顶栏可点区域补到 44px', () => {
   expect(css).toMatch(/@media \(max-width: 42rem\)[\s\S]*?\.site-bar :is\(\.site-name, \.theme-toggle\), \.blog-bar :is\(\.blog-brand, \.theme-toggle\) \{ min-block-size: 2\.75rem; \}/);
 });
 
+it('手机长文提供固定目录入口，选完章节收起并遵循减少动态', () => {
+  const $ = load(renderArticlePage({ ...readingPage, html: '<p>x</p>', blog: { section: 'article' },
+    headings: [{ id: 'article-a', text: '甲', level: 2 }, { id: 'article-b', text: '乙', level: 3 }] }));
+  expect($('[data-toc-jump]')).toHaveLength(1);
+  // 无脚本时按钮保持隐藏，不会留下点了没反应的死入口。
+  expect($('[data-toc-jump]').attr('hidden')).toBeDefined();
+  const script = $('script').text();
+  expect(script).toContain('prefers-reduced-motion: reduce');
+  expect(script).toContain('if(!wide.matches&&details)details.open=false;');
+  expect($('style').text()).toMatch(/@media \(max-width: 65\.999rem\)[\s\S]*?\.blog-toc \.toc-jump:not\(\[hidden\]\)/);
+});
+
 it('只有一个标题或没有标题时不输出目录', () => {
   const one = renderArticlePage({ title: '测试', html: '<p>x</p>', nonce: 'nonce', manifest: emptyManifest,
     theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },
@@ -187,6 +199,7 @@ it('只有一个标题或没有标题时不输出目录', () => {
   const none = renderArticlePage({ title: '测试', html: '<p>x</p>', nonce: 'nonce', manifest: emptyManifest,
     theme: 'neo', darkTheme: 'neo', blog: { section: 'article' } });
   expect(none).not.toContain('data-blog-toc');
+  expect(none).not.toContain('data-toc-jump');
 });
 
 // 思源数据库块导出的表格快照，外层带 NodeTable 标记。

@@ -413,6 +413,13 @@ body.blog-lightbox-open { overflow: hidden; }
 }
 @media (max-width: 65.999rem) {
   .blog-toc a { min-block-size: 44px; }
+  /* 手机滚到中段后目录已离开视口，用固定入口把它找回；无标题时按钮不会渲染。 */
+  .blog-toc .toc-jump:not([hidden]) { display: inline-flex; position: fixed; inset: auto 1rem 1rem auto; z-index: 30;
+    align-items: center; justify-content: center; min-block-size: 2.75rem; padding: .55rem .9rem; border: 1px solid var(--book-line);
+    background: var(--text); color: var(--paper); box-shadow: 2px 2px var(--book-line);
+    font: 650 .85rem/1 var(--b3-font-family, system-ui, sans-serif); }
+  .blog-toc .toc-jump:active { transform: translate(1px, 1px); box-shadow: none; }
+  .blog-toc .toc-jump:focus-visible { outline: 2px solid var(--cover); outline-offset: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .blog-toc summary::after, .blog-toc a, .blog-lightbox button, .blog-article-body .blog-copy { transition: none; }
@@ -583,32 +590,47 @@ html[data-theme-mode="dark"] .protyle-wysiwyg :is(.bq, blockquote) {
 }`;
 }
 
-// 目录高亮只看滚动位置：取越过视口上方参考线的最后一个标题。
+// 目录高亮只看滚动位置：取越过视口顶部参考线的最后一个标题。
+// 参考线贴近顶部（而非视口 30%），点击某节后该节保持高亮，不会立刻跳到下一节。
 // 点击时更新一次地址栏锚点；滚动过程不写 hash，避免历史记录被刷满。
 const tocScript = `(function(){
 var nav=document.querySelector('[data-blog-toc]');if(!nav)return;
 var details=nav.querySelector('details'),links=[].slice.call(nav.querySelectorAll('a'));
 if(!links.length)return;
-var wide=matchMedia('(min-width: 66rem)');
+var wide=matchMedia('(min-width: 66rem)'),calm=matchMedia('(prefers-reduced-motion: reduce)');
+var jump=nav.querySelector('[data-toc-jump]');
+function behavior(){return calm.matches?'auto':'smooth';}
 function sync(){if(details)details.open=wide.matches;}
 sync();if(wide.addEventListener)wide.addEventListener('change',sync);else wide.addListener(sync);
 var heads=links.map(function(a){return document.getElementById(a.getAttribute('href').slice(1));});
 var current='';
 function mark(id){if(id===current)return;current=id;
   links.forEach(function(a){if(a.getAttribute('href')==='#'+id)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current');});}
+// 手机目录滚出视口后才显示固定入口；桌面和目录仍可见时不占位置。
+function follow(){if(jump)jump.hidden=wide.matches||nav.getBoundingClientRect().bottom>0;}
 var ticking=false;
 function update(){
   ticking=false;
-  var line=window.scrollY+Math.min(window.innerHeight*0.3,240),id='';
+  var line=window.scrollY+48,id='';
   for(var i=0;i<heads.length;i++){var h=heads[i];if(h&&h.getBoundingClientRect().top+window.scrollY<=line)id=h.id;}
-  mark(id);
+  mark(id);follow();
 }
 addEventListener('scroll',function(){if(!ticking){ticking=true;requestAnimationFrame(update);}},{passive:true});
+addEventListener('resize',follow);
+if(jump)jump.addEventListener('click',function(){
+  if(details)details.open=true;
+  nav.scrollIntoView({behavior:behavior(),block:'start'});
+  var summary=details&&details.querySelector('summary');
+  if(summary)summary.focus({preventScroll:true});
+});
 links.forEach(function(a){a.addEventListener('click',function(event){
   var id=a.getAttribute('href').slice(1),target=document.getElementById(id);
   if(!target)return;
-  event.preventDefault();target.scrollIntoView({behavior:'smooth',block:'start'});
-  history.replaceState(history.state,'','#'+id);mark(id);
+  event.preventDefault();
+  // 手机选完章节就收起目录，避免挡住正文；桌面保持展开。
+  if(!wide.matches&&details)details.open=false;
+  target.scrollIntoView({behavior:behavior(),block:'start'});
+  history.replaceState(history.state,'','#'+id);mark(id);follow();
 });});
 update();
 })();`;
@@ -726,6 +748,7 @@ function tocSection(headings: ArticleHeading[]): string {
     <summary id="toc-title">目录</summary>
     <ol>${items}</ol>
   </details>
+  <button type="button" class="toc-jump" data-toc-jump hidden>目录</button>
 </nav>`;
 }
 
