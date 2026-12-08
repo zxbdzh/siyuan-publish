@@ -118,9 +118,15 @@ if(!node)return;
 var map={};try{map=JSON.parse(node.textContent||'{}')}catch(e){return;}
 var tip=document.createElement('div');tip.className='ref-preview';tip.setAttribute('role','tooltip');tip.hidden=true;
 document.body.appendChild(tip);
-var current=null;
-function hide(){tip.hidden=true;current=null;}
+var current=null,timer=0;
+function hide(){clearTimeout(timer);tip.hidden=true;current=null;}
+// 鼠标从链接移到浮层要跨过几像素空隙，一离开链接就收起会让浮层里的链接永远点不到。
+function hideSoon(){clearTimeout(timer);timer=setTimeout(hide,160);}
+tip.addEventListener('mouseenter',function(){clearTimeout(timer)});
+tip.addEventListener('mouseleave',hide);
 function show(el,info){
+  // 从浮层移回原链接会再次触发 mouseenter，此时不该重建内容。
+  if(current===el){clearTimeout(timer);tip.hidden=false;return;}
   current=el;tip.textContent='';
   var title=document.createElement('a');title.href=info.url;title.textContent=info.title;
   tip.appendChild(title);
@@ -135,11 +141,13 @@ for(var i=0;i<refs.length;i++){
   (function(el){
     var info=map[el.getAttribute('data-ref-id')];
     if(!info)return;
+    // 鼠标还在浮层上，或焦点已经进了浮层，都算仍然在看这张卡。
+    function keep(){return document.activeElement===el||tip.contains(document.activeElement);}
     el.classList.add('ref-previewable');el.tabIndex=0;
     el.addEventListener('mouseenter',function(){show(el,info)});
     el.addEventListener('focus',function(){show(el,info)});
-    el.addEventListener('mouseleave',function(){if(document.activeElement!==el)hide()});
-    el.addEventListener('blur',hide);
+    el.addEventListener('mouseleave',function(){if(!keep())hideSoon()});
+    el.addEventListener('blur',function(){if(!keep())hideSoon()});
     // 手机没有 hover，点一下切换预览；Esc 关闭。
     el.addEventListener('click',function(){if(current===el)hide();else show(el,info)});
     el.addEventListener('keydown',function(event){if(event.key==='Escape')hide()});
