@@ -18,6 +18,7 @@
     "restore": "tsx src/cli/restore.ts",
     "restore:prod": "node dist/cli/restore.js",
     "perf": "tsx src/cli/perf.ts",
+    "demo": "tsx src/cli/demo.ts",
     "perf:prod": "node dist/cli/perf.js",
     "start": "node dist/index.js"
   },
