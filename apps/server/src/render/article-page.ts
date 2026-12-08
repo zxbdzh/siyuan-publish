@@ -434,8 +434,13 @@ body.blog-lightbox-open { overflow: hidden; }
   .blog-article-page { --measure: 65rem; }
   .blog-article-page .blog-main { display: grid; grid-template-columns: minmax(0, 47rem) 14.5rem;
     grid-template-areas: "cover cover" "body toc"; justify-content: center; column-gap: 3.5rem; align-items: start; }
+  /* 没有目录时右栏是空的，收成单列，否则版心会偏左留一大块空白。 */
+  .blog-article-page .blog-main:not(:has(> .blog-toc)) { grid-template-columns: minmax(0, 47rem);
+    grid-template-areas: "cover" "body"; }
   .blog-article-page .blog-main > .blog-cover { grid-area: cover; }
   .blog-article-page .blog-main > .blog-article-body { grid-area: body; min-inline-size: 0; }
+  /* 上下篇、关系图、引用和相关文章都跟着正文列排；不指定列时它们会被 grid 自动摆进右栏。 */
+  .blog-article-page .blog-main > .blog-after { grid-column: 1; }
   .blog-article-page .blog-main > .blog-toc { grid-area: toc; position: sticky; inset-block-start: 1.5rem;
     margin: 0; padding: 0 .35rem; border: 0; max-block-size: calc(100svh - 3rem); overflow: auto;
     scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }

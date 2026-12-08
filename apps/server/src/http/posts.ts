@@ -338,7 +338,9 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
       features: body.features, showSiteName: true, meta,
       ...(backlinkGraph ? { extraStyle: graphStyles } : {}),
-      afterArticle: afterArticle + backlinkGraph + backlinkSection(backlinks) + relatedSection(related) + previewHtml,
+      // 包一层容器，桌面上整段跟正文同列，右栏只留目录。
+      afterArticle: `<div class="blog-after">${afterArticle}${backlinkGraph}`
+        + `${backlinkSection(backlinks)}${relatedSection(related)}</div>${previewHtml}`,
     }));
   });
 }

@@ -46,10 +46,8 @@ export const graphStyles = `
   cursor: grab; }
 /* 文章页的局部图只用来看清本篇与谁相连，不需要占满一屏。 */
 .graph-stage-compact canvas { block-size: clamp(13rem, 34vh, 20rem); }
-/* 标题沿用 .blog-section > h2 的公共样式，这里只负责和上下文拉开距离。
-   桌面两栏时图和反链列表并排，上边距会让两块顶边错开，只在单列布局补。 */
-.graph-panel-compact { margin-block-end: 1.75rem; }
-@media (max-width: 65.999rem) { .graph-panel-compact { margin-block-start: 1.75rem; } }
+/* 标题沿用 .blog-section > h2 的公共样式，这里只负责和上下文拉开距离。 */
+.graph-panel-compact { margin-block: 1.75rem; }
 .graph-stage canvas:active { cursor: grabbing; }
 .graph-hint { position: absolute; inset-block-end: .6rem; inset-inline-start: .7rem; margin: 0;
   font-size: .78rem; color: var(--b3-theme-on-surface, inherit); opacity: .75; pointer-events: none; }
