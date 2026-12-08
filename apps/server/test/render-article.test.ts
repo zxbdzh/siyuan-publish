@@ -108,6 +108,23 @@ it('没有标题时目录为空', () => {
   expect(prepareArticleHtml('<p>纯文本</p>').headings).toEqual([]);
 });
 
+it('灯箱只在含图的当前阅读正文中启用，分享页不带博客代码复制工具', () => {
+  const imageBody = '<p><img src="/assets/one.png" alt="合成图片"></p>';
+  const blog = load(renderArticlePage({ ...readingPage, html: imageBody, blog: { section: 'article' } }));
+  expect(blog('[data-lightbox-scope] > article.protyle')).toHaveLength(1);
+  expect(blog('script').text()).toContain("document.querySelector('[data-lightbox-scope]')");
+
+  const share = load(renderArticlePage({ ...readingPage, html: imageBody, shareDirectory: '<nav class="share-directory">另一篇</nav>' }));
+  expect(share('.share-reading > article > [data-lightbox-scope] > article.protyle')).toHaveLength(1);
+  expect(share('.share-directory').text()).toBe('另一篇');
+  expect(share('script').text()).toContain("document.querySelector('[data-lightbox-scope]')");
+  expect(share('script').text()).not.toContain("document.querySelector('.blog-article-body > article.protyle')");
+
+  const noImage = load(renderArticlePage({ ...readingPage, html: '<p>纯文本</p>' }));
+  expect(noImage('[data-lightbox-scope]')).toHaveLength(0);
+  expect(noImage('body > script').text()).not.toContain("document.querySelector('[data-lightbox-scope]')");
+});
+
 it('文章有多个标题锚点时输出目录并转义标题文本', () => {
   const html = renderArticlePage({ title: '测试', html: '<h2 id="article-a">甲</h2>', nonce: 'nonce', manifest: emptyManifest,
     theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },

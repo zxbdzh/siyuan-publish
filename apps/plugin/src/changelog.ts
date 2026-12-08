@@ -1,0 +1,60 @@
+/** 一版更新说明：条目随插件包发布，中英各一份，只写用户能感知的变化。 */
+export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[] };
+
+/** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
+export const changelog: ChangelogEntry[] = [
+  {
+    version: '0.1.4',
+    zh_CN: [
+      '升级后第一次打开插件会显示这次的更新内容，首页也能随时回看历史版本。',
+      '博客文章页的图片可以点开看大图，手机上能左右滑动换图。',
+    ],
+    en_US: [
+      'The first launch after an update shows what changed, and the home panel keeps the history.',
+      'Images on blog posts open in a lightbox, and you can swipe between them on mobile.',
+    ],
+  },
+  {
+    version: '0.1.3',
+    zh_CN: [
+      '分享页和博客文章页都能点开图片看大图，手机上可以左右滑动换图。',
+      '当前文档可以直接发布，发布完成后当场复制链接或打开页面。',
+      '更新已有分享时按确认的范围导出，原来的分享成员不会漏掉。',
+    ],
+    en_US: [
+      'Open images in a lightbox on share pages and blog posts, and swipe between them on mobile.',
+      'Publish the current document directly, then copy or open the link right away.',
+      'Updating an existing share exports the confirmed scope and keeps the members it already has.',
+    ],
+  },
+];
+
+/** 已读版本记在本机：换设备或换工作区时各自提示一次，符合各自看到的版本。 */
+export const changelogReadKey = 'siyuan-publish:changelog-read:v1';
+
+/**
+ * 取需要展示的条目：上次看过的版本之后到当前版本，新版在前。
+ * 首次安装、当前版本没有条目、已读版本不比当前旧时都不提示。
+ */
+export function newEntries(entries: ChangelogEntry[], current: string, lastSeen: string | undefined): ChangelogEntry[] {
+  if (!lastSeen) return [];
+  const currentIndex = entries.findIndex((entry) => entry.version === current);
+  if (currentIndex < 0) return [];
+  const seenIndex = entries.findIndex((entry) => entry.version === lastSeen);
+  // 已读版本不在条目里：比当前旧就把能查到的都补上；比当前新说明是回退版本，不提示。
+  if (seenIndex < 0) return compareVersions(lastSeen, current) < 0 ? entries.slice(currentIndex) : [];
+  // 同版本或降级：没有新内容可讲。
+  if (seenIndex <= currentIndex) return [];
+  return entries.slice(currentIndex, seenIndex);
+}
+
+/** 只比较点分的数字段，够用于本插件的版本号格式。 */
+function compareVersions(a: string, b: string): number {
+  const left = a.split('.').map(Number);
+  const right = b.split('.').map(Number);
+  for (let index = 0; index < 3; index++) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0);
+    if (diff) return diff;
+  }
+  return 0;
+}

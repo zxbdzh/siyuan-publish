@@ -123,3 +123,6 @@
 /* 设置面板的字段行；密码行按可见性切换。 */
 .syp-record-settings > label { display: grid; gap: 4px; font-weight: 500; }
 .syp-record-settings input, .syp-record-settings select { width: 100%; min-width: 0; box-sizing: border-box; }
+/* 更新日志：版本之间用分隔线区分，条目缩进与预览列表一致。 */
+.syp-changelog h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.syp-changelog ul { margin: 0; padding-inline-start: 20px; }
