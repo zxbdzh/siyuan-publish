@@ -372,10 +372,12 @@ body.blog-lightbox-open { overflow: hidden; }
 /* 开关与切图只给方向感明确的短反馈；减少动效时不定义动画，直接呈现。 */
 @media (prefers-reduced-motion: no-preference) {
   .blog-lightbox { animation: lightbox-in .14s ease-out both; }
+  .blog-lightbox.is-closing { animation: lightbox-out .12s ease-in both; }
   .blog-lightbox-stage > img.is-sliding-next { animation: lightbox-next .16s ease-out both; }
   .blog-lightbox-stage > img.is-sliding-prev { animation: lightbox-prev .16s ease-out both; }
 }
 @keyframes lightbox-in { from { opacity: 0; } }
+@keyframes lightbox-out { to { opacity: 0; } }
 @keyframes lightbox-next { from { opacity: .35; translate: 1.25rem 0; } }
 @keyframes lightbox-prev { from { opacity: .35; translate: -1.25rem 0; } }
 .blog-lightbox button svg, .blog-article-body .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;

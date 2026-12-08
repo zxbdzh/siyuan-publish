@@ -26,6 +26,7 @@ export const articleLightboxScript = `(function(){
   preview.draggable = false; stage.append(preview); dialog.append(stage, thumbs, controls);
   const pointers = new Map();
   let current = 0, trigger, background = [], scale = 1, panX = 0, panY = 0, gesture = null, lastTap = null;
+  let closing = false, dismissTimer;
   function updateView() {
     // 始终以适屏尺寸为基准，只平移超出舞台的轴，放大时不会突然跳到原图尺寸。
     const limitX = Math.max(0, (preview.offsetWidth * scale - stage.clientWidth) / 2);
@@ -39,6 +40,7 @@ export const articleLightboxScript = `(function(){
     preview.classList.toggle('is-zoomed', enlarged);
   }
   function zoomTo(value, x, y, origin = { scale, panX, panY, x, y }) {
+    if (closing) return;
     // 缩放接管位移前结束切图反馈，避免 CSS translate 与缩放的 transform 叠加。
     preview.classList.remove('is-sliding-next', 'is-sliding-prev');
     scale = Math.max(1, Math.min(4, value));
@@ -53,6 +55,7 @@ export const articleLightboxScript = `(function(){
   }
   function toggleZoom(x, y) { zoomTo(scale > 1 ? 1 : 2, x, y); }
   function show(index) {
+    if (closing) return;
     const target = (index + images.length) % images.length;
     // 按索引差决定切图方向，首尾环绕时仍与按钮和手势的方向一致。
     const step = target === current ? 0 : (index > current ? 1 : -1);
@@ -79,17 +82,37 @@ export const articleLightboxScript = `(function(){
     item.addEventListener('click', function() { show(index); }); thumbs.append(item);
   });
   function open(index) {
+    if (dialog.isConnected) return;
     // 打开时就定位到目标图，避免首帧被当成一次切图而播放方向动画。
     current = index; trigger = images[index]; show(index);
     background = Array.from(document.body.children).filter(function(el) { return el.matches('header, main, footer') && !el.inert; });
     document.body.append(dialog); document.body.classList.add('blog-lightbox-open');
     background.forEach(function(el) { el.inert = true; }); close.focus();
   }
-  function dismiss() {
-    pointers.clear(); gesture = lastTap = null;
-    dialog.remove(); document.body.classList.remove('blog-lightbox-open');
-    background.forEach(function(el) { el.inert = false; }); trigger.focus({ preventScroll: true });
+  function finishDismiss() {
+    if (!closing) return;
+    clearTimeout(dismissTimer);
+    dialog.remove(); dialog.classList.remove('is-closing'); dialog.style.removeProperty('opacity');
+    document.body.classList.remove('blog-lightbox-open');
+    background.forEach(function(el) { el.inert = false; });
+    closing = false; trigger.focus({ preventScroll: true });
   }
+  function dismiss() {
+    if (closing || !dialog.isConnected) return;
+    closing = true; pointers.clear(); gesture = lastTap = null;
+    // 保留当前透明度，让打开中立即关闭也不会先闪亮；淡出期间仍锁住背景和焦点。
+    dialog.style.opacity = getComputedStyle(dialog).opacity;
+    preview.classList.remove('is-sliding-next', 'is-sliding-prev');
+    dialog.classList.add('is-closing');
+    if (getComputedStyle(dialog).animationName !== 'lightbox-out') { finishDismiss(); return; }
+    // 动画被禁用或浏览器未送达结束事件时也要解锁；减少动效时上面的分支直接关闭。
+    dismissTimer = setTimeout(finishDismiss, 200);
+  }
+  function onDismissAnimation(event) {
+    if (event.target === dialog && event.animationName === 'lightbox-out') finishDismiss();
+  }
+  dialog.addEventListener('animationend', onDismissAnimation);
+  dialog.addEventListener('animationcancel', onDismissAnimation);
   images.forEach(function(image, index) {
     image.tabIndex = 0; image.setAttribute('role', 'button'); image.setAttribute('aria-haspopup', 'dialog');
     image.setAttribute('aria-label', '查看大图：' + (image.alt || ('图片 ' + (index + 1))));
@@ -128,7 +151,7 @@ export const articleLightboxScript = `(function(){
     return { distance: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   }
   stage.addEventListener('pointerdown', function(event) {
-    if (event.button !== 0 || pointers.size >= 2) return;
+    if (closing || event.button !== 0 || pointers.size >= 2) return;
     // 手势起点必须基于静止图片，拖动和双指缩放才不会接着切图的残余位移。
     preview.classList.remove('is-sliding-next', 'is-sliding-prev');
     stage.setPointerCapture(event.pointerId);
