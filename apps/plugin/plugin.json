@@ -2,7 +2,7 @@
   "name": "siyuan-publish",
   "author": "zxbdzh",
   "url": "https://github.com/zxbdzh/siyuan-publish",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "minAppVersion": "3.8.11",
   "backends": ["all"],
   "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile"],
