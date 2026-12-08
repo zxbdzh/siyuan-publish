@@ -97,6 +97,11 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         <label data-expiry-row hidden>${t('shareExpiryLocalTime')}
           <input id="syp-expiry-date" class="b3-text-field" type="datetime-local">
         </label>
+        <label for="syp-burn" data-share-access>
+          <input id="syp-burn" type="checkbox" data-share-access>
+          ${t('shareBurnAfterRead')}
+        </label>
+        <p class="syp-share-hint" data-share-access>${t('shareBurnHint')}</p>
       </div>
       <section class="syp-share-directory" aria-label="${t('shareDirectory')}">
         <h3 data-share-preview-title>${t('shareDirectory')}</h3>
@@ -536,7 +541,7 @@ export default class SiyuanPublish extends Plugin {
     const { site, device, reload } = action;
     const statusKeys: Record<PublishRecord['status'], MessageKey> = {
       active: 'recordStatusActive', expired: 'recordStatusExpired',
-      revoked: 'recordStatusRevoked', withdrawn: 'recordStatusWithdrawn',
+      revoked: 'recordStatusRevoked', burned: 'recordStatusBurned', withdrawn: 'recordStatusWithdrawn',
     };
     const row = document.createElement('li');
     row.className = 'syp-record';
@@ -555,6 +560,10 @@ export default class SiyuanPublish extends Plugin {
     let metaText = `${this.t(record.kind === 'share' ? 'recordKindShare' : 'recordKindPost')} · ${this.t(statusKeys[record.status])}`;
     if (record.kind === 'share' && record.expiresAt) {
       metaText += ` · ${this.t('recordExpires', { time: new Date(record.expiresAt).toLocaleString() })}`;
+    }
+    // 焚毁时间单独标出：作者要能看出这条链接是被读掉的，不是自己撤的。
+    if (record.kind === 'share' && record.burnedAt) {
+      metaText += ` · ${this.t('recordBurnedAt', { time: new Date(record.burnedAt).toLocaleString() })}`;
     }
     meta.textContent = metaText;
     head.append(title, meta);
@@ -577,9 +586,10 @@ export default class SiyuanPublish extends Plugin {
         add('revokeShare', () => void this.revokeShare(record, site, device, reload));
       } else if (record.status === 'expired') {
         add('editShareSettings', () => this.openShareSettings(record, site, device, reload));
-      } else {
+      } else if (record.status === 'revoked') {
         add('restoreShare', () => void this.restoreShare(record, site, device, reload));
       }
+      // 已焚毁：正文已经清掉，除了复制链接没有可执行的操作。
     } else if (record.status === 'active') {
       add('updateContent', () => this.switchDialog(() => void this.publishTree(
         { kind: 'doc', id: record.documentId, notebookId: record.notebookId }, 'update', true)));
@@ -664,6 +674,11 @@ export default class SiyuanPublish extends Plugin {
       <label for="syp-record-expiry">${this.t('shareExpiryLocalTime')}
         <input id="syp-record-expiry" class="b3-text-field" type="datetime-local" data-record-expiry value="${expiry}">
       </label>
+      <label for="syp-record-burn">
+        <input id="syp-record-burn" type="checkbox" data-record-burn${record.burnAfterRead ? ' checked' : ''}>
+        ${this.t('shareBurnAfterRead')}
+      </label>
+      <p class="syp-share-hint">${this.t('shareBurnHint')}</p>
       <p class="syp-status" data-record-settings-status role="status" aria-live="polite"></p>
       <div class="syp-actions">
         <button class="b3-button b3-button--outline" data-record-settings-cancel type="button">${this.t('cancel')}</button>
@@ -675,6 +690,7 @@ export default class SiyuanPublish extends Plugin {
     const password = root.querySelector<HTMLInputElement>('[data-record-password]')!;
     const passwordRow = root.querySelector<HTMLElement>('[data-record-password-row]')!;
     const expiryInput = root.querySelector<HTMLInputElement>('[data-record-expiry]')!;
+    const burnInput = root.querySelector<HTMLInputElement>('[data-record-burn]')!;
     const status = root.querySelector<HTMLElement>('[data-record-settings-status]')!;
     const say = (text: string) => { status.textContent = text; };
     select.value = visibility;
@@ -699,6 +715,7 @@ export default class SiyuanPublish extends Plugin {
           visibility: nextVisibility,
           ...(nextVisibility === 'password' && nextPassword ? { password: nextPassword } : {}),
           expiresAt,
+          burnAfterRead: burnInput.checked,
         });
         showMessage(this.t('shareSettingsSaved'));
         dialog.destroy();
@@ -1065,6 +1082,7 @@ export default class SiyuanPublish extends Plugin {
     const password = get<HTMLInputElement>('#syp-password');
     const expiry = get<HTMLSelectElement>('#syp-expiry');
     const expiryDate = get<HTMLInputElement>('#syp-expiry-date');
+    const burn = get<HTMLInputElement>('#syp-burn');
     const shareTarget = get<HTMLSelectElement>('#syp-share-target');
     const lookupStatus = get('[data-share-lookup]');
     const reloadShares = get<HTMLButtonElement>('[data-share-reload]');
@@ -1085,7 +1103,7 @@ export default class SiyuanPublish extends Plugin {
     for (const days of [1, 7, 30]) {
       expiry.querySelector<HTMLOptionElement>(`option[value="${days}"]`)!.textContent = this.t('shareExpiryDays', { count: days });
     }
-    const shareControls = [...scopeOptions, visibility, password, expiry, expiryDate];
+    const shareControls = [...scopeOptions, visibility, password, expiry, expiryDate, burn];
     const previewTitle = get('[data-share-preview-title]');
     const previewCount = get('[data-share-count]');
     type PreviewDocument = Pick<PublishManifest['documents'][number], 'documentId' | 'title' | 'hpath' | 'treePath'>;
@@ -1208,7 +1226,8 @@ export default class SiyuanPublish extends Plugin {
       }
       const access = shareAccessInputSchema.safeParse({ visibility: visibility.value,
         ...(visibility.value === 'password' ? { password: password.value } : {}),
-        ...(expiresAt !== undefined ? { expiresAt } : {}) });
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        burnAfterRead: burn.checked });
       if (!access.success) throw new Error(this.t('sharePasswordInvalid'));
       return access.data;
     };

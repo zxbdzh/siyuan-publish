@@ -40,12 +40,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
   const documentShares = db.prepare(`SELECT p.id AS publicationId, '/p/' || s.short_id AS shareUrl, r.id AS revisionId,
       r.title, s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.expires_at AS expiresAt,
+      s.burn_after_read AS burnAfterRead,
       (SELECT j.result_json FROM publish_jobs j WHERE j.revision_id = r.id AND j.state = 'done'
         AND j.result_json IS NOT NULL LIMIT 1) AS resultJson
     FROM publications p JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE p.kind = 'share' AND p.document_id = ? AND r.state = 'active'
-      AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
+      AND s.revoked_at IS NULL AND s.burned_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
     ORDER BY s.created_at DESC, p.id`);
 
   const shareMembers = db.prepare(`SELECT document_id AS documentId, title, tree_path AS treePath, position
@@ -66,9 +67,9 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     // 路径保持站内相对地址；独立分享域名由 shareOrigin 告知，插件据此还原完整链接。
     const rows = documentShares.all(parsed.data, Date.now()) as Array<{ publicationId: string; shareUrl: string;
       revisionId: string; title: string; visibility: 'link' | 'public' | 'password'; hasPassword: number;
-      expiresAt: number | null; resultJson: string | null }>;
+      burnAfterRead: number; expiresAt: number | null; resultJson: string | null }>;
     return { code: 0, message: '', data: {
-      shares: rows.map(({ title, resultJson, hasPassword, ...row }) => {
+      shares: rows.map(({ title, resultJson, hasPassword, burnAfterRead, ...row }) => {
         const members = shareMembers.all(row.revisionId) as ShareMember[];
         const hasDirectory = members.length > 0;
         const recorded = resultJson ? JSON.parse(resultJson) as { documentCount?: number; hasDirectory?: boolean } : undefined;
@@ -81,7 +82,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
             documentIdSchema.safeParse(member.documentId).success &&
             member.treePath?.endsWith(`/${member.documentId}`) &&
             member.treePath.slice(1).split('/').every((id) => documentIdSchema.safeParse(id).success))));
-        return { ...row, hasPassword: hasPassword === 1, hasDirectory, membersComplete,
+        return { ...row, hasPassword: hasPassword === 1, burnAfterRead: burnAfterRead === 1, hasDirectory, membersComplete,
           members: hasMain ? members : [mainMember, ...members] };
       }),
       shareOrigin: shareOriginOf(shareUrl),
@@ -95,8 +96,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const ensureShareDocument = db.prepare(`INSERT INTO documents (id, notebook_id, title, hpath, source_updated_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`);
   const createPublication = db.prepare("INSERT INTO publications (id, kind, document_id, created_at, updated_at) VALUES (?, 'share', ?, ?, ?)");
-  const createShare = db.prepare(`INSERT INTO shares (publication_id, short_id, visibility, password_hash, expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)`);
+  const createShare = db.prepare(`INSERT INTO shares (publication_id, short_id, visibility, password_hash, expires_at, burn_after_read, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
   const saveShareDocument = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
     VALUES (?, ?, ?, ?, ?, ?)`);
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
@@ -147,15 +148,16 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   // ---- W6：插件「已发布」列表与单条管理 ----
   // 列表状态以服务端权限、期限和撤销记录为准，插件不自行推断。
   type ShareRecordRow = { publicationId: string; documentId: string; notebookId: string; title: string;
-    path: string; visibility: 'link' | 'public' | 'password'; hasPassword: number;
-    expiresAt: number | null; revokedAt: number | null; updatedAt: number };
+    path: string; visibility: 'link' | 'public' | 'password'; hasPassword: number; burnAfterRead: number;
+    expiresAt: number | null; burnedAt: number | null; revokedAt: number | null; updatedAt: number };
   type PostRecordRow = { publicationId: string; documentId: string; notebookId: string; title: string;
     path: string; alias: string; postStatus: string; hasBody: number; updatedAt: number };
   // 先筛状态再截断：先取最新 200 条会让更早的撤销、过期记录永远查不到。
   // shortcut: 个人站点记录量小，全量读入内存筛选；记录上万时再改为分页查询。
   const allShareRecords = db.prepare(`SELECT p.id AS publicationId, p.document_id AS documentId,
       d.notebook_id AS notebookId, COALESCE(r.title, d.title) AS title, '/p/' || s.short_id AS path,
-      s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.expires_at AS expiresAt,
+      s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.burn_after_read AS burnAfterRead,
+      s.expires_at AS expiresAt, s.burned_at AS burnedAt,
       s.revoked_at AS revokedAt, COALESCE(r.created_at, s.created_at) AS updatedAt
     FROM publications p JOIN shares s ON s.publication_id = p.id JOIN documents d ON d.id = p.document_id
     LEFT JOIN revisions r ON r.id = p.current_revision_id
@@ -168,13 +170,14 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     LEFT JOIN revisions r ON r.id = p.current_revision_id
     WHERE p.kind = 'post' ORDER BY updatedAt DESC`);
   const shareTarget = db.prepare(`SELECT s.visibility, s.password_hash AS passwordHash,
-      s.expires_at AS expiresAt, s.revoked_at AS revokedAt, r.id AS revisionId
+      s.expires_at AS expiresAt, s.burned_at AS burnedAt, s.burn_after_read AS burnAfterRead,
+      s.revoked_at AS revokedAt, r.id AS revisionId
     FROM publications p JOIN shares s ON s.publication_id = p.id
     LEFT JOIN revisions r ON r.id = p.current_revision_id AND r.state = 'active'
     WHERE p.id = ? AND p.kind = 'share'`);
-  const updateShareSettings = db.prepare(`UPDATE shares SET visibility = ?, password_hash = ?, expires_at = ?
-    WHERE publication_id = ? AND revoked_at IS NULL`);
-  const shareState = db.prepare(`SELECT s.expires_at AS expiresAt, s.revoked_at AS revokedAt
+  const updateShareSettings = db.prepare(`UPDATE shares SET visibility = ?, password_hash = ?, expires_at = ?, burn_after_read = ?
+    WHERE publication_id = ? AND revoked_at IS NULL AND burned_at IS NULL`);
+  const shareState = db.prepare(`SELECT s.expires_at AS expiresAt, s.revoked_at AS revokedAt, s.burned_at AS burnedAt
     FROM publications p JOIN shares s ON s.publication_id = p.id WHERE p.id = ? AND p.kind = 'share'`);
   const revokeShareNow = db.prepare('UPDATE shares SET revoked_at = COALESCE(revoked_at, ?) WHERE publication_id = ?');
   const restoreShareNow = db.prepare('UPDATE shares SET revoked_at = NULL, restored_at = ? WHERE publication_id = ?');
@@ -187,13 +190,16 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     visibility: z.enum(['link', 'public', 'password']),
     password: sharePasswordSchema.optional(),
     expiresAt: z.number().int().positive().safe().nullable().optional(),
+    burnAfterRead: z.boolean().optional(),
   }).strict().refine((value) => value.visibility === 'password' || value.password === undefined, {
     message: '只有密码分享可以设置密码。',
   });
 
-  type RecordStatus = 'active' | 'expired' | 'revoked' | 'withdrawn';
-  const shareStatus = (row: { expiresAt: number | null; revokedAt: number | null }, now: number): RecordStatus =>
-    row.revokedAt !== null ? 'revoked' : row.expiresAt !== null && row.expiresAt <= now ? 'expired' : 'active';
+  type RecordStatus = 'active' | 'expired' | 'revoked' | 'burned' | 'withdrawn';
+  // 焚毁优先于过期：读者读掉之后即使还没到期，也要让作者看出是被看了。
+  const shareStatus = (row: { expiresAt: number | null; revokedAt: number | null; burnedAt: number | null }, now: number): RecordStatus =>
+    row.revokedAt !== null ? 'revoked' : row.burnedAt !== null ? 'burned'
+      : row.expiresAt !== null && row.expiresAt <= now ? 'expired' : 'active';
 
   /** 设备管理接口统一返回 JSON 错误；调用方已发送响应时返回 undefined。 */
   function requireDevice(request: FastifyRequest, reply: FastifyReply): string | undefined {
@@ -224,7 +230,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         publicationId: row.publicationId, kind: 'share' as const, documentId: row.documentId,
         notebookId: row.notebookId, title: row.title, path: row.path, status: shareStatus(row, now),
         updatedAt: row.updatedAt, visibility: row.visibility, hasPassword: row.hasPassword === 1,
-        expiresAt: row.expiresAt,
+        burnAfterRead: row.burnAfterRead === 1, burnedAt: row.burnedAt, expiresAt: row.expiresAt,
       })),
       ...(allPostRecords.all() as PostRecordRow[]).map((row) => ({
         publicationId: row.publicationId, kind: 'post' as const, documentId: row.documentId,
@@ -247,10 +253,14 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!id.success) return notFound(request, reply, '找不到该分享。');
     if (!input.success) return badRequest(request, reply, '分享设置格式无效。');
     const row = shareTarget.get(id.data) as { passwordHash: string | null; expiresAt: number | null;
-      revokedAt: number | null; revisionId: string | null } | undefined;
+      burnedAt: number | null; burnAfterRead: number; revokedAt: number | null; revisionId: string | null } | undefined;
     if (!row) return notFound(request, reply, '找不到该分享。');
     if (row.revokedAt !== null) {
       return reply.code(409).send({ code: 'SHARE_REVOKED', message: '分享已撤销，请先恢复。', data: null, requestId: request.id });
+    }
+    // 焚毁后正文已经清掉，再改设置没有意义，也不该让作者误以为还能救回来。
+    if (row.burnedAt !== null) {
+      return reply.code(409).send({ code: 'SHARE_BURNED', message: '分享已被读掉，不能修改设置。', data: null, requestId: request.id });
     }
     if (!row.revisionId) return notFound(request, reply, '分享内容不可用。');
     if (input.data.expiresAt !== undefined && input.data.expiresAt !== null && input.data.expiresAt <= Date.now()) {
@@ -261,9 +271,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     else if (input.data.password !== undefined) passwordHash = await hashSharePassword(input.data.password);
     else if (!passwordHash) return badRequest(request, reply, '密码分享需要设置密码。');
     const expiresAt = input.data.expiresAt === undefined ? row.expiresAt : input.data.expiresAt;
-    // 异步校验密码期间可能刚被撤销；更新条件再次限制 revoked_at IS NULL。
-    if (!updateShareSettings.run(input.data.visibility, passwordHash, expiresAt, id.data).changes) {
-      return reply.code(409).send({ code: 'SHARE_REVOKED', message: '分享已撤销，请先恢复。', data: null, requestId: request.id });
+    const burnAfterRead = input.data.burnAfterRead === undefined ? row.burnAfterRead : input.data.burnAfterRead ? 1 : 0;
+    // 异步校验密码期间可能刚被撤销或焚毁；更新条件再次限制这两种状态。
+    if (!updateShareSettings.run(input.data.visibility, passwordHash, expiresAt, burnAfterRead, id.data).changes) {
+      return reply.code(409).send({ code: 'SHARE_REVOKED', message: '分享已撤销或已被读掉。', data: null, requestId: request.id });
     }
     const status = expiresAt !== null && expiresAt <= Date.now() ? 'expired' : 'active';
     return { code: 0, message: '', data: { publicationId: id.data, status }, requestId: request.id };
@@ -273,7 +284,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!requireDevice(request, reply)) return;
     const id = publicationIdSchema.safeParse(request.params.id);
     if (!id.success) return notFound(request, reply, '找不到该分享。');
-    const row = shareState.get(id.data) as { expiresAt: number | null; revokedAt: number | null } | undefined;
+    const row = shareState.get(id.data) as { expiresAt: number | null; revokedAt: number | null; burnedAt: number | null } | undefined;
     if (!row) return notFound(request, reply, '找不到该分享。');
     revokeShareNow.run(Date.now(), id.data);
     return { code: 0, message: '', data: { publicationId: id.data, status: 'revoked' }, requestId: request.id };
@@ -284,8 +295,12 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!requireDevice(request, reply)) return;
     const id = publicationIdSchema.safeParse(request.params.id);
     if (!id.success) return notFound(request, reply, '找不到该分享。');
-    const row = shareState.get(id.data) as { expiresAt: number | null; revokedAt: number | null } | undefined;
+    const row = shareState.get(id.data) as { expiresAt: number | null; revokedAt: number | null; burnedAt: number | null } | undefined;
     if (!row) return notFound(request, reply, '找不到该分享。');
+    // 焚毁代表读者已经看过，恢复链接会破坏「只能看一次」的承诺。
+    if (row.burnedAt !== null) {
+      return reply.code(409).send({ code: 'SHARE_BURNED', message: '分享已被读掉，不能恢复。', data: null, requestId: request.id });
+    }
     restoreShareNow.run(Date.now(), id.data);
     // 恢复后的状态只看期限：row 是更新前读到的，revokedAt 仍是撤销标记，不能直接复用 shareStatus。
     const status = row.expiresAt !== null && row.expiresAt <= Date.now() ? 'expired' : 'active';
@@ -368,7 +383,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       ensureShareDocument.run(doc.documentId, target.notebookId, doc.title, doc.hpath, doc.sourceUpdatedAt, now, now);
       createPublication.run(publicationId, doc.documentId, now, now);
       createShare.run(publicationId, randomBytes(16).toString('base64url'), shareAccess?.visibility ?? 'link',
-        shareAccess?.passwordHash ?? null, shareAccess?.expiresAt ?? null, now);
+        shareAccess?.passwordHash ?? null, shareAccess?.expiresAt ?? null, shareAccess?.burnAfterRead ? 1 : 0, now);
     }
     const revisionId = randomUUID();
     createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, htmls[documents.indexOf(doc)]!, revisionDigest, summary ?? null,
