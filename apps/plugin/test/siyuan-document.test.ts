@@ -129,6 +129,28 @@ it('博客单篇允许超过 48 MiB，并按 100 MiB 限制正文与附件总量
   });
 });
 
+it('把文档属性里的题头图并入附件并记录路径', async () => {
+  const read = vi.fn<typeof fetch>(async () => new Response('img'));
+  const transport = kernel(content, { attrs: { title: '标题', updated: '20261203123456',
+    'title-img': 'background-image:url("assets/cover.png")' } }, read);
+  await expect(exportDocument(documentId, notebookId, transport, true)).resolves.toMatchObject({
+    titleImage: 'assets/cover.png',
+    assets: [{ path: 'assets/cover.png' }],
+  });
+});
+
+it.each([
+  'background-image:url("https://example.test/cover.png")',
+  'background-image:url("assets/cover.png?box=20261203110000-zzzzzzz")',
+  'background-color:#fff',
+  '',
+])('题头图不是本篇附件时 %s 不记路径', async (titleImg) => {
+  const read = vi.fn<typeof fetch>();
+  const transport = kernel(content, { attrs: { title: '标题', updated: '20261203123456', 'title-img': titleImg } }, read);
+  await expect(exportDocument(documentId, notebookId, transport, true)).resolves.toMatchObject({ assets: [] });
+  expect(read).not.toHaveBeenCalled();
+});
+
 it('解析正文前拒绝过大的思源预览响应', async () => {
   const cancel = vi.fn();
   const response = new Response(new ReadableStream({ cancel }), { headers: { 'content-length': String(21 * mib) } });

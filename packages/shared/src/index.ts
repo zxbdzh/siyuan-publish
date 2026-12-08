@@ -93,6 +93,8 @@ const manifestDocumentFields = z.object({
   av: z.array(avSnapshotSchema).max(100).default([]),
   tags: z.array(z.string().min(1).max(128)).max(100).default([]),
   summary: z.string().max(2_000).optional(),
+  /** 题头图在清单里的相对路径；服务端按资源哈希映射成站内地址，用作分享卡封面。 */
+  titleImage: safeRelativePathSchema.optional(),
   sourceUpdatedAt: z.number().int().nonnegative(),
 });
 

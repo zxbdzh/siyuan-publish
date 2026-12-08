@@ -143,6 +143,7 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
     const html = htmls[index]!;
     documents.push({ documentId: source.documentId, title: source.title, hpath: source.hpath, htmlPath: html.path,
       treePath: source.treePath, siblingOrder: source.siblingOrder, tags: source.tags, summary: source.summary,
+      titleImage: source.titleImage,
       // 地址只挂在当前文档上，子树其他文档仍用各自的稳定地址。
       ...(source.documentId === target.documentId && target.alias ? { alias: target.alias } : {}),
       digest: await digest(html.blob), assets: refs, sourceUpdatedAt: source.sourceUpdatedAt });

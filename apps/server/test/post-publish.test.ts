@@ -34,7 +34,8 @@ function addDevice() {
 }
 
 type Doc = { id: string; title: string; hpath: string; text: string; treePath?: string;
-  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string; body?: string; sourceUpdatedAt?: number };
+  siblingOrder?: number; summary?: string; tags?: string[]; alias?: string; body?: string; sourceUpdatedAt?: number;
+  assets?: { path: string; hash: string; size: number; mime: string }[]; titleImage?: string };
 
 function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; rootPath: string; treePath: string;
   documentId: string; baseRevisionId: string | null; scope: 'doc' }> = {}) {
@@ -47,18 +48,25 @@ function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; root
       const body = bodyById.get(doc.id) ?? html(doc.text);
       return { documentId: doc.id, title: doc.title, hpath: doc.hpath, htmlPath: `docs/${doc.id}.html`,
         treePath: doc.treePath, siblingOrder: doc.siblingOrder, summary: doc.summary, tags: doc.tags, alias: doc.alias,
-        digest: digest(body), assets: [], sourceUpdatedAt: doc.sourceUpdatedAt ?? 1000 };
+        titleImage: doc.titleImage,
+        digest: digest(body), assets: doc.assets ?? [], sourceUpdatedAt: doc.sourceUpdatedAt ?? 1000 };
     }),
   };
 }
 
-function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: number, noWithdraw = false) {
+function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: number, noWithdraw = false,
+  extraFiles: readonly { path: string; body: Buffer; type?: string }[] = []) {
   const boundary = `publish-test-${randomUUID()}`;
   const payload = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifestValue)}\r\n`),
     ...manifestValue.documents.flatMap((doc) => [
       Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${doc.htmlPath}"\r\nContent-Type: text/html\r\n\r\n`),
       bodyById.get(doc.documentId) ?? html(textById.get(doc.documentId) ?? '正文'), Buffer.from('\r\n'),
+    ]),
+    ...extraFiles.flatMap((file) => [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.path}"\r\n`
+        + `Content-Type: ${file.type ?? 'application/octet-stream'}\r\n\r\n`),
+      file.body, Buffer.from('\r\n'),
     ]),
     Buffer.from(`--${boundary}--\r\n`),
   ]);
@@ -475,6 +483,56 @@ it('公开文章页 head 输出分享卡、canonical 与结构化数据', async 
   const image = await app.inject(new URL(ogImage).pathname);
   expect(image.statusCode).toBe(200);
   expect(image.headers['content-type']).toBe('image/png');
+});
+
+it('题头图排在正文首图之前作为分享卡封面', async () => {
+  const image = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(32, 7)]);
+  const hash = digest(image);
+  const doc = { ...docs[1]!, titleImage: 'assets/cover.png',
+    assets: [{ path: 'assets/cover.png', hash, size: image.length, mime: 'image/png' }] };
+  const batch = manifest([doc]);
+  textById.set(childId, doc.text);
+  const uploaded = await upload(batch, undefined, false, [{ path: 'assets/cover.png', body: image, type: 'image/png' }]);
+  expect(uploaded.statusCode).toBe(202);
+  const done = await finished(batch.jobId);
+  const alias = (done.posts as Array<{ alias: string }>)[0]!.alias;
+
+  const $ = load((await app.inject(`/blog/${alias}`)).body);
+  expect($('meta[property="og:image"]').attr('content'))
+    .toBe(`https://publish.example.test/assets/${hash}/cover.png`);
+  const served = await app.inject(`/assets/${hash}/cover.png`);
+  expect(served.statusCode).toBe(200);
+  expect(served.headers['content-type']).toBe('image/png');
+});
+
+it('正文与附件都没变、只换题头图时更新封面，不新建版本', async () => {
+  const cover = (name: string, byte: number) => {
+    const image = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(32, byte)]);
+    return { image, asset: { path: `assets/${name}`, hash: digest(image), size: image.length, mime: 'image/png' } };
+  };
+  const a = cover('a.png', 1);
+  const b = cover('b.png', 2);
+  const doc = { ...docs[1]!, text: '<p>正文</p><img src="assets/a.png"><img src="assets/b.png">',
+    titleImage: 'assets/a.png', assets: [a.asset, b.asset] };
+  const batch = manifest([doc]);
+  textById.set(childId, doc.text);
+  expect((await upload(batch, undefined, false, [
+    { path: 'assets/a.png', body: a.image, type: 'image/png' },
+    { path: 'assets/b.png', body: b.image, type: 'image/png' },
+  ])).statusCode).toBe(202);
+  const alias = ((await finished(batch.jobId)).posts as Array<{ alias: string }>)[0]!.alias;
+
+  // 附件集合不变时摘要是相同的，此时换封面只改当前版本的字段。
+  const next = manifest([{ ...doc, titleImage: 'assets/b.png' }]);
+  expect((await upload(next, undefined, false, [
+    { path: 'assets/a.png', body: a.image, type: 'image/png' },
+    { path: 'assets/b.png', body: b.image, type: 'image/png' },
+  ])).statusCode).toBe(202);
+  expect((await finished(next.jobId)).state).toBe('done');
+  expect(revisionIds(childId)).toHaveLength(1);
+  const $ = load((await app.inject(`/blog/${alias}`)).body);
+  expect($('meta[property="og:image"]').attr('content'))
+    .toBe(`https://publish.example.test/assets/${b.asset.hash}/b.png`);
 });
 
 it('公式、代码与图表按需加载思源渲染资源', async () => {

@@ -12,6 +12,8 @@ export type SourceDocument = {
   siblingOrder?: number | undefined;
   summary?: string | undefined;
   tags?: string[] | undefined;
+  /** 题头图在本篇 assets 里的路径；没有题头图或引用了别的笔记本时为 undefined。 */
+  titleImage?: string | undefined;
   sourceUpdatedAt: number;
   html: string;
   assets: { path: string; blob: Blob }[];
@@ -40,6 +42,21 @@ function assetPath(encoded: string): string | undefined {
     const path = segments.join('/');
     if (path.length <= 1024) return path;
   } catch { /* 畸形的百分号转义不作为附件。 */ }
+}
+
+/**
+ * 题头图存在文档 IAL 的 title-img 属性里，值是 CSS 声明串（如 background-image:url("assets/a.png")）。
+ * 正文和导出 HTML 都不含它，只能从属性另取。
+ */
+function titleImagePath(value: unknown, notebookId: string): string | undefined {
+  if (typeof value !== 'string') return;
+  const address = /url\(\s*['"]?([^'")]+)['"]?\s*\)/.exec(value)?.[1]?.replace(/[\t\r\n]/g, '').trim();
+  if (!address || !/^(?:\.\/|\/)?assets\//.test(address)) return;
+  const [location] = address.split(/[?#]/, 1);
+  // 跨笔记本的同名附件不能当作本篇题头图，与正文附件的判定保持一致。
+  const query = address.slice(location!.length).split('#', 1)[0];
+  if (new URLSearchParams(query).getAll('box').some((box) => box !== notebookId)) return;
+  return assetPath(location!.replace(/^(?:\.\/|\/)/, ''));
 }
 
 function collectAssets(html: string, notebookId: string, blog: boolean) {
@@ -240,7 +257,8 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   const preview = await kernelJson(transport, '/api/export/exportPreviewHTML', {
     ...id, addTitle: false, merge: false, keepJSEmbed: false,
   }) as { id?: unknown; type?: unknown; content?: unknown; name?: unknown;
-    attrs?: { title?: unknown; updated?: unknown; tags?: unknown; 'custom-blog-summary'?: unknown } } | null;
+    attrs?: { title?: unknown; updated?: unknown; tags?: unknown; 'title-img'?: unknown;
+      'custom-blog-summary'?: unknown } } | null;
   if (preview?.id !== documentId || preview.type !== 'NodeDocument' || typeof preview.content !== 'string') {
     throw pluginError('errorSiyuanDocumentPreviewInvalid', '思源未返回有效的根文档预览。');
   }
@@ -257,6 +275,11 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (htmlBytes > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
   if (paths.size > maxAssets) {
     throw pluginError('errorSiyuanTooManyAssets', '思源附件数量超过 99 个。', { limit: 99 });
+  }
+  // 题头图通常不在正文里出现过，需要单独并入本篇附件一起上传，服务端才能取到它。
+  const titleImage = blog ? titleImagePath(preview.attrs?.['title-img'], notebookId) : undefined;
+  if (titleImage && !paths.has(titleImage)) {
+    paths.set(titleImage, { encoded: titleImage.split('/').map(encodeURIComponent).join('/'), boxScoped: false });
   }
   // 批次预算包含每篇正文和独立附件，在读取下一批附件前就检查剩余空间。
   if (budget && paths.size + 1 > budget.files) throw tooManyShareFiles();
@@ -275,7 +298,7 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   const attrs = preview.attrs;
   const summary = typeof attrs?.['custom-blog-summary'] === 'string' ? attrs['custom-blog-summary'].trim().slice(0, 2_000) : undefined;
   const tags = typeof attrs?.tags === 'string' ? attrs.tags.split(',').map((tag) => tag.trim()) : [];
-  return { ...source, treePath: path.slice(0, -3), summary: summary || undefined,
+  return { ...source, treePath: path.slice(0, -3), summary: summary || undefined, titleImage,
     tags: tags.filter((tag) => tag && tag.length <= 128).slice(0, 100) };
 }
 

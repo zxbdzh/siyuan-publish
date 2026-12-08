@@ -20,7 +20,8 @@ import { shareOriginOf } from '../share-links.js';
 type QueuedJob = { id: string; deviceId: string; deviceEpoch: number; digest: string; payloadPath: string };
 type CurrentShare = { publicationId: string; revisionId: string; digest: string; seq: number };
 type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
-  revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null };
+  revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null;
+  titleImage: string | null };
 
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string,
   shareUrl: string | undefined, retention: RetentionOptions) {
@@ -100,8 +101,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const saveShareDocument = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
     VALUES (?, ?, ?, ?, ?, ?)`);
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
-      source_updated_at, created_at, created_by_device_id, state, plain_text)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`);
+      source_updated_at, created_at, created_by_device_id, state, plain_text, title_image)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`);
   const supersede = db.prepare("UPDATE revisions SET state = 'superseded' WHERE id = ?");
   const switchRevision = db.prepare('UPDATE publications SET current_revision_id = ?, updated_at = ? WHERE id = ?');
   const done = db.prepare("UPDATE publish_jobs SET state = 'done', publication_id = ?, revision_id = ?, result_json = ?, updated_at = ? WHERE id = ?");
@@ -111,7 +112,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
 
   // 博客文章：同一文档只保留一篇（D23），地址在 M2-2 先用文档 ID 兜底。
   const currentPost = db.prepare(`SELECT p.id AS publicationId, po.alias, po.status,
-      r.id AS revisionId, r.digest, r.seq, r.source_updated_at AS sourceUpdatedAt
+      r.id AS revisionId, r.digest, r.seq, r.source_updated_at AS sourceUpdatedAt, r.title_image AS titleImage
     FROM publications p JOIN posts po ON po.publication_id = p.id
     LEFT JOIN revisions r ON r.id = p.current_revision_id
     WHERE p.kind = 'post' AND p.document_id = ?`);
@@ -136,6 +137,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const clearTags = db.prepare('DELETE FROM post_tags WHERE publication_id = ?');
   const withdrawRevision = db.prepare("UPDATE revisions SET state = 'withdrawn' WHERE id = ?");
   const restoreRevision = db.prepare("UPDATE revisions SET state = 'active' WHERE id = ?");
+  const saveTitleImage = db.prepare('UPDATE revisions SET title_image = ? WHERE id = ?');
   // 老文章第一次重发时补建块索引；之后只有正文变化才重建。
   const hasInteractions = db.prepare('SELECT 1 FROM post_blocks WHERE publication_id = ? LIMIT 1').pluck();
   // 按笔记本取当前文章，路径前缀在内存里比较，避免 hpath 中的 % 被 LIKE 当成通配符。
@@ -372,7 +374,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     }
     const revisionId = randomUUID();
     createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, htmls[documents.indexOf(doc)]!, revisionDigest, summary ?? null,
-      target.scope === 'doc' ? doc.sourceUpdatedAt : manifest.sourceUpdatedAt, now, job.deviceId, null);
+      target.scope === 'doc' ? doc.sourceUpdatedAt : manifest.sourceUpdatedAt, now, job.deviceId, null, null);
     if (target.scope !== 'doc') {
       for (const [position, item] of documents.entries()) {
         saveShareDocument.run(revisionId, item.documentId, position, item.title, item.treePath!, htmls[position]!);
@@ -441,7 +443,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (current?.digest !== revisionDigest) {
       revisionId = randomUUID();
       createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, doc.title, html, revisionDigest,
-        doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId, text);
+        doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId, text, doc.titleImage ?? null);
       store.addReferences(revisionId, doc.assets);
       if (current?.revisionId) supersede.run(current.revisionId);
       switchRevision.run(revisionId, now, publicationId);
@@ -451,9 +453,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         addTag.run(tag);
         linkTag.run(publicationId, tag);
       }
-    } else if (current?.revisionId && current.status !== 'active') {
-      // 正文未变但之前被撤下，恢复当前版本即可，不重复建版本。
-      restoreRevision.run(current.revisionId);
+    } else if (current?.revisionId) {
+      // 正文未变：之前被撤下的恢复当前版本，只换了题头图的更新封面字段，都不新建版本。
+      if (current.status !== 'active') restoreRevision.run(current.revisionId);
+      if ((doc.titleImage ?? null) !== (current.titleImage ?? null)) {
+        // 摘要相同说明附件集合没变，题头图必然已被本版本引用，只改字段。
+        saveTitleImage.run(doc.titleImage ?? null, current.revisionId);
+      }
     }
     // 旧版首次重发即使正文未变，也补齐列表所需的版本信息。
     saveBodyMetadata.run(hasBody, autoSummary, revisionId);

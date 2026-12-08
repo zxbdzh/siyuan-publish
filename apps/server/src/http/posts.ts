@@ -73,7 +73,16 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
-  const findPost = db.prepare(`SELECT p.id AS publicationId, r.title, r.html, r.digest, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+  const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.digest,
+    r.title_image AS titleImage, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+  // 题头图随本篇附件上传，按版本资源表换成站内不可变地址。
+  const findAssetHash = db.prepare('SELECT asset_hash FROM revision_assets WHERE revision_id = ? AND logical_path = ?');
+  /** 题头图只在有站点地址时才能作为 og:image；取不到资源时退回正文首图。 */
+  const titleImageCover = (revisionId: string | null, path: string | null, siteUrl: string | undefined) => {
+    if (!revisionId || !path || !siteUrl) return undefined;
+    const found = findAssetHash.get(revisionId, path) as { asset_hash: string } | undefined;
+    return found ? `${siteUrl}/assets/${found.asset_hash}/${encodeURIComponent(path.split('/').at(-1)!)}` : undefined;
+  };
   // 已撤下的文章不在 liveBlogPost 里，单独按别名查状态以区分 410 与 404。
   const findPostStatus = db.prepare("SELECT status FROM posts WHERE alias = ?");
   // 改过地址的文章保留旧别名，访问旧地址时 301 到当前地址（D26）。
@@ -256,7 +265,8 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
 
   app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
-    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; title: string; html: string; digest: string; indexable: number } | undefined : undefined;
+    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; revisionId: string;
+      title: string; html: string; digest: string; indexable: number; titleImage: string | null } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
       const historical = aliasPattern.test(alias)
@@ -319,8 +329,8 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
 <script nonce="${nonce}">${refPreviewScript}</script>` : '';
     // 分享卡只对公开博客文章输出；受限分享由 shares.ts 单独控制（R1）。
     const siteUrl = config.siteUrl?.replace(/\/$/, '');
-    // 封面优先用正文首图，没有插图时生成标题卡；og:image 必须是绝对地址（R4）。
-    const firstImage = coverImage(post.html, config.siteUrl);
+    // 封面依次取题头图、正文首图，都没有时生成标题卡；og:image 必须是绝对地址（R4）。
+    const firstImage = titleImageCover(post.revisionId, post.titleImage, siteUrl) ?? coverImage(post.html, config.siteUrl);
     const generated = firstImage ? undefined : await generatedCover(config.dataDir, {
       title: post.title, siteName: page.siteName ?? defaultTitle, siteUrl: config.siteUrl, version: post.digest,
     });
