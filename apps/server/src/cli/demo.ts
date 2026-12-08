@@ -116,23 +116,23 @@ if (!db.prepare('SELECT 1 FROM posts LIMIT 1').pluck().get()) {
     { documentId: '20261208090000-aaaaa01', title: '雾里的石阶', alias: '雾里的石阶',
       image: { path: 'assets/ridge.png', bytes: ridge },
       body: `<p>山里的雾在早上七点最厚。站在半山腰往下看，能见度不到十米，前面的石阶像被吞掉一样。</p>
-<h2>为什么要在雾里走</h2>
+<h2 id="why-walk-in-fog">为什么要在雾里走</h2>
 <p>因为雾散之后的路，和雾里的路不是同一条。你按记忆走，会错；按脚下的石头走，才对。</p>
 <blockquote><p>先走一段，再看地图。地图不会告诉你石阶是松的。</p></blockquote>
 <p>这一点在<a data-type="block-ref" data-ref-id="${blockOfB}">工具应该沉默</a>里也提过：反馈刚好够用就好。</p>
-<h2>三个具体的做法</h2>
+<h2 id="three-practices">三个具体的做法</h2>
 <ol><li>每走二十分钟停下来，回头确认走过的路还看得见。</li><li>不在地标不明显的地方休息。</li><li>带一块干布，雾里的石头会滑。</li></ol>` },
     { documentId: '20261208090010-aaaaa02', title: '工具应该沉默', alias: '工具应该沉默',
       body: `<p>有些工具不该被注意到。它们应该像水龙头——打开就有水，关上就不滴水。</p>
-<h2>被注意到的那一刻</h2>
+<h2 id="the-moment-noticed">被注意到的那一刻</h2>
 <div data-node-id="${blockOfB}"><p>当一个工具开始让你分心，说明它在某个地方失败了：要么太慢，要么太吵。</p></div>
 <p>我把这个标准也用在<a data-type="block-ref" data-ref-id="${blockOfC}">山与雾之间</a>的写法上。</p>
-<h2>沉默的成本</h2>
+<h2 id="cost-of-silence">沉默的成本</h2>
 <p>没有反馈，用户会怀疑它是不是没工作。所以要做的不是"没有反馈"，而是"反馈刚好够用"。</p>` },
     { documentId: '20261208090020-aaaaa03', title: '山与雾之间', alias: '山与雾之间',
       body: `<p>雾不是障碍，是另一种分辨率。它让你只能看见下一步，而不是整条路。</p>
 <div data-node-id="${blockOfC}"><p>把注意力放在下一步，是走路和写代码共用的一条经验。</p></div>
-<h2>雾散之后</h2>
+<h2 id="after-fog">雾散之后</h2>
 <p>九点半，雾从山脊开始退。走过的路比想象的短，但坡度比想象的陡。</p>` },
   ];
 
