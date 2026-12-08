@@ -12,7 +12,7 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
   async function finish(documentId: string, jobId: string, signal: AbortSignal) {
     const deadline = Date.now() + 120_000;
     while (!signal.aborted && Date.now() < deadline) {
-      const result = await site.getJob(device, jobId).catch((error: unknown) => {
+      const result = await site.getAutomaticPostJob(device, jobId, documentId).catch((error: unknown) => {
         if (error instanceof SiteError && error.code === 'NOT_FOUND') return undefined;
         throw error;
       });
@@ -21,12 +21,7 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
         pending.delete(documentId);
         throw new SiteError(result.errorCode);
       }
-      if (result.state === 'done') {
-        if (!('posts' in result) || result.posts.length !== 1 || result.posts[0]?.documentId !== documentId) {
-          throw new SiteError('INVALID_RESPONSE');
-        }
-        return true;
-      }
+      if (result.state === 'done') return true;
       await new Promise((resolve) => setTimeout(resolve, 1_500));
     }
     signal.throwIfAborted();

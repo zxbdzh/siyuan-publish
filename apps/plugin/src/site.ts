@@ -384,12 +384,26 @@ export class PublishSite {
     if (data.publicationId !== publicationId || data.status !== 'withdrawn') throw new SiteError('INVALID_RESPONSE');
   }
 
-  async getJob(device: Device, jobId: string): Promise<JobStatus> {
+  private async readJob(device: Device, jobId: string) {
     if (!uuidPattern.test(jobId)) throw new SiteError('INVALID_RESPONSE');
-    const { jobId: returnedId, state, shareUrl, shareOrigin, posts, errorCode, documentCount } = await this.request(`/api/publish/jobs/${jobId}`, {
-      headers: this.authorization(device),
-    });
-    if (returnedId !== jobId) throw new SiteError('INVALID_RESPONSE');
+    const data = await this.request(`/api/publish/jobs/${jobId}`, { headers: this.authorization(device) });
+    if (data.jobId !== jobId) throw new SiteError('INVALID_RESPONSE');
+    return data;
+  }
+
+  async getAutomaticPostJob(device: Device, jobId: string, documentId: string) {
+    const { state, posts, errorCode } = await this.readJob(device, jobId);
+    if (state === 'queued' || state === 'running') return { state } as const;
+    if (state === 'failed') return { state, errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' } as const;
+    // 后台不展示或打开结果链接，只核对任务与单篇文档的身份；内核不支持别名的 Unicode 正则。
+    if (state !== 'done' || !Array.isArray(posts) || posts.length !== 1 || posts[0]?.documentId !== documentId) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { state } as const;
+  }
+
+  async getJob(device: Device, jobId: string): Promise<JobStatus> {
+    const { state, shareUrl, shareOrigin, posts, errorCode, documentCount } = await this.readJob(device, jobId);
     if (state === 'queued' || state === 'running') return { state };
     if (state === 'failed') return { state, errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' };
     if (state === 'done' && Array.isArray(posts)) {

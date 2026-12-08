@@ -9,7 +9,8 @@ const device = { deviceId: '00000000-0000-4000-8000-000000000001', deviceToken: 
 const root = { documentId: id, notebookId, path: `/${id}`, hpath: '/测试' };
 const origin = 'http://127.0.0.1:18968';
 
-function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset?: boolean; baseline?: boolean } = {}) {
+function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset?: boolean; baseline?: boolean;
+  resultPost?: Record<string, unknown> } = {}) {
   let attributes = 0;
   let jobId: string | null = null;
   const manifestBodies: unknown[] = [];
@@ -34,7 +35,7 @@ function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset
         return ok({ jobId });
       default:
         if (jobId && url === `${origin}/api/publish/jobs/${jobId}`) {
-          return ok({ jobId, state: 'done', posts: [{ documentId: id, alias: id, url: `/blog/${id}` }] });
+          return ok({ jobId, state: 'done', posts: [options.resultPost ?? { documentId: id, alias: id, url: `/blog/${id}` }] });
         }
         if (url.startsWith('/assets/missing.png?')) return new Response(null, { status: 404 });
         throw new Error(`未配置的合成接口 ${url}`);
@@ -51,6 +52,17 @@ it('按保存的文档预览并上传协议三，重叠目录只提交一次', a
   expect(manifestBodies).toEqual([expect.objectContaining({ protocol: 3, deviceEpoch: 3, baseRevisionId: null,
     documents: [expect.objectContaining({ documentId: id, expectedRevisionId: revision })] })]);
   expect(transport.mock.calls.at(-1)?.[0]).toMatch(/\/api\/publish\/jobs\/[\da-f-]{36}$/);
+});
+
+it('后台只确认任务对应的文档，不依赖文章链接等展示字段', async () => {
+  const { run, manifestBodies } = fixture({ resultPost: { documentId: id } });
+  await run();
+  expect(manifestBodies).toHaveLength(1);
+});
+
+it('后台拒绝不属于本篇的完成回执', async () => {
+  const { run } = fixture({ resultPost: { documentId: '20261203000000-other01', alias: id, url: `/blog/${id}` } });
+  await expect(run()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
 });
 
 it.each([{ dynamic: true }, { lateDraft: true }, { baseline: false }])('未获安全发布条件时保留线上版本 %#', async (options) => {
