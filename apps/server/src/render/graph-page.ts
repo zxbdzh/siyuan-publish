@@ -96,12 +96,15 @@ export const graphScript = `(function(){
   }
   function radius(n){return 5+Math.min(n.deg,10)*0.9;}
   function label(n){return n.title.length>12?n.title.slice(0,12)+'…':n.title;}
+  // 节点少时标题直接画在节点旁，悬停提示就让位，避免同一个标题显示两遍。
+  function showLabels(){return nodes.length<=40;}
 
   function add(data){
     var added=0;
     (data.nodes||[]).forEach(function(n){
       if(index[n.id]) return;
-      var a=Math.random()*Math.PI*2,r=Math.min(W,H)*0.3*Math.sqrt(Math.random());
+      // 黄金角散布初始位置：纯随机角度容易让三五个节点收敛成一条直线。
+      var a=nodes.length*2.399963,r=Math.min(W,H)*0.3*(0.6+Math.random()*0.4);
       var node={id:n.id,title:n.title,url:n.url,idx:nodes.length,x:W/2+Math.cos(a)*r,y:H/2+Math.sin(a)*r,vx:0,vy:0,deg:0};
       index[n.id]=node; nodes.push(node); added++;
     });
@@ -178,13 +181,13 @@ export const graphScript = `(function(){
     }
     ctx.globalAlpha=1;
     // 节点少时常显标题，多了就让位给连线，只留悬停提示。
-    var showLabels=nodes.length<=40;
-    if(showLabels||hover){
+    var showAll=showLabels();
+    if(showAll||hover){
       ctx.textAlign='center'; ctx.textBaseline='top';
       ctx.font=(12/scale)+'px '+colors.font;
       for(i=0;i<nodes.length;i++){
         var node=nodes[i];
-        if(!showLabels&&node!==hover) continue;
+        if(!showAll&&node!==hover) continue;
         ctx.fillStyle=colors.text; ctx.globalAlpha=node===hover?1:.78;
         ctx.fillText(label(node),node.x,node.y+radius(node)+4/scale);
       }
@@ -214,7 +217,7 @@ export const graphScript = `(function(){
     if(pan){ ox=e.clientX-pan.x; oy=e.clientY-pan.y; moved=true; draw(); return; }
     var n=hit(screen(e));
     if(n!==hover){ hover=n; canvas.style.cursor=n?'pointer':'grab'; draw(); }
-    tipAt(n,e.clientX,e.clientY);
+    tipAt(showLabels()?null:n,e.clientX,e.clientY);
   });
   canvas.addEventListener('mousedown',function(e){
     var p=screen(e);
