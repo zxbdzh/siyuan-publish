@@ -17,7 +17,7 @@ const childId = '20261203120001-burn002';
 const grandId = '20261203120002-burn003';
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6ioAAAAASUVORK5CYII=', 'base64');
-const html = Buffer.from('<p>只能看一次的合成正文</p><img src="assets/pixel.png">');
+const html = Buffer.from('<p>只能看一次的合成正文</p><h2 id="route">路线</h2><p>沿河走。</p><h3 id="stop">第一站</h3><p>旧码头。</p><img src="assets/pixel.png">');
 const childHtml = Buffer.from('<p>目录里的第二篇</p>');
 const grandHtml = Buffer.from('<p>目录里的第三篇</p>');
 const bodies: Record<string, Buffer> = {
@@ -208,6 +208,19 @@ it('没有勾选的分享照旧直接可读', async () => {
   expect(page.statusCode).toBe(200);
   expect(page.body).toContain('只能看一次的合成正文');
   expect(page.body).not.toContain('查看并焚毁');
+});
+
+it('多篇分享在右栏同时给出本文目录，单篇不额外占栏', async () => {
+  const multi = await app.inject((await publishShare({ visibility: 'link' }, 'tree')).path);
+  const $ = load(multi.body);
+  expect($('nav[aria-label="分享文档"]').length).toBe(1);
+  expect($('nav.blog-toc').length).toBe(1);
+  expect($('nav.blog-toc summary').text()).toContain('本文目录');
+  // 标题顺序与层级来自正文锚点，和文档树互不影响。
+  expect($('nav.blog-toc a').map((_, a) => $(a).text()).get()).toEqual(['路线', '第一站']);
+  // 单篇分享保持单列，不因为正文有标题就多出一栏。
+  const single = await app.inject((await publishShare({ visibility: 'link' })).path);
+  expect(load(single.body)('nav.blog-toc').length).toBe(0);
 });
 
 it('阅读窗口结束后清掉正文与附件，旧链接仍显示已焚毁', async () => {
