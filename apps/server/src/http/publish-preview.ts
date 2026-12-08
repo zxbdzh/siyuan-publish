@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { publishPreviewSchema } from '@siyuan-publish/shared';
 import type { AppDatabase } from '../db.js';
 import { computePostDiff } from '../publish/post-diff.js';
+import { checkAutoPostDevice, getAutoPostBaseline, hasConfirmedAutoRoot } from '../publish/auto-post.js';
 import { authenticateDevice } from './device-auth.js';
 
 function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
@@ -22,7 +23,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
   // 与上传接口的 withdraw 同义：0 表示这次提交不会撤下缺席文章，也不恢复已下线文章。
   const withdrawSchema = z.enum(['0', '1']).optional();
 
-  app.post<{ Querystring: { withdraw?: unknown } }>('/api/publish/preview', { bodyLimit: 1_048_576 },
+  app.post<{ Querystring: { withdraw?: unknown; automatic?: unknown } }>('/api/publish/preview', { bodyLimit: 1_048_576 },
     async (request, reply) => {
       reply.header('cache-control', 'no-store');
       const auth = authenticateDevice(db, request.headers.authorization);
@@ -42,7 +43,19 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
           doc.treePath.startsWith(`${target.treePath}/`));
       });
       if (outOfScope) return fail(request, reply, 400, 'INVALID_MANIFEST', '文档不在本次发布范围内。');
-      return ok(request, { epoch: Number(currentEpoch.get() ?? 0),
-        ...computePostDiff(db, target, documents, withdraw.data !== '0') });
+      const epoch = Number(currentEpoch.get() ?? 0);
+      if (request.query.automatic === '1') {
+        const error = checkAutoPostDevice(db, auth.device.id, epoch);
+        if (error) return fail(request, reply, 403, error, '当前设备不能自动发布。');
+        if (!hasConfirmedAutoRoot(db, auth.device.id, epoch, target)) {
+          return fail(request, reply, 403, 'FORBIDDEN', '请先确认当前设备的目录发布。');
+        }
+        const baselines = documents.flatMap((doc) => {
+          const expectedRevisionId = getAutoPostBaseline(db, target, doc);
+          return expectedRevisionId === undefined ? [] : [{ documentId: doc.documentId, expectedRevisionId }];
+        });
+        return ok(request, { epoch, ...computePostDiff(db, target, documents, false), baselines });
+      }
+      return ok(request, { epoch, ...computePostDiff(db, target, documents, withdraw.data !== '0') });
     });
 }

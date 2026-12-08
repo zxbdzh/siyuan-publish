@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PROTOCOL_VERSION,
+  AUTO_POST_PROTOCOL_VERSION,
   isSafeRelativePath,
   publishManifestSchema,
   type PublishManifest,
@@ -73,6 +74,18 @@ describe('发布清单', () => {
     manifest.documents[0]!.htmlPath = 'docs/a.html';
     const result = publishManifestSchema.safeParse(manifest);
     expect(result.success).toBe(false);
+  });
+
+  it('自动博客协议必须带明确基线和内部路径', () => {
+    const manifest = validManifest({ protocol: AUTO_POST_PROTOCOL_VERSION, kind: 'post' });
+    const treePath = `/${manifest.target.documentId}`;
+    manifest.target = { ...manifest.target, scope: 'tree', treePath };
+    manifest.documents[0] = { ...manifest.documents[0]!, treePath, siblingOrder: 0 };
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
+    manifest.documents[0]!.expectedRevisionId = null;
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(publishManifestSchema.safeParse({ ...manifest, kind: 'share' }).success).toBe(false);
+    expect(publishManifestSchema.safeParse({ ...manifest, protocol: PROTOCOL_VERSION }).success).toBe(false);
   });
 
   it('拒绝单篇分享提交多个文档', () => {

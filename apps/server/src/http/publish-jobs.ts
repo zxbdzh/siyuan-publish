@@ -10,6 +10,8 @@ import { authenticateDevice } from './device-auth.js';
 import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
 import { shareLink, shareOriginOf } from '../share-links.js';
+import { AUTO_POST_PROTOCOL_VERSION } from '@siyuan-publish/shared';
+import { checkAutoPost } from '../publish/auto-post.js';
 
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -98,7 +100,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
         const digest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');
         await writeFile(join(staging, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
         // 标记随上传目录一起改名；处理任务据此跳过撤下，重试沿用同一目录仍生效。
-        if (withdraw.data === '0') await writeFile(join(staging, 'no-withdraw'), '');
+        const automatic = manifest.protocol === AUTO_POST_PROTOCOL_VERSION;
+        if (automatic || withdraw.data === '0') await writeFile(join(staging, 'no-withdraw'), '');
         const result = db.transaction(() => {
           // 上传可能耗时；受理时再次确认令牌没有在上传期间撤销。
           const auth = authenticateDevice(db, request.headers.authorization);
@@ -111,6 +114,10 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           // 校验和入队在同一事务里，避免上传期间切换设备让旧预览以新轮次受理。
           // 未发送预览轮次的旧客户端仍由服务端在受理时盖章（DESIGN 6.4）。
           if (previewEpoch.data !== undefined && previewEpoch.data !== epoch) return { stale: true };
+          if (automatic) {
+            const autoError = checkAutoPost(db, deviceId, manifest.deviceEpoch, manifest.target, manifest.documents[0]!);
+            if (autoError) return { autoError };
+          }
           const now = Date.now();
           // 先使完整目录可用再提交队列；事务失败由外层清除已经改名的目录。
           insert.run(jobId, deviceId, epoch, manifest.baseRevisionId,
@@ -120,6 +127,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           return { job: { jobId, state: 'queued', digest } };
         }).immediate();
         if (result.auth) return authFailure(request, reply, result.auth.status);
+        if (result.autoError) return fail(request, reply, result.autoError === 'FORBIDDEN' ? 403 : 409,
+          result.autoError, '自动发布条件已变化，请重新核对。');
         if (result.stale) return fail(request, reply, 409, 'EPOCH_STALE', '自动发布设备已切换，请重新发布。');
         if (!result.job) return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务 ID 或幂等键已用于另一条请求。');
         committed = true;

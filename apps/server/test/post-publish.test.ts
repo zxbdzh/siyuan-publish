@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
-import { publishManifestSchema, type PublishManifest } from '@siyuan-publish/shared';
+import { AUTO_POST_PROTOCOL_VERSION, publishManifestSchema, type PublishManifest } from '@siyuan-publish/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -54,7 +54,7 @@ function manifest(docs: readonly Doc[], overrides: Partial<{ jobId: string; root
   };
 }
 
-function upload(manifestValue: ReturnType<typeof manifest>, previewEpoch?: number, noWithdraw = false,
+function upload(manifestValue: ReturnType<typeof manifest> | PublishManifest, previewEpoch?: number, noWithdraw = false,
   extraFiles: readonly { path: string; body: Buffer; type?: string }[] = []) {
   const boundary = `publish-test-${randomUUID()}`;
   const payload = Buffer.concat([
@@ -766,6 +766,44 @@ function previewManifest({ target, documents }: ReturnType<typeof manifest>) {
   }, payload: JSON.stringify({ target, documents }) });
 }
 
+it('自动博客更新沿用预览版本，保留同目录其余文章，并尊重暂停状态', async () => {
+  root('one', `/${rootId}`, '阅读目录', 0);
+  const parent = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 };
+  const child = { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 };
+  db.prepare('UPDATE devices SET auto_publish = 1 WHERE id = ?').run(device.id);
+  db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 1, ?)').run(device.id);
+  await publish([parent, child]);
+  const changed = { ...parent, text: '自动更新正文' };
+  textById.set(rootId, changed.text);
+  const batch = manifest([changed], { treePath: parent.treePath });
+  const response = await app.inject({ method: 'POST', url: '/api/publish/preview?automatic=1',
+    headers: { authorization: device.authorization }, payload: { target: batch.target, documents: batch.documents } });
+  expect(response.statusCode).toBe(200);
+  const baseline = response.json().data.baselines[0];
+  expect(baseline).toEqual({ documentId: rootId, expectedRevisionId: revisionIds(rootId)[0] });
+  const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
+    documents: [{ ...batch.documents[0], expectedRevisionId: baseline.expectedRevisionId }] });
+  expect((await upload(automatic)).statusCode).toBe(202);
+  expect((await finished(automatic.jobId)).state).toBe('done');
+  expect((await app.inject(`/blog/${rootId}`)).body).toContain(changed.text);
+  expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(200);
+  db.prepare('UPDATE posts SET auto_update_paused = 1 WHERE alias = ?').run(rootId);
+  const paused = await app.inject({ method: 'POST', url: '/api/publish/preview?automatic=1',
+    headers: { authorization: device.authorization }, payload: { target: batch.target, documents: batch.documents } });
+  expect(paused.json().data.baselines).toEqual([]);
+  const next = { ...automatic, jobId: randomUUID(), documents: [{ ...automatic.documents[0]!, expectedRevisionId: revisionIds(rootId).at(-1)! }] };
+  expect((await upload(next)).statusCode).toBe(403);
+  db.prepare('UPDATE posts SET auto_update_paused = 0 WHERE alias = ?').run(rootId);
+  expect((await upload({ ...automatic, jobId: randomUUID() })).json().code).toBe('BASE_CONFLICT');
+  db.prepare('UPDATE blog_roots SET enabled = 0 WHERE id = ?').run('one');
+  expect((await upload(next)).statusCode).toBe(403);
+  db.prepare('UPDATE blog_roots SET enabled = 1 WHERE id = ?').run('one');
+  db.prepare('UPDATE publish_state SET epoch = 2 WHERE id = 1').run();
+  expect((await upload(next)).json().code).toBe('EPOCH_STALE');
+  const unconfirmed = { ...next, deviceEpoch: 2 };
+  expect((await upload(unconfirmed)).statusCode).toBe(403);
+});
+
 it('预览只读，目录首发成功后保留范围记录，整本笔记本仍需首发确认', async () => {
   root('one', `/${rootId}`, '阅读目录', 0);
   const articles = [
@@ -881,9 +919,35 @@ async function queueStale(parsed: PublishManifest, bodies: ReadonlyMap<string, B
   }
   db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id, source_updated_at,
       digest, payload_path, state, created_at, updated_at)
-    VALUES (?, ?, 0, ?, ?, ?, ?, 'queued', 0, 0)`)
-    .run(jobId, device.id, parsed.baseRevisionId, parsed.sourceUpdatedAt, digest, `uploads/${jobId}`);
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, 0)`)
+    .run(jobId, device.id, parsed.deviceEpoch, parsed.baseRevisionId, parsed.sourceUpdatedAt, digest, `uploads/${jobId}`);
 }
+
+it.each(['paused', 'withdrawn', 'changed'] as const)('自动任务排队后文章状态变为 %s 时保留线上状态', async (transition) => {
+  const parent = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 };
+  root('one', parent.treePath, '阅读目录', 0);
+  db.prepare('UPDATE devices SET auto_publish = 1 WHERE id = ?').run(device.id);
+  db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 1, ?)').run(device.id);
+  await publish([parent]);
+  const baseline = revisionIds(rootId)[0]!;
+  const candidate = { ...parent, text: '排队中的旧版本' };
+  const batch = manifest([candidate], { treePath: parent.treePath });
+  const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
+    documents: [{ ...batch.documents[0], expectedRevisionId: baseline }] });
+
+  if (transition === 'paused') db.prepare('UPDATE posts SET auto_update_paused = 1 WHERE alias = ?').run(rootId);
+  if (transition === 'withdrawn') db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = ?").run(rootId);
+  if (transition === 'changed') await publish([{ ...parent, text: '已经成功发布的新版' }]);
+  const expected = revisionIds(rootId);
+  // 直接布置已受理任务，确定性覆盖执行阶段的检查，不依赖异步队列抢占时序。
+  await queueStale(automatic, new Map([[rootId, html(candidate.text)]]));
+  await publish([{ id: outsideId, title: '队列触发文档', hpath: '/队列触发文档', text: '单独发布',
+    treePath: `/${outsideId}`, siblingOrder: 0 }], `/${outsideId}`, outsideId);
+  expect(await finished(automatic.jobId)).toMatchObject({ state: 'failed',
+    errorCode: transition === 'changed' ? 'BASE_CONFLICT' : 'FORBIDDEN' });
+  expect(revisionIds(rootId)).toEqual(expected);
+  expect(posts().find((post) => post.documentId === rootId)?.status).toBe(transition === 'withdrawn' ? 'withdrawn' : 'active');
+});
 
 it('接管后旧 epoch 的在途任务返回 EPOCH_STALE，不覆盖线上版本', async () => {
   // 模拟已经切换到新设备：站点 epoch 变为 1，两个旧任务仍是 0。

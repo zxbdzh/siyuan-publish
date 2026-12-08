@@ -4,7 +4,8 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { AUTO_POST_PROTOCOL_VERSION, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { checkAutoPost } from './auto-post.js';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { authenticateDevice } from '../http/device-auth.js';
@@ -400,6 +401,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!enabledDevice.get(job.deviceId)) return undefined;
     // 每篇都在自己的事务里再校验一次：接管发生在批次中途时，后续篇不得继续覆盖。
     if (job.deviceEpoch !== epochOf()) return 'stale' as const;
+    if (manifest.protocol === AUTO_POST_PROTOCOL_VERSION) {
+      const error = checkAutoPost(db, job.deviceId, manifest.deviceEpoch, manifest.target, doc);
+      if (error) return error === 'EPOCH_STALE' ? 'stale' as const : error === 'BASE_CONFLICT' ? 'conflict' as const : 'forbidden' as const;
+    }
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
     const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
     const revisionDigest = postRevisionDigest(doc);
@@ -501,7 +506,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       removeInteractions(db, row.publicationId);
     }
     // 恢复历史仍读取 posts；来源只在有文章成功时记录，全草稿不会用掉首发确认。
-    const blogSource = posts.some((post) => post.hasBody) && posts.length === manifest.documents.length &&
+    const blogSource = manifest.protocol !== AUTO_POST_PROTOCOL_VERSION &&
+      posts.some((post) => post.hasBody) && posts.length === manifest.documents.length &&
       manifest.target.scope !== 'doc' && manifest.target.treePath !== undefined
       ? { notebookId, path: manifest.target.treePath } : undefined;
     done.run(null, null, JSON.stringify({ posts, blogSource }), now, job.id);
@@ -520,7 +526,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
     const posts: PublishedPost[] = [];
     // 自动更新请求带此标记：只上线清单内文章，缺席文章留待作者确认。
-    const keepMissing = existsSync(join(folder, 'no-withdraw'));
+    const keepMissing = manifest.protocol === AUTO_POST_PROTOCOL_VERSION || existsSync(join(folder, 'no-withdraw'));
     let stale = false;
     let conflict = false;
     for (const doc of manifest.documents) {
@@ -530,6 +536,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         const result = commitPost.immediate(job, manifest, doc, html, metadata, !keepMissing);
         if (result === 'stale') { stale = true; break; }
         if (result === 'conflict') { conflict = true; break; }
+        if (result === 'forbidden') {
+          failed.run('FORBIDDEN', '自动发布范围或暂停状态已变化。', Date.now(), job.id);
+          return;
+        }
         // 事务里发现设备已撤销：停止整批，已提交的篇保持生效。
         if (!result) break;
         posts.push(result);

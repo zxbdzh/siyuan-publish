@@ -4,6 +4,8 @@ import { z } from 'zod';
 export const PROTOCOL_VERSION = 1;
 // 旧站点必须拒绝新分享格式，不能丢掉未知访问设置后发布为无密码链接。
 export const SHARE_PROTOCOL_VERSION = 2;
+// 独立协议确保旧站拒绝后台任务，不会把它当手动发布放行。
+export const AUTO_POST_PROTOCOL_VERSION = 3;
 
 // 博客保留原有篇数上限；分享每篇正文都占一个上传文件名额。
 const MAX_POST_DOCUMENTS = 1_000;
@@ -96,6 +98,8 @@ const manifestDocumentFields = z.object({
   /** 题头图在清单里的相对路径；服务端按资源哈希映射成站内地址，用作分享卡封面。 */
   titleImage: safeRelativePathSchema.optional(),
   sourceUpdatedAt: z.number().int().nonnegative(),
+  // 自动更新逐篇确认当前版本，null 表示预览时尚未发布。
+  expectedRevisionId: z.string().uuid().nullable().optional(),
 });
 
 export const manifestDocumentSchema = manifestDocumentFields
@@ -131,7 +135,7 @@ const storedShareAccessSchema = z.object({ ...shareAccessFields,
 
 export const publishManifestSchema = z
   .object({
-    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION)]),
+    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(AUTO_POST_PROTOCOL_VERSION)]),
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
@@ -146,6 +150,15 @@ export const publishManifestSchema = z
     const { target, documents } = manifest;
     if (manifest.kind === 'post' && documents.length > MAX_POST_DOCUMENTS) {
       ctx.addIssue({ code: z.ZodIssueCode.too_big, path: ['documents'], type: 'array', maximum: MAX_POST_DOCUMENTS, inclusive: true });
+    }
+    // 后台任务必须带逐篇基线，不能使用手动发布的宽松冲突规则。
+    if (manifest.protocol === AUTO_POST_PROTOCOL_VERSION) {
+      if (manifest.kind !== 'post' || manifest.baseRevisionId !== null || !target.treePath ||
+          documents.length !== 1 || documents.some((doc) => doc.expectedRevisionId === undefined || !doc.treePath || doc.alias !== undefined)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '自动博客任务必须包含单篇文档、内部路径及当前版本' });
+      }
+    } else if (documents.some((doc) => doc.expectedRevisionId !== undefined)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['documents'], message: '逐篇基线仅用于自动博客任务' });
     }
     if (manifest.protocol === SHARE_PROTOCOL_VERSION && manifest.kind !== 'share') {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '此协议仅用于分享' });
