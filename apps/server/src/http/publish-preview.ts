@@ -51,8 +51,8 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
           return fail(request, reply, 403, 'FORBIDDEN', '请先确认当前设备的目录发布。');
         }
         const baselines = documents.flatMap((doc) => {
-          const expectedRevisionId = getAutoPostBaseline(db, target, doc);
-          return expectedRevisionId === undefined ? [] : [{ documentId: doc.documentId, expectedRevisionId }];
+          const baseline = getAutoPostBaseline(db, target, doc);
+          return baseline === undefined ? [] : [{ documentId: doc.documentId, ...baseline }];
         });
         return ok(request, { epoch, ...computePostDiff(db, target, documents, false, true), baselines });
       }

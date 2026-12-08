@@ -83,6 +83,10 @@ describe('发布清单', () => {
     manifest.documents[0] = { ...manifest.documents[0]!, treePath, siblingOrder: 0 };
     expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
     manifest.documents[0]!.expectedRevisionId = null;
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
+    manifest.documents[0]!.expectedMetadataDigest = digest;
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
+    manifest.documents[0]!.expectedMetadataDigest = null;
     expect(publishManifestSchema.safeParse(manifest).success).toBe(true);
     expect(publishManifestSchema.safeParse({ ...manifest, kind: 'share' }).success).toBe(false);
     expect(publishManifestSchema.safeParse({ ...manifest, protocol: PROTOCOL_VERSION }).success).toBe(false);

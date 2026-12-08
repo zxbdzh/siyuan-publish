@@ -175,20 +175,20 @@ export class PublishSite {
     const changedPosts = new Set(modified.map((entry: unknown) => this.parsePreviewEntry(entry).documentId));
     const allowed = new Set(documents.map(({ documentId }) => documentId));
     const seen = new Set<string>();
-    const revisions = new Map<string, string | null>();
+    const baselineByDocument = new Map<string, Required<Pick<PublishManifest['documents'][number], 'expectedRevisionId' | 'expectedMetadataDigest'>>>();
     for (const entry of baselines) {
-      const { documentId, expectedRevisionId } = (entry ?? {}) as Record<string, unknown>;
+      const { documentId, expectedRevisionId, expectedMetadataDigest } = (entry ?? {}) as Record<string, unknown>;
       if (typeof documentId !== 'string' || !allowed.has(documentId) || seen.has(documentId) ||
-          (expectedRevisionId !== null && (typeof expectedRevisionId !== 'string' || !uuidPattern.test(expectedRevisionId)))) {
-        throw new SiteError('INVALID_RESPONSE');
-      }
+          (expectedRevisionId !== null && (typeof expectedRevisionId !== 'string' || !uuidPattern.test(expectedRevisionId))) ||
+          (expectedMetadataDigest !== null && (typeof expectedMetadataDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expectedMetadataDigest))) ||
+          (expectedRevisionId === null) !== (expectedMetadataDigest === null)) throw new SiteError('INVALID_RESPONSE');
       seen.add(documentId);
-      // 已有文章移动后也可能被预览列为新增，仍须沿用站点给出的旧版本。
+      // 已有文章移动后也可能被预览列为新增，仍须沿用站点给出的基线。
       if (newPosts.has(documentId) || (changedPosts.has(documentId) && expectedRevisionId !== null)) {
-        revisions.set(documentId, expectedRevisionId);
+        baselineByDocument.set(documentId, { expectedRevisionId, expectedMetadataDigest });
       }
     }
-    return { epoch, revisions };
+    return { epoch, baselineByDocument };
   }
 
   private parsePreviewEntry(entry: unknown): PreviewEntry {

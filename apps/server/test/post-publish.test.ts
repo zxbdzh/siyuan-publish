@@ -780,7 +780,8 @@ it('自动博客更新沿用预览版本，保留同目录其余文章，并尊�
     headers: { authorization: device.authorization }, payload: { target: batch.target, documents: batch.documents } });
   expect(response.statusCode).toBe(200);
   const baseline = response.json().data.baselines[0];
-  expect(baseline).toEqual({ documentId: rootId, expectedRevisionId: revisionIds(rootId)[0] });
+  expect(baseline).toEqual({ documentId: rootId, expectedRevisionId: revisionIds(rootId)[0],
+    expectedMetadataDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
   for (const metadata of [{ siblingOrder: 1 }, { hpath: '/重命名的路径' }, { titleImage: 'assets/cover.png' }]) {
     const metadataOnly = manifest([{ ...parent, ...metadata }], { treePath: parent.treePath });
     const metadataPreview = await app.inject({ method: 'POST', url: '/api/publish/preview?automatic=1',
@@ -789,7 +790,7 @@ it('自动博客更新沿用预览版本，保留同目录其余文章，并尊�
     expect((await previewManifest(metadataOnly)).json().data.modified).toEqual([]);
   }
   const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
-    documents: [{ ...batch.documents[0], expectedRevisionId: baseline.expectedRevisionId }] });
+    documents: [{ ...batch.documents[0], expectedRevisionId: baseline.expectedRevisionId, expectedMetadataDigest: baseline.expectedMetadataDigest }] });
   expect((await upload(automatic)).statusCode).toBe(202);
   expect((await finished(automatic.jobId)).state).toBe('done');
   expect((await app.inject(`/blog/${rootId}`)).body).toContain(changed.text);
@@ -930,29 +931,41 @@ async function queueStale(parsed: PublishManifest, bodies: ReadonlyMap<string, B
     .run(jobId, device.id, parsed.deviceEpoch, parsed.baseRevisionId, parsed.sourceUpdatedAt, digest, `uploads/${jobId}`);
 }
 
-it.each(['paused', 'withdrawn', 'changed'] as const)('自动任务排队后文章状态变为 %s 时保留线上状态', async (transition) => {
+it.each(['paused', 'withdrawn', 'changed', 'reordered'] as const)('自动任务排队后文章状态变为 %s 时保留线上状态', async (transition) => {
   const parent = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 };
   root('one', parent.treePath, '阅读目录', 0);
   db.prepare('UPDATE devices SET auto_publish = 1 WHERE id = ?').run(device.id);
   db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 1, ?)').run(device.id);
   await publish([parent]);
-  const baseline = revisionIds(rootId)[0]!;
   const candidate = { ...parent, text: '排队中的旧版本' };
   const batch = manifest([candidate], { treePath: parent.treePath });
+  const preview = await app.inject({ method: 'POST', url: '/api/publish/preview?automatic=1',
+    headers: { authorization: device.authorization }, payload: { target: batch.target, documents: batch.documents } });
+  expect(preview.statusCode).toBe(200);
+  const { expectedRevisionId, expectedMetadataDigest } = preview.json().data.baselines[0];
   const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
-    documents: [{ ...batch.documents[0], expectedRevisionId: baseline }] });
+    documents: [{ ...batch.documents[0], expectedRevisionId, expectedMetadataDigest }] });
 
   if (transition === 'paused') db.prepare('UPDATE posts SET auto_update_paused = 1 WHERE alias = ?').run(rootId);
   if (transition === 'withdrawn') db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = ?").run(rootId);
   if (transition === 'changed') await publish([{ ...parent, text: '已经成功发布的新版' }]);
+  if (transition === 'reordered') {
+    await publish([{ ...parent, siblingOrder: 5 }]);
+    expect(revisionIds(rootId)).toEqual([expectedRevisionId]);
+    textById.set(rootId, candidate.text);
+    const conflict = await upload({ ...automatic, jobId: randomUUID() });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().code).toBe('BASE_CONFLICT');
+  }
   const expected = revisionIds(rootId);
   // 直接布置已受理任务，确定性覆盖执行阶段的检查，不依赖异步队列抢占时序。
   await queueStale(automatic, new Map([[rootId, html(candidate.text)]]));
   await publish([{ id: outsideId, title: '队列触发文档', hpath: '/队列触发文档', text: '单独发布',
     treePath: `/${outsideId}`, siblingOrder: 0 }], `/${outsideId}`, outsideId);
   expect(await finished(automatic.jobId)).toMatchObject({ state: 'failed',
-    errorCode: transition === 'changed' ? 'BASE_CONFLICT' : 'FORBIDDEN' });
+    errorCode: transition === 'changed' || transition === 'reordered' ? 'BASE_CONFLICT' : 'FORBIDDEN' });
   expect(revisionIds(rootId)).toEqual(expected);
+  expect(db.prepare('SELECT sibling_order FROM posts WHERE alias = ?').pluck().get(rootId)).toBe(transition === 'reordered' ? 5 : 0);
   expect(posts().find((post) => post.documentId === rootId)?.status).toBe(transition === 'withdrawn' ? 'withdrawn' : 'active');
 });
 

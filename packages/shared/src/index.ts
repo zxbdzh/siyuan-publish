@@ -98,8 +98,9 @@ const manifestDocumentFields = z.object({
   /** 题头图在清单里的相对路径；服务端按资源哈希映射成站内地址，用作分享卡封面。 */
   titleImage: safeRelativePathSchema.optional(),
   sourceUpdatedAt: z.number().int().nonnegative(),
-  // 自动更新逐篇确认当前版本，null 表示预览时尚未发布。
+  // 正文版本不会随目录或封面修改而改变，后台需同时绑定两项；均为 null 才表示尚未发布。
   expectedRevisionId: z.string().uuid().nullable().optional(),
+  expectedMetadataDigest: sha256HexSchema.nullable().optional(),
 });
 
 export const manifestDocumentSchema = manifestDocumentFields
@@ -154,10 +155,12 @@ export const publishManifestSchema = z
     // 后台任务必须带逐篇基线，不能使用手动发布的宽松冲突规则。
     if (manifest.protocol === AUTO_POST_PROTOCOL_VERSION) {
       if (manifest.kind !== 'post' || manifest.baseRevisionId !== null || !target.treePath ||
-          documents.length !== 1 || documents.some((doc) => doc.expectedRevisionId === undefined || !doc.treePath || doc.alias !== undefined)) {
+          documents.length !== 1 || documents.some((doc) => doc.expectedRevisionId === undefined ||
+            doc.expectedMetadataDigest === undefined || (doc.expectedRevisionId === null) !== (doc.expectedMetadataDigest === null) ||
+            !doc.treePath || doc.alias !== undefined)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '自动博客任务必须包含单篇文档、内部路径及当前版本' });
       }
-    } else if (documents.some((doc) => doc.expectedRevisionId !== undefined)) {
+    } else if (documents.some((doc) => doc.expectedRevisionId !== undefined || doc.expectedMetadataDigest !== undefined)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['documents'], message: '逐篇基线仅用于自动博客任务' });
     }
     if (manifest.protocol === SHARE_PROTOCOL_VERSION && manifest.kind !== 'share') {

@@ -5,6 +5,7 @@ import { PublishSite } from '../src/site.js';
 const notebookId = '20261203000000-book001';
 const id = '20261203000000-root001';
 const revision = '00000000-0000-4000-8000-000000000002';
+const metadataDigest = 'a'.repeat(64);
 const device = { deviceId: '00000000-0000-4000-8000-000000000001', deviceToken: 'a'.repeat(43) };
 const root = { documentId: id, notebookId, path: `/${id}`, hpath: '/测试' };
 const origin = 'http://127.0.0.1:18968';
@@ -28,7 +29,7 @@ function fixture(options: { dynamic?: boolean; lateDraft?: boolean; missingAsset
       case '/api/filetree/listDocsByPath': return ok({ files: [{ id, path: `/${id}.sy` }] });
       case `${origin}/api/device/me`: return ok({ id: device.deviceId, name: '本机', platform: 'desktop', autoPublish: true, epoch: 3 });
       case `${origin}/api/publish/preview?automatic=1`: return ok({ epoch: 3, added: [], modified: [{ documentId: id, title: '测试', alias: id }],
-        baselines: options.baseline === false ? [] : [{ documentId: id, expectedRevisionId: revision }] });
+        baselines: options.baseline === false ? [] : [{ documentId: id, expectedRevisionId: revision, expectedMetadataDigest: metadataDigest }] });
       case `${origin}/api/publish/jobs?withdraw=0`:
         manifestBodies.push(JSON.parse(String((init?.body as FormData).get('manifest'))));
         jobId = new Headers(init?.headers).get('idempotency-key');
@@ -50,7 +51,7 @@ it('按保存的文档预览并上传协议三，重叠目录只提交一次', a
   const { run, manifestBodies, transport } = fixture();
   await run();
   expect(manifestBodies).toEqual([expect.objectContaining({ protocol: 3, deviceEpoch: 3, baseRevisionId: null,
-    documents: [expect.objectContaining({ documentId: id, expectedRevisionId: revision })] })]);
+    documents: [expect.objectContaining({ documentId: id, expectedRevisionId: revision, expectedMetadataDigest: metadataDigest })] })]);
   expect(transport.mock.calls.at(-1)?.[0]).toMatch(/\/api\/publish\/jobs\/[\da-f-]{36}$/);
 });
 

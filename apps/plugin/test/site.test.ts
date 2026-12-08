@@ -241,20 +241,27 @@ it('自动预览只返回有明确版本基线的变化，旧站响应不允许�
     { documentId: entry.documentId, notebookId: 'notebook', hpath: '/', path: '/' }, device);
   const data = { epoch: 3, added: [{ ...entry, documentId: newId }],
     modified: [entry, { ...entry, documentId: pausedId }] };
+  const metadata = 'a'.repeat(64);
+  const existing = { expectedRevisionId: deviceId, expectedMetadataDigest: metadata };
+  const unpublished = { expectedRevisionId: null, expectedMetadataDigest: null };
   const transport = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ code: 0, data: { ...data, baselines: [
-      { documentId: entry.documentId, expectedRevisionId: deviceId }, { documentId: newId, expectedRevisionId: null },
+      { documentId: entry.documentId, ...existing }, { documentId: newId, ...unpublished },
     ] } }))
     .mockResolvedValueOnce(Response.json({ code: 0, data: { ...data, baselines: [
-      { documentId: entry.documentId, expectedRevisionId: null },
+      { documentId: entry.documentId, ...unpublished },
     ] } }))
-    .mockResolvedValueOnce(Response.json({ code: 0, data }));
+    .mockResolvedValueOnce(Response.json({ code: 0, data }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { ...data, baselines: [
+      { documentId: entry.documentId, expectedRevisionId: deviceId },
+    ] } }));
   const origin = 'http://127.0.0.1:18968';
   const site = new PublishSite(origin, transport);
   expect(await site.previewAutomaticPost(device, manifest)).toEqual({ epoch: 3,
-    revisions: new Map<string, string | null>([[entry.documentId, deviceId], [newId, null]]) });
+    baselineByDocument: new Map<string, typeof existing | typeof unpublished>([[entry.documentId, existing], [newId, unpublished]]) });
   expect(transport.mock.calls[0]![0]).toBe(`${origin}/api/publish/preview?automatic=1`);
-  expect((await site.previewAutomaticPost(device, manifest)).revisions.size).toBe(0);
+  expect((await site.previewAutomaticPost(device, manifest)).baselineByDocument.size).toBe(0);
+  await expect(site.previewAutomaticPost(device, manifest)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   await expect(site.previewAutomaticPost(device, manifest)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
 });
 
