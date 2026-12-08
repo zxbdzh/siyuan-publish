@@ -33,7 +33,8 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
     if (!roots.length) return;
     signal.throwIfAborted();
     const state = await site.getDevice(device);
-    if (!state.autoPublish) return;
+    // 站点已换用其他自动发布设备时必须让作者看到，而不是当作“没有变化”静默跳过。
+    if (!state.autoPublish) throw new SiteError('FORBIDDEN');
     const wanted = new Set(work.documentIds);
     const completed = new Set<string>();
     const trees = new Map<string, Awaited<ReturnType<typeof fetchBlogTree>>>();

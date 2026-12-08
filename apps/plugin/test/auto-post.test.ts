@@ -75,7 +75,8 @@ it.each([{ dynamic: true }, { lateDraft: true }, { baseline: false }])('未获�
 
 it('站点取消自动发布身份后不再上传', async () => {
   const { run, manifestBodies } = fixture({ autoPublish: false });
-  await run();
+  // 抛错而不是静默返回：作者需要在下一次保存时看到设备已被替换。
+  await expect(run()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   expect(manifestBodies).toEqual([]);
 });
 
