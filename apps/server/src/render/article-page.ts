@@ -2,6 +2,7 @@ import { load } from 'cheerio';
 import type { StaticManifest } from '../static-assets.js';
 import type { ArticleHeading } from './article-body.js';
 import { highlightScript, mermaidScript } from './article-scripts.js';
+import { articleLightboxScript } from './article-lightbox.js';
 
 export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
 
@@ -326,25 +327,32 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .blog-toc .toc-l2 a { padding-inline-start: 1.85rem; }
 .blog-toc .toc-l3 a { padding-inline-start: 2.7rem; }
 .blog-toc .toc-l4 a { padding-inline-start: 3.55rem; }
-.blog-article-body .protyle-wysiwyg img[aria-haspopup="dialog"] { cursor: zoom-in; }
-.blog-article-body img[aria-haspopup="dialog"]:focus-visible, .blog-article-body .blog-copy:focus-visible,
-.blog-lightbox button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.blog-article-body .protyle-wysiwyg img[aria-haspopup="dialog"], [data-lightbox-scope] .protyle-wysiwyg img[aria-haspopup="dialog"] { cursor: zoom-in; }
+.blog-article-body img[aria-haspopup="dialog"]:focus-visible, [data-lightbox-scope] img[aria-haspopup="dialog"]:focus-visible,
+.blog-article-body .blog-copy:focus-visible, .blog-lightbox button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 body.blog-lightbox-open { overflow: hidden; }
-/* 深墨背景随纸色轻微变化；底栏固定在视口内，原尺寸滚动时也能随时关闭。 */
-.blog-lightbox { --viewer: color-mix(in srgb, var(--paper) 12%, #101313);
-  --viewer-panel: color-mix(in srgb, var(--paper) 10%, #1c1f1f); --viewer-rule: #ffffff38;
+/* 深墨背景沿用纸色；舞台和控件分行，缩放或拖图时仍能随时关闭。 */
+.blog-lightbox { --viewer: color-mix(in srgb, var(--paper, #f2f2ef) 12%, #101313);
+  --viewer-panel: color-mix(in srgb, var(--paper, #f2f2ef) 10%, #1c1f1f); --viewer-rule: #ffffff38;
   position: fixed; inset: 0; z-index: 1000; box-sizing: border-box; display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: auto; overscroll-behavior: contain;
-  padding: clamp(1rem, 3vw, 2.5rem); padding-block-end: calc(6.5rem + env(safe-area-inset-bottom)); background: var(--viewer); }
-.blog-lightbox > img { box-sizing: border-box; min-inline-size: 0; min-block-size: 0; max-inline-size: 100%; max-block-size: 100%;
-  inline-size: auto; block-size: auto; object-fit: contain; padding: clamp(.35rem, .75vw, .65rem);
-  border: 1px solid color-mix(in srgb, var(--paper) 70%, #fff); background: var(--paper);
-  box-shadow: 3px 3px 0 #0008; cursor: zoom-in; }
-/* 原尺寸从左上方展开，确保手机也能滚到图片的起始边缘。 */
-.blog-lightbox > img.is-zoomed { max-inline-size: none; max-block-size: none; place-self: start; margin-inline: auto; cursor: zoom-out; }
-.blog-lightbox-controls { position: fixed; z-index: 1; inset: auto auto max(1.25rem, env(safe-area-inset-bottom)) 50%;
-  transform: translateX(-50%); box-sizing: border-box; display: flex; align-items: center; gap: .25rem;
-  max-inline-size: calc(100% - 1.5rem); padding: .35rem; border: 1px solid var(--viewer-rule);
+  grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr); place-items: center; overflow: hidden;
+  padding: clamp(.75rem, 2vw, 1.5rem); padding-block-end: max(.75rem, env(safe-area-inset-bottom)); background: var(--viewer); }
+.blog-lightbox-stage { position: relative; display: grid; place-items: center; min-inline-size: 0; min-block-size: 0;
+  inline-size: 100%; block-size: 100%; overflow: hidden; touch-action: none; user-select: none; container-type: size; }
+.blog-lightbox-stage > img { display: block; box-sizing: border-box; max-inline-size: 100cqw; max-block-size: 100cqh;
+  inline-size: auto; block-size: auto; object-fit: contain; padding: clamp(.25rem, .6vw, .5rem); cursor: zoom-in;
+  border: 1px solid color-mix(in srgb, var(--paper, #f2f2ef) 70%, #fff); background: var(--paper, #f2f2ef);
+  box-shadow: 3px 3px 0 #0008; transform-origin: center; }
+.blog-lightbox-stage > img.is-zoomed { cursor: grab; }
+.blog-lightbox-stage:active > img.is-zoomed { cursor: grabbing; }
+.blog-lightbox-thumbnails { display: flex; justify-content: safe center; gap: .4rem; box-sizing: border-box;
+  max-inline-size: min(100%, 42rem); overflow-x: auto; padding: .65rem .25rem .2rem; scrollbar-width: thin; }
+.blog-lightbox-thumbnails:empty { display: none; }
+.blog-lightbox-thumbnails button { flex: none; inline-size: 3.5rem; block-size: 2.75rem; padding: 2px; opacity: .62; }
+.blog-lightbox-thumbnails button[aria-current="true"] { opacity: 1; outline: 2px solid #f2f2ef; outline-offset: 1px; }
+.blog-lightbox-thumbnails img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.blog-lightbox-controls { box-sizing: border-box; display: flex; align-items: center; gap: .25rem;
+  max-inline-size: calc(100% - .5rem); padding: .25rem; border: 1px solid var(--viewer-rule);
   background: var(--viewer-panel); color: #f2f2ef; box-shadow: 2px 2px 0 #0008; }
 .blog-lightbox button { display: inline-flex; flex: none; align-items: center; justify-content: center;
   box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; padding: .5rem;
@@ -354,7 +362,7 @@ body.blog-lightbox-open { overflow: hidden; }
 .blog-lightbox button:not(:disabled):active { background: #ffffff24; }
 .blog-lightbox button:disabled { opacity: .3; cursor: default; }
 .blog-lightbox button:focus-visible { outline: 2px solid #f2f2ef; outline-offset: -3px; }
-.blog-lightbox button:last-child { margin-inline-start: .25rem; border-inline-start-color: var(--viewer-rule); }
+.blog-lightbox-controls button:last-child { margin-inline-start: .25rem; border-inline-start-color: var(--viewer-rule); }
 .blog-lightbox-count { min-inline-size: 5ch; padding-inline: .5rem; color: #d3d4d0; text-align: center;
   white-space: nowrap; font: .78rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .blog-lightbox button svg, .blog-article-body .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;
@@ -568,76 +576,6 @@ const articleToolsScript = `(function(){
     el.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="' + path + '"/></svg>';
     return el;
   }
-
-  const images = Array.from(article.querySelectorAll('.protyle-wysiwyg img'));
-  if (images.length) {
-    const dialog = document.createElement('div'), preview = document.createElement('img');
-    dialog.className = 'blog-lightbox'; dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', '图片预览');
-    const controls = document.createElement('div'); controls.className = 'blog-lightbox-controls';
-    const count = document.createElement('span'); count.className = 'blog-lightbox-count';
-    count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
-    const prev = button('上一张', 'm10 3-5 5 5 5'), next = button('下一张', 'm6 3 5 5-5 5');
-    const close = button('关闭', 'm4 4 8 8m0-8-8 8');
-    // 放大镜图标：D73 要求灯箱可缩放，按钮在原始尺寸与适应窗口之间切换。
-    const zoom = button('放大图片', 'M7 2.5a4.5 4.5 0 1 0 2.7 8.1l2.9 2.9 1-1-2.9-2.9A4.5 4.5 0 0 0 7 2.5ZM5.5 7h3M7 5.5v3');
-    zoom.setAttribute('aria-pressed', 'false');
-    const buttons = images.length === 1 ? [zoom, close] : [prev, next, zoom, close];
-    for (const el of [prev, next, close, zoom]) el.setAttribute('aria-label', el.title);
-    prev.disabled = next.disabled = images.length === 1;
-    controls.append(prev, count, next, zoom, close); dialog.append(preview, controls);
-    let current = 0, trigger, background = [], zoomed = false;
-    function setZoom(on) {
-      zoomed = on; preview.classList.toggle('is-zoomed', on);
-      const label = on ? '缩小图片' : '放大图片';
-      zoom.title = label; zoom.setAttribute('aria-label', label);
-      zoom.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    function show(index) {
-      current = (index + images.length) % images.length;
-      const image = images[current];
-      count.textContent = (current + 1) + ' / ' + images.length;
-      setZoom(false);
-      preview.alt = image.alt || ('图片 ' + (current + 1)); preview.src = image.currentSrc || image.src;
-    }
-    function open(index) {
-      trigger = images[index]; show(index);
-      // 只恢复本次禁用的区域，切图不更换关闭后应回到的原图。
-      background = Array.from(document.body.children).filter(el => el.matches('header, main, footer') && !el.inert);
-      document.body.append(dialog); document.body.classList.add('blog-lightbox-open'); close.focus();
-      background.forEach(el => { el.inert = true; });
-    }
-    function dismiss() {
-      dialog.remove(); document.body.classList.remove('blog-lightbox-open');
-      background.forEach(el => { el.inert = false; }); trigger.focus({preventScroll: true});
-    }
-    images.forEach((image, index) => {
-      image.tabIndex = 0; image.setAttribute('role', 'button'); image.setAttribute('aria-haspopup', 'dialog');
-      image.setAttribute('aria-label', '查看大图：' + (image.alt || ('图片 ' + (index + 1))));
-      image.addEventListener('click', e => { e.preventDefault(); open(index); });
-      image.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(index); }
-      });
-    });
-    prev.addEventListener('click', () => show(current - 1)); next.addEventListener('click', () => show(current + 1));
-    zoom.addEventListener('click', () => setZoom(!zoomed));
-    preview.addEventListener('click', () => setZoom(!zoomed));
-    close.addEventListener('click', dismiss);
-    dialog.addEventListener('click', e => { if (e.target === dialog) dismiss(); });
-    dialog.addEventListener('keydown', e => {
-      if (e.key === 'Escape') dismiss();
-      else if (e.key === 'ArrowLeft') show(current - 1);
-      else if (e.key === 'ArrowRight') show(current + 1);
-      else if (e.key === '+' || e.key === '=') setZoom(true);
-      else if (e.key === '-') setZoom(false);
-      else if (e.key === 'Tab') {
-        const step = e.shiftKey ? -1 : 1;
-        buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
-      } else return;
-      e.preventDefault();
-    });
-  }
-
   async function copy(text, trigger) {
     // Clipboard API 可能被浏览器策略拒绝；失败后仍要试旧接口，不能直接报错。
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -760,8 +698,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   // 目录与文内链接继续使用原 id，合并后唯一的跳转目标是页标题。
   const titleHeading = `<h1 class="article-title"${merged?.id ? ` id="${escapeHtml(merged.id)}"` : ''}>${title}</h1>`;
   const toc = article && options.headings ? tocSection(options.headings) : '';
-  // 没有图片也没有代码块的正文不需要灯箱和复制脚本。
-  const tools = article && options.html && (/<img\b/.test(options.html) || options.html.includes('code-block'));
+  // 图片灯箱与博客代码复制分开挂载；分享页只使用本次渲染的 article 正文。
+  const hasImages = Boolean(options.html && /<img\b/i.test(options.html));
+  const copyTools = article && options.html && options.html.includes('code-block');
 
   const head = [
     options.manifest.base ? `<link rel="stylesheet" href="/static/${options.manifest.base}">` : '',
@@ -779,10 +718,13 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
   const scripts = [
+    // 只按本次正文的图片启用灯箱；复制按钮仍限定博客文章。
+    hasImages ? `<script nonce="${options.nonce}">${articleLightboxScript}</script>` : '',
+    copyTools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',
     // 只有正文里真的带数据库导出表格时才输出这段脚本，普通文章不多付体积。
     options.html?.includes('data-type="NodeTable"') ? `<script nonce="${options.nonce}">${avTableScript}</script>` : '',
     toc ? `<script nonce="${options.nonce}">${tocScript}</script>` : '',
-    tools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
+    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
     mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
     trackVisits ? `<script nonce="${options.nonce}">${visitsScript}</script>` : '',
   ].filter(Boolean).join('\n');
@@ -794,9 +736,10 @@ export function renderArticlePage(options: ArticlePageOptions): string {
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
 
-  const body = `${options.html === null ? '' : articleBody(merged?.html ?? options.html)}
-  ${options.listing ?? ''}
-  ${options.afterArticle ?? ''}`;
+  const body = options.html === null ? '' : articleBody(merged?.html ?? options.html);
+  const articleContent = options.html === null ? '' : hasImages
+    ? article ? `<div class="blog-article-body" data-lightbox-scope>${body}</div>` : `<div data-lightbox-scope>${body}</div>`
+    : article ? `<div class="blog-article-body">${body}</div>` : body;
   const main = unavailable
     ? `<main class="unavailable" aria-labelledby="unavailable-title">
   <section class="unavailable-panel">
@@ -809,13 +752,16 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   <h1 id="share-unlock-title">${title}</h1>${options.shareUnlock}
 </main>`
     : options.shareDirectory ? `<main class="article-wrap share-reading">
-  <article>${titleHeading}${body}</article>
+  <article>${titleHeading}${articleContent}
+  ${options.afterArticle ?? ''}</article>
   ${options.shareDirectory}
 </main>`
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
   ${blog ? blogHeader(blog, titleHeading) : titleHeading}
   ${toc}
-  ${article ? `<div class="blog-article-body">${body}</div>` : body}
+  ${blog ? (article ? articleContent : body) : articleContent}
+  ${options.listing ?? ''}
+  ${options.afterArticle ?? ''}
 </main>`;
 
   // 附加样式是 Neo 预置 class 的选择器入口，必须在首屏 HTML 上就存在，避免闪一下默认主题。
