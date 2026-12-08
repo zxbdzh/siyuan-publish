@@ -790,7 +790,7 @@ it('自动博客更新沿用预览版本，保留同目录其余文章，并尊�
     expect((await previewManifest(metadataOnly)).json().data.modified).toEqual([]);
   }
   const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
-    documents: [{ ...batch.documents[0], expectedRevisionId: baseline.expectedRevisionId, expectedMetadataDigest: baseline.expectedMetadataDigest }] });
+    documents: [{ ...batch.documents[0], dynamicScope: [], expectedRevisionId: baseline.expectedRevisionId, expectedMetadataDigest: baseline.expectedMetadataDigest }] });
   expect((await upload(automatic)).statusCode).toBe(202);
   expect((await finished(automatic.jobId)).state).toBe('done');
   expect((await app.inject(`/blog/${rootId}`)).body).toContain(changed.text);
@@ -944,7 +944,7 @@ it.each(['paused', 'withdrawn', 'changed', 'reordered'] as const)('自动任务�
   expect(preview.statusCode).toBe(200);
   const { expectedRevisionId, expectedMetadataDigest } = preview.json().data.baselines[0];
   const automatic = publishManifestSchema.parse({ ...batch, protocol: AUTO_POST_PROTOCOL_VERSION, deviceEpoch: 1,
-    documents: [{ ...batch.documents[0], expectedRevisionId, expectedMetadataDigest }] });
+    documents: [{ ...batch.documents[0], dynamicScope: [], expectedRevisionId, expectedMetadataDigest }] });
 
   if (transition === 'paused') db.prepare('UPDATE posts SET auto_update_paused = 1 WHERE alias = ?').run(rootId);
   if (transition === 'withdrawn') db.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = ?").run(rootId);

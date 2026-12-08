@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDatabase } from '../db.js';
+import { saveDynamicScope } from './dynamic-scope.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
@@ -41,6 +42,8 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?)`);
   const copyAssets = db.prepare(`INSERT INTO revision_assets (revision_id, asset_hash, logical_path)
     SELECT ?, asset_hash, logical_path FROM revision_assets WHERE revision_id = ?`);
+  const copySnapshots = db.prepare(`INSERT INTO av_snapshots (revision_id, av_id, view_type, columns_json, rows_json)
+    SELECT ?, av_id, view_type, columns_json, rows_json FROM av_snapshots WHERE revision_id = ?`);
   const copyShareDocuments = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
     SELECT ?, document_id, position, title, tree_path, html FROM share_revision_documents WHERE revision_id = ?`);
   const supersede = db.prepare("UPDATE revisions SET state = 'superseded' WHERE id = ? AND state = 'active'");
@@ -79,6 +82,8 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
       target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary);
     // 附件引用整行复制；文件在内容库中按哈希共享，恢复不需要重新写入。
     copyAssets.run(newId, revisionId);
+    saveDynamicScope(db, newId, undefined, revisionId);
+    copySnapshots.run(newId, revisionId);
     if (target.kind === 'share') copyShareDocuments.run(newId, revisionId);
     if (target.currentRevisionId) supersede.run(target.currentRevisionId);
     switchRevision.run(newId, now, target.publicationId);

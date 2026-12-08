@@ -4,8 +4,10 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { AUTO_POST_PROTOCOL_VERSION, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { checkAutoPost } from './auto-post.js';
+import { saveDynamicScope } from './dynamic-scope.js';
+import { renderDynamicSnapshots, saveAvSnapshots } from './dynamic-snapshots.js';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
 import { authenticateDevice } from '../http/device-auth.js';
@@ -338,9 +340,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const doc = documents.find(({ documentId }) => documentId === target.documentId);
     if (!doc) throw new Error('清单不包含目标文档。');
     const { title, summary } = doc;
-    const revisionDigestFor = ({ title, digest, summary, assets }: ManifestDocument) => {
+    const revisionDigestFor = ({ title, digest, summary, assets, av, dynamicScope }: ManifestDocument) => {
       const assetDigests = assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
-      return { title, digest, summary, assetDigests };
+      return { title, digest, summary, assetDigests, ...(av.length ? { av } : {}),
+        ...(dynamicScope?.length ? { dynamicScope } : {}) };
     };
     // 单篇沿用旧摘要；多篇还需比对目录、文档次序和每篇内容。
     const revisionContent = target.scope === 'doc' ? revisionDigestFor(doc) : {
@@ -376,6 +379,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const revisionId = randomUUID();
     createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, htmls[documents.indexOf(doc)]!, revisionDigest, summary ?? null,
       target.scope === 'doc' ? doc.sourceUpdatedAt : manifest.sourceUpdatedAt, now, job.deviceId, null, null);
+    for (const item of documents) saveAvSnapshots(db, revisionId, item.av, item.documentId);
     if (target.scope !== 'doc') {
       for (const [position, item] of documents.entries()) {
         saveShareDocument.run(revisionId, item.documentId, position, item.title, item.treePath!, htmls[position]!);
@@ -401,9 +405,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!enabledDevice.get(job.deviceId)) return undefined;
     // 每篇都在自己的事务里再校验一次：接管发生在批次中途时，后续篇不得继续覆盖。
     if (job.deviceEpoch !== epochOf()) return 'stale' as const;
-    if (manifest.protocol === AUTO_POST_PROTOCOL_VERSION) {
+    if (isAutomaticPostProtocol(manifest.protocol)) {
       const error = checkAutoPost(db, job.deviceId, manifest.deviceEpoch, manifest.target, doc);
-      if (error) return error === 'EPOCH_STALE' ? 'stale' as const : error === 'BASE_CONFLICT' ? 'conflict' as const : 'forbidden' as const;
+      if (error) return error === 'EPOCH_STALE' ? 'stale' as const : error === 'BASE_CONFLICT' ? 'conflict' as const
+        : error === 'DYNAMIC_SCOPE_EXPANDED' ? 'dynamic-scope' as const : 'forbidden' as const;
     }
     const current = currentPost.get(doc.documentId) as CurrentPost | undefined;
     const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
@@ -450,6 +455,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, doc.title, html, revisionDigest,
         doc.summary ?? null, doc.sourceUpdatedAt, now, job.deviceId, text, doc.titleImage ?? null);
       store.addReferences(revisionId, doc.assets);
+      saveAvSnapshots(db, revisionId, doc.av, doc.documentId);
       if (current?.revisionId) supersede.run(current.revisionId);
       switchRevision.run(revisionId, now, publicationId);
       savePostContent.run(now, publicationId);
@@ -466,6 +472,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         saveTitleImage.run(doc.titleImage ?? null, current.revisionId);
       }
     }
+    if (revisionId) saveDynamicScope(db, revisionId, doc.dynamicScope,
+      isAutomaticPostProtocol(manifest.protocol) ? current?.revisionId ?? undefined : undefined);
     // 旧版首次重发即使正文未变，也补齐列表所需的版本信息。
     saveBodyMetadata.run(hasBody, autoSummary, revisionId);
     // 索引与版本同事务：正文、标题、标签任一变化都整体重建。
@@ -506,7 +514,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       removeInteractions(db, row.publicationId);
     }
     // 恢复历史仍读取 posts；来源只在有文章成功时记录，全草稿不会用掉首发确认。
-    const blogSource = manifest.protocol !== AUTO_POST_PROTOCOL_VERSION &&
+    const blogSource = !isAutomaticPostProtocol(manifest.protocol) &&
       posts.some((post) => post.hasBody) && posts.length === manifest.documents.length &&
       manifest.target.scope !== 'doc' && manifest.target.treePath !== undefined
       ? { notebookId, path: manifest.target.treePath } : undefined;
@@ -520,13 +528,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const body = await readFile(join(folder, doc.htmlPath));
     if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
     for (const asset of doc.assets) await store.put(join(folder, asset.path), asset);
-    return rewriteDocumentLinks(body.toString('utf8'), doc.assets);
+    return rewriteDocumentLinks(renderDynamicSnapshots(body.toString('utf8'), doc.av, manifest.target.notebookId), doc.assets);
   }
 
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
     const posts: PublishedPost[] = [];
     // 自动更新请求带此标记：只上线清单内文章，缺席文章留待作者确认。
-    const keepMissing = manifest.protocol === AUTO_POST_PROTOCOL_VERSION || existsSync(join(folder, 'no-withdraw'));
+    const keepMissing = isAutomaticPostProtocol(manifest.protocol) || existsSync(join(folder, 'no-withdraw'));
     let stale = false;
     let conflict = false;
     for (const doc of manifest.documents) {
@@ -536,6 +544,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         const result = commitPost.immediate(job, manifest, doc, html, metadata, !keepMissing);
         if (result === 'stale') { stale = true; break; }
         if (result === 'conflict') { conflict = true; break; }
+        if (result === 'dynamic-scope') {
+          failed.run('DYNAMIC_SCOPE_EXPANDED', '动态内容新增了行、字段或来源，请预览确认后重新发布。网站保留上一版。', Date.now(), job.id);
+          return;
+        }
         if (result === 'forbidden') {
           failed.run('FORBIDDEN', '自动发布范围或暂停状态已变化。', Date.now(), job.id);
           return;
@@ -591,7 +603,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
           const body = await readFile(join(folder, doc.htmlPath));
           if (createHash('sha256').update(body).digest('hex') !== doc.digest) throw new Error('发布正文摘要不符。');
           for (const asset of doc.assets) await store.put(join(folder, asset.uploadPath ?? asset.path), asset);
-          htmls.push(rewriteDocumentLinks(body.toString('utf8'), doc.assets));
+          htmls.push(rewriteDocumentLinks(renderDynamicSnapshots(body.toString('utf8'), doc.av, manifest.target.notebookId), doc.assets));
         }
         // 只有每篇正文和附件都校验成功，才切换这个链接的整份版本。
         commit.immediate(job, manifest, htmls);

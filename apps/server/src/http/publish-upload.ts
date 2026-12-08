@@ -53,7 +53,7 @@ export async function matchesSharePassword(password: string, stored: string | nu
 
 function collectFiles(manifest: PublishManifest) {
   const { documents: docs, target } = manifest;
-  if (docs.some((doc) => !doc.htmlPath || doc.av.length) ||
+  if (docs.some((doc) => !doc.htmlPath) ||
       new Set(docs.map((doc) => doc.documentId)).size !== docs.length ||
       new Set(docs.map((doc) => doc.htmlPath)).size !== docs.length) {
     throw invalid('每篇文档必须唯一，并各自提供独立的 HTML 文件。');

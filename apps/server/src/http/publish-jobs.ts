@@ -10,7 +10,7 @@ import { authenticateDevice } from './device-auth.js';
 import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
 import { shareLink, shareOriginOf } from '../share-links.js';
-import { AUTO_POST_PROTOCOL_VERSION } from '@siyuan-publish/shared';
+import { isAutomaticPostProtocol } from '@siyuan-publish/shared';
 import { checkAutoPost } from '../publish/auto-post.js';
 
 const jobIdSchema = z.string().uuid();
@@ -100,7 +100,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
         const digest = createHash('sha256').update(JSON.stringify(contents)).digest('hex');
         await writeFile(join(staging, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
         // 标记随上传目录一起改名；处理任务据此跳过撤下，重试沿用同一目录仍生效。
-        const automatic = manifest.protocol === AUTO_POST_PROTOCOL_VERSION;
+        const automatic = isAutomaticPostProtocol(manifest.protocol);
         if (automatic || withdraw.data === '0') await writeFile(join(staging, 'no-withdraw'), '');
         const result = db.transaction(() => {
           // 上传可能耗时；受理时再次确认令牌没有在上传期间撤销。

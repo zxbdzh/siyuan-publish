@@ -175,6 +175,11 @@ it('恢复生成新版本并把阅读页切回旧正文，评论保持不动', a
   const publicationId = publicationOf(docA);
   const oldRevision = (await history(publicationId)).json().data.revisions[1].id as string;
 
+  const confirmedScope = JSON.stringify([{ blockId: docA, kind: 'query', sourceId: docA,
+    viewId: '', rowIds: [docB], fieldIds: [], sourceIds: [docB] }]);
+  db.prepare('UPDATE revisions SET dynamic_scope_json = ? WHERE id = ?').run(confirmedScope, oldRevision);
+  db.prepare('INSERT INTO av_snapshots (revision_id, av_id, view_type, columns_json, rows_json) VALUES (?, ?, ?, ?, ?)')
+    .run(oldRevision, `${docA}/synthetic-block`, 'table', '[]', '[]');
   // 评论不属于发布版本，恢复前后都应保留。
   db.prepare(`INSERT INTO comments (id, publication_id, nickname, body, status, created_at)
     VALUES (?, ?, '访客', '旧评论', 'approved', ?)`).run(randomUUID(), publicationId, Date.now());
@@ -184,6 +189,8 @@ it('恢复生成新版本并把阅读页切回旧正文，评论保持不动', a
   expect(response.json().data).toMatchObject({ publicationId, revisionId: expect.any(String) });
   const restoredRevision = response.json().data.revisionId as string;
   expect(restoredRevision).not.toBe(oldRevision);
+  expect(db.prepare('SELECT dynamic_scope_json FROM revisions WHERE id = ?').pluck().get(restoredRevision)).toBe(confirmedScope);
+  expect(db.prepare('SELECT av_id FROM av_snapshots WHERE revision_id = ?').pluck().all(restoredRevision)).toEqual([`${docA}/synthetic-block`]);
 
   const page = await app.inject(`/blog/${docA}`);
   expect(page.statusCode).toBe(200);

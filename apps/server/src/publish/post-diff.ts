@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { PublishPreview, PublishTarget } from '@siyuan-publish/shared';
+import type { AvSnapshot, DynamicScope, PublishPreview, PublishTarget } from '@siyuan-publish/shared';
 import type { AppDatabase } from '../db.js';
 
 type DigestSource = {
@@ -8,6 +8,8 @@ type DigestSource = {
   summary?: string | undefined;
   tags: readonly string[];
   assets: ReadonlyArray<{ path: string; hash: string }>;
+  dynamicScope?: DynamicScope | undefined;
+  av?: readonly AvSnapshot[] | undefined;
 };
 
 /**
@@ -19,7 +21,11 @@ export function postRevisionDigest(doc: DigestSource): string {
   const tags = [...new Set(doc.tags.map((tag) => tag.trim()).filter(Boolean))].sort();
   return createHash('sha256')
     .update(JSON.stringify({ title: doc.title, digest: doc.digest, summary: doc.summary, assetDigests,
-      ...(tags.length ? { tags } : {}) })).digest('hex');
+      ...(tags.length ? { tags } : {}), ...(doc.av?.length ? { av: doc.av } : {}),
+      // 相同展示值也可能来自不同数据源，身份变化不能被正文摘要掩盖。
+      ...(doc.dynamicScope?.length ? { dynamicScope: doc.dynamicScope.map((region) => ({ ...region,
+        rowIds: [...region.rowIds].sort(), fieldIds: [...region.fieldIds].sort(), sourceIds: [...region.sourceIds].sort(),
+      })).sort((a, b) => a.blockId.localeCompare(b.blockId)) } : {}) })).digest('hex');
 }
 
 export type PostDiffItem = { documentId: string; title: string; alias: string; currentTitle?: string;

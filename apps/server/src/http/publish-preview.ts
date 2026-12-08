@@ -5,6 +5,7 @@ import type { AppDatabase } from '../db.js';
 import { computePostDiff } from '../publish/post-diff.js';
 import { checkAutoPostDevice, getAutoPostBaseline, hasConfirmedAutoRoot } from '../publish/auto-post.js';
 import { authenticateDevice } from './device-auth.js';
+import { checkDynamicScope } from '../publish/dynamic-scope.js';
 
 function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
   return reply.code(status).send({ code, message, data: null, requestId: request.id });
@@ -52,9 +53,15 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
         }
         const baselines = documents.flatMap((doc) => {
           const baseline = getAutoPostBaseline(db, target, doc);
+          if (baseline && checkDynamicScope(db, baseline.expectedRevisionId, doc.dynamicScope)) return [];
           return baseline === undefined ? [] : [{ documentId: doc.documentId, ...baseline }];
         });
-        return ok(request, { epoch, ...computePostDiff(db, target, documents, false, true), baselines });
+        const blocked = documents.flatMap((doc) => {
+          const baseline = getAutoPostBaseline(db, target, doc);
+          return baseline && checkDynamicScope(db, baseline.expectedRevisionId, doc.dynamicScope)
+            ? [{ documentId: doc.documentId, code: 'DYNAMIC_SCOPE_EXPANDED' }] : [];
+        });
+        return ok(request, { epoch, ...computePostDiff(db, target, documents, false, true), baselines, blocked });
       }
       return ok(request, { epoch, ...computePostDiff(db, target, documents, withdraw.data !== '0') });
     });

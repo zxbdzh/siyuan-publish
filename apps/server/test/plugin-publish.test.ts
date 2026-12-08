@@ -55,6 +55,7 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
     expect(request.body).toEqual({ id: documentId });
     return { code: 0, msg: '', data: hpath };
   });
+  kernel.post('/api/file/getFile', async () => ({ ID: documentId, Type: 'NodeDocument', Children: [] }));
   kernel.post('/api/export/exportPreviewHTML', async (request) => {
     expect(request.body).toEqual({ id: documentId, addTitle: false, merge: false, keepJSEmbed: false });
     return { code: 0, msg: '', data: { id: documentId, type: 'NodeDocument', name: '合成文档 示例',
@@ -291,7 +292,12 @@ it('父子文档首发后仅思源块属性顺序变化时不误报，实际正�
     const parent = { id: parentId, title: '城市散步', path: `/${parentId}.sy`, hpath: '/城市散步', text: '合成路线', reversed: false };
     const child = { id: childId, title: '路线备忘', path: `/${parentId}/${childId}.sy`, hpath: '/城市散步/路线备忘', text: '合成备忘', reversed: false };
     const kernel: typeof fetch = async (input, init) => {
-      const { id } = JSON.parse(String(init?.body));
+      const { id, path } = JSON.parse(String(init?.body));
+      if (String(input) === '/api/file/getFile') {
+        const source = [parent, child].find((entry) => `/data/${notebookId}${entry.path}` === path);
+        if (!source) throw new Error('请求必须指向合成笔记');
+        return Response.json({ ID: source.id, Type: 'NodeDocument', Children: [] });
+      }
       const doc = [parent, child].find((entry) => entry.id === id);
       if (!doc) throw new Error('请求必须指向合成笔记');
       const updated = '20261207221339';

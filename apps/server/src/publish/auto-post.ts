@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ManifestDocument, PublishTarget } from '@siyuan-publish/shared';
 import type { AppDatabase } from '../db.js';
 import { isCoveredByBlogRoots, type BlogRootScope } from './blog-coverage.js';
+import { checkDynamicScope } from './dynamic-scope.js';
 
 export function checkAutoPostDevice(db: AppDatabase, deviceId: string, epoch: number) {
   const state = db.prepare('SELECT epoch, auto_device_id AS deviceId FROM publish_state WHERE id = 1')
@@ -51,4 +52,5 @@ export function checkAutoPost(db: AppDatabase, deviceId: string, epoch: number, 
   if (baseline.expectedRevisionId !== doc.expectedRevisionId || baseline.expectedMetadataDigest !== doc.expectedMetadataDigest) {
     return 'BASE_CONFLICT';
   }
+  return checkDynamicScope(db, baseline.expectedRevisionId, doc.dynamicScope);
 }
