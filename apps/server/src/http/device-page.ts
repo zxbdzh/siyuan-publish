@@ -1,36 +1,53 @@
+// 作者后台共用浅色基线：设备页是基准，其余管理页只补自己的局部样式。
+// 放在设备页导出，避免为几行共用样式新增模块或让三个页面各抄一份。
+export const adminCss = `
+:root { --bg: #f7f7f5; --panel: #fff; --line: #e4e4e0; --text: #171717; --muted: #5c5c56; --accent: #2563eb; --ok: #17803d; --warn: #984309; --danger: #b42318; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; }
+header { display: flex; align-items: center; min-height: 40px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+a { color: var(--accent); }
+main { max-width: 768px; padding: 20px 24px; margin: auto; }
+h1 { font-size: 18px; margin: 0 0 4px; overflow-wrap: anywhere; }
+h2 { font-size: 15px; margin: 0; }
+p { margin: 8px 0; }
+.help, .muted { color: var(--muted); }
+section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 20px; }
+form { margin-top: 8px; }
+input, button { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; font: inherit; background: var(--panel); color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .6; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.danger { color: var(--danger); }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { color: var(--muted); font-size: 11px; }
+th:nth-child(n+3), td:nth-child(n+3) { white-space: nowrap; }
+@media (max-width: 480px) {
+  header, main { padding-inline: 16px; }
+  input, button { min-height: 2.75rem; }
+  /* 窄屏列宽不足会把设备名和平台压成竖排；让表格保持可读宽度并在容器内横向滚动。 */
+  table { min-width: 34rem; }
+}
+`;
+
+const deviceCss = `
+form, .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.section-head { justify-content: space-between; }
+input { width: 120px; font-family: ui-monospace, monospace; }
+.preview { padding: 8px 0; }
+`;
+
 export function deviceManagementPage(nonce: string): string {
   return `<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>设备授权与管理</title>
-<style nonce="${nonce}">
-:root { --bg: #f7f7f5; --panel: #fff; --line: #e4e4e0; --text: #171717; --muted: #5c5c56; --accent: #2563eb; --danger: #b42318; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; }
-header { display: flex; align-items: center; min-height: 40px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
-a { color: var(--accent); }
-main { max-width: 768px; padding: 20px 24px; margin: auto; }
-h1 { font-size: 18px; margin: 0 0 4px; }
-h2 { font-size: 15px; margin: 0; }
-p { margin: 8px 0; }
-.help, .muted { color: var(--muted); }
-section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 20px; }
-form, .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.section-head { justify-content: space-between; }
-input, button { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; font: inherit; background: var(--panel); color: inherit; }
-input { width: 120px; font-family: ui-monospace, monospace; }
-button { cursor: pointer; }
-button:disabled { cursor: default; opacity: .6; }
-.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); }
-.danger { color: var(--danger); }
-.preview { padding: 8px 0; }
-.table { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; text-align: left; }
-th, td { height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-th { color: var(--muted); font-size: 11px; }
-th:nth-child(n+3), td:nth-child(n+3) { white-space: nowrap; }
-</style>
+<style nonce="${nonce}">${adminCss}${deviceCss}</style>
 <header><a href="/admin">返回作者管理</a></header>
 <main>
 <h1>设备授权与管理</h1>

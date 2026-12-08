@@ -1,4 +1,5 @@
 import type { BlogRootSource } from './blog-source.js';
+import { adminCss } from './device-page.js';
 
 /** 服务端渲染的来源字段一律转义，导航名可能来自思源文档标题。 */
 function escapeHtml(value: string): string {
@@ -8,6 +9,25 @@ function escapeHtml(value: string): string {
 function describeSource(source: BlogRootSource): string {
   return `来自思源文档树：笔记本 ${source.notebookId}` + (source.path === '/' ? ' / 整本笔记本' : ` / 子目录 ${source.path.slice(1)}`);
 }
+
+// 博客根目录页只保留字段、列表和状态色的局部样式，其余沿用后台基线。
+const rootCss = `
+.field { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 6px; }
+.field input { width: 100%; min-width: 0; }
+.field input[name="sortOrder"] { width: 88px; }
+.roots { list-style: none; margin: 8px 0 0; padding: 0; }
+.root { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: start; overflow-wrap: anywhere; }
+.root-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.root-title strong { font-size: 15px; }
+.active { color: var(--ok); }
+.source { font-family: ui-monospace, monospace; }
+.overlap { color: var(--warn); }
+.error { color: var(--danger); }
+@media (max-width: 480px) {
+  .field { grid-template-columns: 76px minmax(0, 1fr); }
+  .root { grid-template-columns: minmax(0, 1fr); }
+}
+`;
 
 export function blogRootManagementPage(nonce: string, source?: BlogRootSource): string {
   const sourceFields = source ? `
@@ -19,43 +39,7 @@ export function blogRootManagementPage(nonce: string, source?: BlogRootSource): 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>博客根目录</title>
-<style nonce="${nonce}">
-:root { --bg: #f7f7f5; --panel: #fff; --line: #e4e4e0; --text: #171717; --muted: #5c5c56; --accent: #2563eb; --ok: #17803d; --warn: #984309; --danger: #b42318; }
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; }
-header { display: flex; align-items: center; min-height: 40px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
-a { color: var(--accent); }
-main { max-width: 768px; padding: 20px 24px; margin: auto; }
-h1 { font-size: 18px; margin: 0 0 4px; }
-h2 { font-size: 15px; margin: 0; }
-p { margin: 8px 0; }
-.muted { color: var(--muted); }
-section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 20px; }
-form { margin-top: 8px; }
-.field { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 6px; }
-.field input { width: 100%; min-width: 0; }
-.field input[name="sortOrder"] { width: 88px; }
-input, button { min-height: 32px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; font: inherit; background: var(--panel); color: inherit; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button { cursor: pointer; }
-button:disabled { cursor: default; opacity: .6; }
-.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); }
-.actions { display: flex; justify-content: flex-end; gap: 8px; }
-.roots { list-style: none; margin: 8px 0 0; padding: 0; }
-.root { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: start; overflow-wrap: anywhere; }
-.root-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
-.root-title strong { font-size: 15px; }
-.active { color: var(--ok); }
-.source { font-family: ui-monospace, monospace; }
-.overlap { color: var(--warn); }
-.error { color: var(--danger); }
-@media (max-width: 480px) {
-  header, main { padding-inline: 16px; }
-  .field { grid-template-columns: 76px minmax(0, 1fr); }
-  .root { grid-template-columns: minmax(0, 1fr); }
-}
-</style>
+<style nonce="${nonce}">${adminCss}${rootCss}</style>
 <header><a href="/admin">返回作者管理</a></header>
 <main>
 <h1>博客根目录</h1>

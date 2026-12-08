@@ -5,6 +5,7 @@ import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
 import { blogRootSourceQuery, readBlogRootSource } from './blog-source.js';
+import { adminCss } from './device-page.js';
 import { GITHUB_LOGIN_PATTERN } from './setup.js';
 
 export const GITHUB_CALLBACK_PATH = '/auth/github/callback';
@@ -19,6 +20,13 @@ const githubUser = z.object({
   login: z.string().regex(GITHUB_LOGIN_PATTERN),
 });
 type Author = { githubId: string; login: string };
+
+// 作者管理首页只补入口列表，其余沿用设备页建立的浅色后台基线。
+const adminPageCss = `
+.links { list-style: none; margin: 8px 0 0; padding: 0; }
+.links a { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
+.links li:last-child a { border-bottom: 0; }
+`;
 
 function readToken(request: FastifyRequest, name: string): string | undefined {
   const matches = request.headers.cookie?.split(';').map((entry) => entry.trim()).filter((entry) => entry.startsWith(`${name}=`));
@@ -201,13 +209,30 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     const author = getAuthor(request);
     if (!author) return reply.redirect('/');
     const nonce = randomToken();
-    reply.header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`);
+    reply.header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`);
     return reply.type('text/html; charset=utf-8').send(`<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>作者管理</title><h1>作者管理</h1><p>已登录 GitHub：${author.login}</p>
-<nav aria-label="作者管理"><p><a href="/admin/devices">设备授权与管理</a></p>
-<p><a href="/admin/blog-roots">博客根目录</a></p></nav>
-<button id="logout" type="button">退出登录</button><p id="result" role="status"></p>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>作者管理</title>
+<style nonce="${nonce}">${adminCss}${adminPageCss}</style>
+<header><a href="/">返回站点</a></header>
+<main>
+<h1>作者管理</h1>
+<p class="muted">已登录 GitHub：${author.login}</p>
+<section aria-labelledby="manage-title">
+<h2 id="manage-title">管理</h2>
+<ul class="links">
+<li><a href="/admin/devices">设备授权与管理</a></li>
+<li><a href="/admin/blog-roots">博客根目录</a></li>
+</ul>
+</section>
+<section aria-labelledby="account-title">
+<h2 id="account-title">账号</h2>
+<div class="actions"><button id="logout" type="button">退出登录</button></div>
+<p id="result" role="status"></p>
+</section>
+</main>
 <script nonce="${nonce}">
 const button = document.querySelector('#logout');
 button.addEventListener('click', async () => {
@@ -221,7 +246,8 @@ button.addEventListener('click', async () => {
   document.querySelector('#result').textContent = '退出失败，请重试。';
   button.disabled = false;
 });
-</script></html>`);
+</script>
+</html>`);
   });
 
   return { getAuthor, isSiteJsonWrite };
