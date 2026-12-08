@@ -4,7 +4,13 @@
   padding: 16px 20px 20px;
   font-size: 13px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
+.syp-dialog .syp-section:first-child { border-top: 0; padding-top: 0; }
+.syp-dialog .syp-result { display: grid; gap: 8px; min-width: 0; }
+.syp-dialog [data-share-count] { white-space: pre-line; }
+.syp-share-tree label { display: flex; align-items: flex-start; gap: 8px; }
+.syp-dialog .syp-share-tree input { width: auto; flex: none; }
 .syp-dialog .syp-row {
   display: grid;
   grid-template-columns: 76px minmax(0, 1fr) auto;
