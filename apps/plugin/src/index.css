@@ -80,6 +80,18 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
   accent-color: var(--b3-theme-primary); }
 .syp-share-scope { display: grid; gap: 4px; padding: 0; margin: 0; border: 0; min-inline-size: 0; }
 .syp-share-scope legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+/* 设置分组：与范围字段集同一套轻量样式，组间靠 1px 分隔线区分层级。 */
+.syp-share-settings fieldset.syp-share-group {
+  display: grid; gap: 4px; padding: 10px 0 0; margin: 4px 0 0; border: 0; min-inline-size: 0;
+  border-block-start: 1px solid var(--b3-border-color);
+}
+.syp-share-settings fieldset.syp-share-group legend,
+.syp-share-scope legend { font-size: 13px; }
+.syp-share-group [data-copy-background] { justify-self: start; min-height: 28px; padding: 2px 10px; font-size: 12px; }
+/* 配置步骤默认收起；仅在密钥未配置时展开，避免长说明常驻占位。 */
+.syp-config-help { font-size: 12px; color: var(--b3-theme-on-surface); }
+.syp-config-help summary { cursor: pointer; color: var(--b3-theme-on-surface); }
+.syp-config-help p { margin: 4px 0 0; }
 .syp-share-scope label {
   display: flex;
   align-items: center;

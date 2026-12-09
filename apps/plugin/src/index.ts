@@ -100,34 +100,44 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
           <p class="syp-share-hint">${t('shareBatchLimit', { files: MAX_PUBLISH_FILES, size: SHARE_SOURCE_MIB })}</p>
         </fieldset>
         <p class="syp-share-hint" data-share-access-kept hidden>${t('shareAccessKept')}</p>
-        <label data-share-auto-row hidden><input type="checkbox" data-share-auto style="${checkboxStyle}">${t('shareAutoUpdate')}</label>
-        <button class="b3-button b3-button--text" data-copy-background type="button" hidden>${t('copyBackgroundConfig')}</button>
-        <p class="syp-share-hint" data-share-auto-status role="status" hidden></p>
-        <p class="syp-share-hint" data-share-members-incomplete hidden>${t('shareMembersIncomplete')}</p>
-        <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${t('shareAddMembers')}</button>
-        <label for="syp-visibility" data-share-access>${t('shareVisibility')}</label>
-        <select id="syp-visibility" class="b3-select" data-share-access>
-          <option value="link">${t('shareVisibilityLink')}</option>
-          <option value="public">${t('shareVisibilityPublic')}</option>
-          <option value="password">${t('shareVisibilityPassword')}</option>
-        </select>
-        <label data-password-row hidden>${t('sharePassword')}
-          <input id="syp-password" class="b3-text-field" type="password" maxlength="128" autocomplete="new-password">
-        </label>
-        <label for="syp-expiry" data-share-access>${t('shareExpiry')}</label>
-        <select id="syp-expiry" class="b3-select" data-share-access>
-          <option value="never">${t('shareExpiryNever')}</option>
-          <option value="1"></option><option value="7"></option><option value="30"></option>
-          <option value="custom">${t('shareExpiryCustom')}</option>
-        </select>
-        <label data-expiry-row hidden>${t('shareExpiryLocalTime')}
-          <input id="syp-expiry-date" class="b3-text-field" type="datetime-local">
-        </label>
-        <label class="syp-check-row" for="syp-burn" data-share-access>
-          <input id="syp-burn" type="checkbox" data-share-access style="${checkboxStyle}">
-          ${t('shareBurnAfterRead')}
-        </label>
-        <p class="syp-share-hint" data-share-access>${t('shareBurnHint')}</p>
+        <fieldset class="syp-share-group" data-share-auto-group hidden>
+          <legend>${t('shareAutoGroupTitle')}</legend>
+          <label data-share-auto-row hidden><input type="checkbox" data-share-auto style="${checkboxStyle}">${t('shareAutoUpdate')}</label>
+          <button class="b3-button b3-button--outline" data-copy-background type="button" hidden>${t('copyBackgroundConfig')}</button>
+          <p class="syp-share-hint" data-share-auto-status role="status" hidden></p>
+          <details class="syp-config-help" data-config-help hidden>
+            <summary>${t('configHelpTitle')}</summary>
+            <p>${t('configHelpSteps')}</p>
+          </details>
+        </fieldset>
+        <fieldset class="syp-share-group" data-share-access-group>
+          <legend>${t('shareAccessGroupTitle')}</legend>
+          <p class="syp-share-hint" data-share-members-incomplete hidden>${t('shareMembersIncomplete')}</p>
+          <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${t('shareAddMembers')}</button>
+          <label for="syp-visibility" data-share-access>${t('shareVisibility')}</label>
+          <select id="syp-visibility" class="b3-select" data-share-access>
+            <option value="link">${t('shareVisibilityLink')}</option>
+            <option value="public">${t('shareVisibilityPublic')}</option>
+            <option value="password">${t('shareVisibilityPassword')}</option>
+          </select>
+          <label data-password-row hidden>${t('sharePassword')}
+            <input id="syp-password" class="b3-text-field" type="password" maxlength="128" autocomplete="new-password">
+          </label>
+          <label for="syp-expiry" data-share-access>${t('shareExpiry')}</label>
+          <select id="syp-expiry" class="b3-select" data-share-access>
+            <option value="never">${t('shareExpiryNever')}</option>
+            <option value="1"></option><option value="7"></option><option value="30"></option>
+            <option value="custom">${t('shareExpiryCustom')}</option>
+          </select>
+          <label data-expiry-row hidden>${t('shareExpiryLocalTime')}
+            <input id="syp-expiry-date" class="b3-text-field" type="datetime-local">
+          </label>
+          <label class="syp-check-row" for="syp-burn" data-share-access>
+            <input id="syp-burn" type="checkbox" data-share-access style="${checkboxStyle}">
+            ${t('shareBurnAfterRead')}
+          </label>
+          <p class="syp-share-hint" data-share-access>${t('shareBurnHint')}</p>
+        </fieldset>
       </div>
       <section class="syp-share-directory" aria-label="${t('shareDirectory')}">
         <h3 data-share-preview-title>${t('shareDirectory')}</h3>
@@ -336,6 +346,12 @@ export default class SiyuanPublish extends Plugin {
     return entry !== undefined && (await this.autoRoots()).some((item) => this.isSameAutoRoot(item, entry));
   }
 
+  /** 密钥是否已写入思源「密钥」区；后台状态文件由内核维护，读不到时按未配置处理。 */
+  private get backgroundConfigured(): boolean {
+    return this.backgroundSecretReady === true;
+  }
+  private backgroundSecretReady: boolean | undefined;
+
   private async toggleAutoUpdate(target: DocTreeTarget) {
     try {
       const entry = await this.autoRootEntry(target);
@@ -360,6 +376,7 @@ export default class SiyuanPublish extends Plugin {
       { origin?: unknown; deviceId?: unknown; state?: unknown; code?: unknown;
         documents?: { id: string; notebookId: string; path: string; title: string; code: string }[] } | undefined;
     if (!data || typeof data !== 'object') return undefined;
+    this.backgroundSecretReady = data.state !== 'no-secret';
     const { origin, device } = this.session.current;
     if (data.origin !== undefined && (data.origin !== origin || data.deviceId !== device?.deviceId)) return undefined;
     if (Array.isArray(data.documents)) {
@@ -370,7 +387,7 @@ export default class SiyuanPublish extends Plugin {
         ? 'dynamicSnapshotUnsupported' : 'backgroundScopeExpanded')}`).join('\n');
     }
     if (data.state === 'no-secret') return this.t('backgroundNoSecret');
-    if (data.state !== 'error') return undefined;
+    if (data.state !== 'error') { this.backgroundSecretReady = true; return undefined; }
     // 服务端只回固定分类码，这里逐类翻译成作者可读的原因。
     switch (data.code) {
       case 'FORBIDDEN': case 'EPOCH_STALE': return this.t('backgroundNotAutoDevice');
@@ -1183,6 +1200,8 @@ export default class SiyuanPublish extends Plugin {
     const autoShare = get<HTMLInputElement>('[data-share-auto]');
     const autoShareRow = get('[data-share-auto-row]');
     const autoShareStatus = get('[data-share-auto-status]');
+    const autoGroup = get<HTMLFieldSetElement>('[data-share-auto-group]');
+    const configHelp = get<HTMLDetailsElement>('[data-config-help]');
     const copyBackground = get<HTMLButtonElement>('[data-copy-background]');
     copyBackground.onclick = () => void this.copyBackgroundConfig();
     let shareAutoBusy = false;
@@ -1212,17 +1231,28 @@ export default class SiyuanPublish extends Plugin {
       const request = ++shareAutoRequest;
       const entry = shareAutoEntry();
       const share = selectedShare();
+      autoGroup.hidden = true;
       autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = true;
       if (!alive()) return;
+      // 分组只在确有开关可操作时出现；按钮和说明只在未配置密钥时展开，避免日常一直占位。
+      const showGroup = () => { autoGroup.hidden = false; };
+      const setConfigHelp = (needed: boolean) => {
+        configHelp.hidden = !needed;
+        if (needed) configHelp.open = true;
+      };
       if (creatingShare() && target && this.session.current.device) {
-        autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = false;
+        showGroup();
+        autoShareRow.hidden = autoShareStatus.hidden = false;
+        copyBackground.hidden = false;
         autoShare.checked = newShareAuto;
         autoShare.disabled = this.busy;
+        setConfigHelp(!this.backgroundConfigured);
         autoShareStatus.textContent = this.t('shareAutoNewHint');
         return;
       }
       if (!share) return;
       if (!entry || !share.automaticShare) {
+        showGroup();
         autoShareStatus.hidden = false;
         autoShareStatus.textContent = this.t('shareAutoUnavailable');
         return;
@@ -1232,10 +1262,14 @@ export default class SiyuanPublish extends Plugin {
         { noSecret?: boolean; origin?: string; deviceId?: string; failures?: Record<string, string> } | undefined];
       if (!alive() || request !== shareAutoRequest) return;
       autoShare.checked = readAutoShares(stored, entry.origin, entry.deviceId).some((item) => item.publicationId === entry.publicationId);
+      showGroup();
       autoShareRow.hidden = !share.membersComplete && !autoShare.checked;
       autoShare.disabled = this.busy || shareAutoBusy || (!share.membersComplete && !autoShare.checked);
       autoShareStatus.hidden = autoShareRow.hidden;
       copyBackground.hidden = autoShareRow.hidden;
+      // 密钥是否已配置以内核状态为准；已配置时收起配置步骤，只保留一行状态。
+      const secretReady = !status?.noSecret;
+      setConfigHelp(!secretReady);
       const code = status?.origin === entry.origin && status.deviceId === entry.deviceId ? status.failures?.[entry.publicationId] : undefined;
       autoShareStatus.textContent = this.t(!autoShare.checked ? 'shareAutoHint' : status?.noSecret ? 'backgroundNoSecret' :
         code === 'DYNAMIC_SCOPE_EXPANDED' ? 'backgroundScopeExpanded' : code === 'DYNAMIC_UNSUPPORTED' ? 'dynamicSnapshotUnsupported' :

@@ -323,5 +323,9 @@
   "untitledDocument": "Untitled",
   "whatsNew": "Release notes",
   "whatsNewClose": "Got it",
-  "changelogLocale": "en_US"
+  "changelogLocale": "en_US",
+  "shareAutoGroupTitle": "Automatic updates",
+  "shareAccessGroupTitle": "Access",
+  "configHelpTitle": "First-time setup for the background secret",
+  "configHelpSteps": "Click “Copy background update config”, add SIYUAN_PUBLISH_BACKGROUND under Settings → Secrets, paste the value, then tick the checkbox again."
 }

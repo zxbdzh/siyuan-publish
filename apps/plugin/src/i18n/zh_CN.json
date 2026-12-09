@@ -323,5 +323,9 @@
   "untitledDocument": "无标题",
   "whatsNew": "更新日志",
   "whatsNewClose": "知道了",
-  "changelogLocale": "zh_CN"
+  "changelogLocale": "zh_CN",
+  "shareAutoGroupTitle": "后台自动更新",
+  "shareAccessGroupTitle": "访问控制",
+  "configHelpTitle": "首次使用，完成密钥配置",
+  "configHelpSteps": "点「复制后台更新配置」，到 设置 → 密钥 添加 SIYUAN_PUBLISH_BACKGROUND 并粘贴保存，然后重新勾选。"
 }
