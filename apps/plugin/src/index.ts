@@ -99,6 +99,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         </fieldset>
         <p class="syp-share-hint" data-share-access-kept hidden>${t('shareAccessKept')}</p>
         <label data-share-auto-row hidden><input type="checkbox" data-share-auto>${t('shareAutoUpdate')}</label>
+        <button class="b3-button b3-button--text" data-copy-background type="button" hidden>${t('copyBackgroundConfig')}</button>
         <p class="syp-share-hint" data-share-auto-status role="status" hidden></p>
         <p class="syp-share-hint" data-share-members-incomplete hidden>${t('shareMembersIncomplete')}</p>
         <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${t('shareAddMembers')}</button>
@@ -685,6 +686,18 @@ export default class SiyuanPublish extends Plugin {
     } catch { showMessage(this.t('copyLinkFailed')); }
   }
 
+  /** 后台更新由内核执行，内核读不到页面里的设备凭据；复制一份供用户粘贴到密钥变量。 */
+  private async copyBackgroundConfig() {
+    const { origin, device } = this.session.current;
+    if (!origin || !device) return;
+    const value = JSON.stringify({ origin, deviceId: device.deviceId, deviceToken: device.deviceToken });
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(value);
+      else if (!document.execCommand('copy')) throw new Error();
+      showMessage(this.t('copyBackgroundDone'), 8_000);
+    } catch { showMessage(this.t('copyBackgroundFailed'), 4_000, 'error'); }
+  }
+
   private confirmAction(message: string): Promise<boolean> {
     return new Promise((resolve) => {
       let confirmed = false;
@@ -1168,6 +1181,8 @@ export default class SiyuanPublish extends Plugin {
     const autoShare = get<HTMLInputElement>('[data-share-auto]');
     const autoShareRow = get('[data-share-auto-row]');
     const autoShareStatus = get('[data-share-auto-status]');
+    const copyBackground = get<HTMLButtonElement>('[data-copy-background]');
+    copyBackground.onclick = () => void this.copyBackgroundConfig();
     let shareAutoBusy = false;
     let shareAutoRequest = 0;
     let newShareAuto = false;
@@ -1195,10 +1210,10 @@ export default class SiyuanPublish extends Plugin {
       const request = ++shareAutoRequest;
       const entry = shareAutoEntry();
       const share = selectedShare();
-      autoShareRow.hidden = autoShareStatus.hidden = true;
+      autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = true;
       if (!alive()) return;
       if (creatingShare() && target && this.session.current.device) {
-        autoShareRow.hidden = autoShareStatus.hidden = false;
+        autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = false;
         autoShare.checked = newShareAuto;
         autoShare.disabled = this.busy;
         autoShareStatus.textContent = this.t('shareAutoNewHint');
@@ -1218,6 +1233,7 @@ export default class SiyuanPublish extends Plugin {
       autoShareRow.hidden = !share.membersComplete && !autoShare.checked;
       autoShare.disabled = this.busy || shareAutoBusy || (!share.membersComplete && !autoShare.checked);
       autoShareStatus.hidden = autoShareRow.hidden;
+      copyBackground.hidden = autoShareRow.hidden;
       const code = status?.origin === entry.origin && status.deviceId === entry.deviceId ? status.failures?.[entry.publicationId] : undefined;
       autoShareStatus.textContent = this.t(!autoShare.checked ? 'shareAutoHint' : status?.noSecret ? 'backgroundNoSecret' :
         code === 'DYNAMIC_SCOPE_EXPANDED' ? 'backgroundScopeExpanded' : code === 'DYNAMIC_UNSUPPORTED' ? 'dynamicSnapshotUnsupported' :
