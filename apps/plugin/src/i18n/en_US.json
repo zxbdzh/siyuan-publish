@@ -332,5 +332,10 @@
   "shareBurnWarn": "Burn-after-reading cannot be undone: the link stops working after one confirmed view.",
   "blockedSiteDirty": "The site address has changed. Save and test the connection first.",
   "blockedNoDevice": "This device is not bound yet. Bind it first.",
-  "blockedLoading": "Reading existing shares, please wait."
+  "blockedLoading": "Reading existing shares, please wait.",
+  "shareAutoStateUnconfigured": "Background updates not configured",
+  "shareAutoStateOff": "Auto-update is off",
+  "shareAutoStateOn": "On: saves update this share automatically",
+  "shareAutoStateReady": "Ready: starts after this share is published",
+  "configHelpSummaryDone": "View setup steps"
 }

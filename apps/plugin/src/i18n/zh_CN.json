@@ -332,5 +332,10 @@
   "shareBurnWarn": "阅后即焚不可撤销：读者打开一次后链接即失效。",
   "blockedSiteDirty": "站点地址已修改，先保存并测试连接。",
   "blockedNoDevice": "尚未绑定本机设备，先完成绑定。",
-  "blockedLoading": "正在读取已有分享，请稍候。"
+  "blockedLoading": "正在读取已有分享，请稍候。",
+  "shareAutoStateUnconfigured": "尚未配置后台更新",
+  "shareAutoStateOff": "未开启自动更新",
+  "shareAutoStateOn": "已开启，保存后自动更新",
+  "shareAutoStateReady": "后台配置就绪，发布成功后生效",
+  "configHelpSummaryDone": "查看配置步骤"
 }

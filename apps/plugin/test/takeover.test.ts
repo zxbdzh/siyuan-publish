@@ -950,7 +950,7 @@ it.each([false, true])('新建分享勾选 %s 只在发布成功后为该链接�
   await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').disabled).toBe(false));
   expect(panel.element.querySelector('[data-share-auto-row]').hidden).toBe(false);
   expect(checkbox.checked).toBe(false);
-  expect(panel.element.querySelector('[data-share-auto-status]').textContent).toBe(zh_CN.shareAutoNewHint);
+  expect(panel.element.querySelector("[data-share-auto-status]").textContent).toBe(zh_CN.shareAutoStateUnconfigured);
   checkbox.checked = enabled;
   (checkbox as unknown as HTMLInputElement).onchange?.(new Event('change'));
   expect(host.petal.get(autoSharesFile)).toEqual(stored);
@@ -993,7 +993,7 @@ it('另建链接的勾选不会沿用已有分享的开启状态', async () => {
   const select = panel.element.querySelector('#syp-share-target');
   select.value = 'new';
   select.dispatchEvent(new Event('change'));
-  expect(panel.element.querySelector('[data-share-auto-row]').hidden).toBe(false);
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-share-auto-row]').hidden).toBe(false));
   expect(checkbox.checked).toBe(false);
   expect(host.petal.get(autoSharesFile)).toBeUndefined();
 });

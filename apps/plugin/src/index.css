@@ -87,7 +87,8 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 }
 .syp-share-settings fieldset.syp-share-group legend,
 .syp-share-scope legend { font-size: 13px; }
-.syp-share-group [data-copy-background] { justify-self: start; min-height: 28px; padding: 2px 10px; font-size: 12px; }
+.syp-share-group [data-copy-background] { justify-self: start; }
+.syp-config-help [data-copy-background] { margin-top: 6px; min-height: 28px; padding: 2px 10px; font-size: 12px; }
 /* 配置步骤默认收起；仅在密钥未配置时展开，避免长说明常驻占位。 */
 .syp-config-help { font-size: 12px; color: var(--b3-theme-on-surface); }
 .syp-config-help summary { cursor: pointer; color: var(--b3-theme-on-surface); }
