@@ -31,3 +31,33 @@ it('重新打开插件后可恢复原任务，切换站点时不复用设备和�
   expect(() => reopened.bind(site, device)).toThrow();
   expect(reopened.current.device).toBeUndefined();
 });
+
+it('桌面端换端口后从兜底存储恢复设备，不必重新绑定', () => {
+  // 模拟思源换本地端口：主存储（localStorage）清空，只剩 Cookie 兜底。
+  let cookie: string | null = null;
+  const fallback = { getItem: () => cookie, setItem: (_key: string, value: string) => { cookie = value; } };
+  let saved: string | null = null;
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  const session = new DeviceSession(storage, undefined, '', fallback);
+  session.setOrigin(site);
+  session.bind(site, device);
+  expect(JSON.parse(cookie!).device).toEqual(device);
+
+  saved = null;
+  const reopened = new DeviceSession(storage, undefined, '', fallback);
+  expect(reopened.current).toEqual({ origin: site, device });
+});
+
+it('主存储已有旧会话时补写兜底，兜底失败不影响主存储', () => {
+  let saved = JSON.stringify({ origin: site, device });
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  let cookie: string | null = null;
+  const fallback = { getItem: () => cookie, setItem: (_key: string, value: string) => { cookie = value; } };
+  expect(new DeviceSession(storage, undefined, '', fallback).current).toEqual({ origin: site, device });
+  expect(JSON.parse(cookie!).device).toEqual(device);
+
+  const broken = { getItem: () => null, setItem: () => { throw new Error('quota'); } };
+  const session = new DeviceSession(storage, undefined, '', broken);
+  expect(() => session.bind(site, device)).not.toThrow();
+  expect(JSON.parse(saved).device).toEqual(device);
+});

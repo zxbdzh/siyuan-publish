@@ -23,6 +23,22 @@ const defaultSite = typeof __DEFAULT_SITE__ === 'string' ? __DEFAULT_SITE__ : ''
 // 版本号由构建注入，保证更新提示比对的是包里的真实版本；测试环境没有该常量时回退为空。
 declare const __PLUGIN_VERSION__: string;
 const pluginVersion = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION__ : '';
+// 思源桌面端每次启动可能换本地端口，localStorage 按地址隔离会让设备绑定每次丢失；
+// Cookie 只按主机区分，作为跨端口的兜底存储（不随工作区同步到其他设备）。
+const deviceCookieName = 'siyuan-publish-device-v1';
+const deviceCookie: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof document === 'undefined' ? undefined : {
+  getItem: () => {
+    for (const part of document.cookie.split(';')) {
+      const [name, ...value] = part.trim().split('=');
+      if (name === deviceCookieName) return decodeURIComponent(value.join('='));
+    }
+    return null;
+  },
+  setItem: (_key, value) => {
+    // 不设 Secure：浏览器端可能仍以 http 访问本地内核；SameSite=Strict 限制跨站携带。
+    document.cookie = `${deviceCookieName}=${encodeURIComponent(value)}; path=/; max-age=31536000; SameSite=Strict`;
+  },
+};
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
@@ -162,10 +178,10 @@ export default class SiyuanPublish extends Plugin {
   private dialog: Dialog | undefined;
   private takeoverDialog: Dialog | undefined;
   private draftDialog: Dialog | undefined;
-  // 浏览器本机存储不走思源工作区同步，每台设备仍需独立授权。
+  // 浏览器本机存储不走思源工作区同步，每台设备仍需独立授权；Cookie 兜底应对桌面端端口变化。
   private readonly session = new DeviceSession({
     getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
-  }, 'siyuan-publish:device:v1', defaultSite);
+  }, 'siyuan-publish:device:v1', defaultSite, deviceCookie);
   private readonly transport = createSiyuanTransport(fetch, undefined, getFrontend());
   private pending: PreparedShare | undefined;
   // 发布完成前还没有 publicationId；意愿随任务保留，关闭再打开面板也不能串到别的链接。
