@@ -33,7 +33,7 @@ import { DEFAULT_HISTORY_RETENTION, DEFAULT_MIN_FREE_SPACE } from './publish/ret
 import { readStaticManifest } from './static-assets.js';
 import { isSetupComplete, registerSetupRoutes } from './http/setup.js';
 
-export const SERVER_VERSION = '0.1.9';
+export const SERVER_VERSION = '0.1.10';
 
 export type BuildAppOptions = {
   config: Config;
