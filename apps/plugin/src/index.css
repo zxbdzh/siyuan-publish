@@ -74,6 +74,10 @@
 /* 焚毁等勾选框和标签文字同一行；上面的通用规则不能把它们铺满整行。 */
 label.syp-check-row { display: flex; align-items: center; gap: 6px; }
 label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto; min-height: 0; margin: 0; }
+/* 显式给出尺寸和原生外观，避免主题或样式继承把勾选框画成不可见。 */
+.syp-share-settings input[type=checkbox] { appearance: auto; -webkit-appearance: auto; display: inline-block;
+  inline-size: 14px; block-size: 14px; min-inline-size: 14px; min-block-size: 14px; margin: 0; flex: none;
+  accent-color: var(--b3-theme-primary); }
 .syp-share-scope { display: grid; gap: 4px; padding: 0; margin: 0; border: 0; min-inline-size: 0; }
 .syp-share-scope legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
 .syp-share-scope label {

@@ -26,6 +26,8 @@ const pluginVersion = typeof __PLUGIN_VERSION__ === 'string' ? __PLUGIN_VERSION_
 // 思源桌面端每次启动可能换本地端口，localStorage 按地址隔离会让设备绑定每次丢失；
 // Cookie 只按主机区分，作为跨端口的兜底存储（不随工作区同步到其他设备）。
 const deviceCookieName = 'siyuan-publish-device-v1';
+// 思源升级插件后可能仍缓存旧样式表；勾选框用内联尺寸保证一定可见。
+const checkboxStyle = 'inline-size:14px;block-size:14px;min-inline-size:14px;min-block-size:14px;margin:0;flex:none;appearance:auto;-webkit-appearance:auto';
 const deviceCookie: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof document === 'undefined' ? undefined : {
   getItem: () => {
     for (const part of document.cookie.split(';')) {
@@ -98,7 +100,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
           <p class="syp-share-hint">${t('shareBatchLimit', { files: MAX_PUBLISH_FILES, size: SHARE_SOURCE_MIB })}</p>
         </fieldset>
         <p class="syp-share-hint" data-share-access-kept hidden>${t('shareAccessKept')}</p>
-        <label data-share-auto-row hidden><input type="checkbox" data-share-auto>${t('shareAutoUpdate')}</label>
+        <label data-share-auto-row hidden><input type="checkbox" data-share-auto style="${checkboxStyle}">${t('shareAutoUpdate')}</label>
         <button class="b3-button b3-button--text" data-copy-background type="button" hidden>${t('copyBackgroundConfig')}</button>
         <p class="syp-share-hint" data-share-auto-status role="status" hidden></p>
         <p class="syp-share-hint" data-share-members-incomplete hidden>${t('shareMembersIncomplete')}</p>
@@ -122,7 +124,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
           <input id="syp-expiry-date" class="b3-text-field" type="datetime-local">
         </label>
         <label class="syp-check-row" for="syp-burn" data-share-access>
-          <input id="syp-burn" type="checkbox" data-share-access>
+          <input id="syp-burn" type="checkbox" data-share-access style="${checkboxStyle}">
           ${t('shareBurnAfterRead')}
         </label>
         <p class="syp-share-hint" data-share-access>${t('shareBurnHint')}</p>
@@ -766,7 +768,7 @@ export default class SiyuanPublish extends Plugin {
         <input id="syp-record-expiry" class="b3-text-field" type="datetime-local" data-record-expiry value="${expiry}">
       </label>
       <label class="syp-check-row" for="syp-record-burn">
-        <input id="syp-record-burn" type="checkbox" data-record-burn${record.burnAfterRead ? ' checked' : ''}>
+        <input id="syp-record-burn" type="checkbox" data-record-burn style="${checkboxStyle}"${record.burnAfterRead ? ' checked' : ''}>
         ${this.t('shareBurnAfterRead')}
       </label>
       <p class="syp-share-hint">${this.t('shareBurnHint')}</p>
