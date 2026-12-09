@@ -4,6 +4,23 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.11',
+    zh_CN: [
+      '分享面板分成「分享范围」「后台自动更新」「访问控制」三组，设置更容易找到。',
+      '后台更新状态只显示一句结论；首次配置步骤会自动展开，配置好后收起，需要时仍可展开查看。',
+      '「复制后台更新配置」移到配置说明之后，并调整了它作为按钮的外观。',
+      '阅后即焚在发布前会先确认，避免误开无法恢复的链接。',
+      '发布首页的「分享链接」作为主要操作突出显示。',
+    ],
+    en_US: [
+      'Share settings are grouped into Scope, Automatic updates, and Access.',
+      'The background-update status is now a single line; first-time setup expands automatically and collapses once configured.',
+      'The “Copy background update config” action now sits after its instructions and looks like a button.',
+      'Burn-after-reading asks for confirmation before publishing so an irreversible link is not enabled by accident.',
+      '“Share link” is highlighted as the main action on the home panel.',
+    ],
+  },
+  {
     version: '0.1.9',
     zh_CN: [
       '分享支持阅后即焚：开启后，读者确认打开一次，关闭或超时后正文会从站点删除，链接随之失效。',
