@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDatabase } from '../db.js';
-import { saveDynamicScope } from './dynamic-scope.js';
+import { copyShareDynamicScopes, saveDynamicScope } from './dynamic-scope.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
@@ -17,6 +17,7 @@ type RevisionRow = {
   id: string; publicationId: string; kind: 'share' | 'post'; seq: number; title: string; html: string;
   digest: string; summary: string | null; sourceUpdatedAt: number | null; plainText: string | null;
   hasBody: number; autoSummary: string | null; currentRevisionId: string | null; maxSeq: number;
+  directoryCount: number | null;
 };
 
 /**
@@ -34,12 +35,13 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     WHERE r.publication_id = ? ORDER BY r.seq DESC LIMIT ?`);
   const getRevision = db.prepare(`SELECT r.id, r.publication_id AS publicationId, p.kind, r.seq, r.title, r.html,
       r.digest, r.summary, r.source_updated_at AS sourceUpdatedAt, r.plain_text AS plainText,
-      r.has_body AS hasBody, r.auto_summary AS autoSummary, p.current_revision_id AS currentRevisionId,
+      r.has_body AS hasBody, r.auto_summary AS autoSummary, r.share_directory_count AS directoryCount,
+      p.current_revision_id AS currentRevisionId,
       (SELECT MAX(seq) FROM revisions WHERE publication_id = r.publication_id) AS maxSeq
     FROM revisions r JOIN publications p ON p.id = r.publication_id WHERE r.id = ?`);
   const insertRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
-      source_updated_at, created_at, created_by_device_id, state, plain_text, has_body, auto_summary)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?)`);
+      source_updated_at, created_at, created_by_device_id, state, plain_text, has_body, auto_summary, share_directory_count)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?)`);
   const copyAssets = db.prepare(`INSERT INTO revision_assets (revision_id, asset_hash, logical_path)
     SELECT ?, asset_hash, logical_path FROM revision_assets WHERE revision_id = ?`);
   const copySnapshots = db.prepare(`INSERT INTO av_snapshots (revision_id, av_id, view_type, columns_json, rows_json)
@@ -79,12 +81,16 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     const now = Date.now();
     const newId = randomUUID();
     insertRevision.run(newId, target.publicationId, target.maxSeq + 1, target.title, target.html, target.digest,
-      target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary);
+      target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary, target.directoryCount);
     // 附件引用整行复制；文件在内容库中按哈希共享，恢复不需要重新写入。
     copyAssets.run(newId, revisionId);
-    saveDynamicScope(db, newId, undefined, revisionId);
     copySnapshots.run(newId, revisionId);
-    if (target.kind === 'share') copyShareDocuments.run(newId, revisionId);
+    if (target.kind === 'share') {
+      copyShareDocuments.run(newId, revisionId);
+      copyShareDynamicScopes(db, revisionId, newId);
+    } else {
+      saveDynamicScope(db, newId, undefined, revisionId);
+    }
     if (target.currentRevisionId) supersede.run(target.currentRevisionId);
     switchRevision.run(newId, now, target.publicationId);
     if (target.kind === 'post') {

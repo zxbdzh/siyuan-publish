@@ -10,8 +10,9 @@ import { authenticateDevice } from './device-auth.js';
 import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
 import { shareLink, shareOriginOf } from '../share-links.js';
-import { isAutomaticPostProtocol } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol } from '@siyuan-publish/shared';
 import { checkAutoPost } from '../publish/auto-post.js';
+import { checkAutoShare } from '../publish/auto-share.js';
 
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -47,7 +48,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
   const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
     source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`);
-  // 手动发布在入队时盖当前版本；以后自动任务仍可携带自己的旧 epoch（D100）。
+  // 手动发布盖当前版本；自动请求必须携带同一轮次才能入队。
   const siteEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
 
   function requireDevice(request: FastifyRequest, reply: FastifyReply) {
@@ -114,10 +115,10 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           // 校验和入队在同一事务里，避免上传期间切换设备让旧预览以新轮次受理。
           // 未发送预览轮次的旧客户端仍由服务端在受理时盖章（DESIGN 6.4）。
           if (previewEpoch.data !== undefined && previewEpoch.data !== epoch) return { stale: true };
-          if (automatic) {
-            const autoError = checkAutoPost(db, deviceId, manifest.deviceEpoch, manifest.target, manifest.documents[0]!);
-            if (autoError) return { autoError };
-          }
+          const autoError = manifest.protocol === AUTO_SHARE_PROTOCOL_VERSION
+            ? checkAutoShare(db, deviceId, epoch, manifest, Date.now())
+            : automatic ? checkAutoPost(db, deviceId, manifest.deviceEpoch, manifest.target, manifest.documents[0]!) : undefined;
+          if (autoError) return { autoError };
           const now = Date.now();
           // 先使完整目录可用再提交队列；事务失败由外层清除已经改名的目录。
           insert.run(jobId, deviceId, epoch, manifest.baseRevisionId,
@@ -127,8 +128,11 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           return { job: { jobId, state: 'queued', digest } };
         }).immediate();
         if (result.auth) return authFailure(request, reply, result.auth.status);
-        if (result.autoError) return fail(request, reply, result.autoError === 'FORBIDDEN' ? 403 : 409,
-          result.autoError, '自动发布条件已变化，请重新核对。');
+        if (result.autoError) {
+          const status = result.autoError === 'FORBIDDEN' ? 403 : result.autoError === 'NOT_FOUND' ? 404
+            : result.autoError === 'DEVICE_REVOKED' ? 401 : 409;
+          return fail(request, reply, status, result.autoError, '自动发布条件已变化，请重新核对。');
+        }
         if (result.stale) return fail(request, reply, 409, 'EPOCH_STALE', '自动发布设备已切换，请重新发布。');
         if (!result.job) return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务 ID 或幂等键已用于另一条请求。');
         committed = true;

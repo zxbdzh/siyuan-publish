@@ -1,6 +1,7 @@
 import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
 import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, postAliasSchema, shareAccessInputSchema, type ShareAccessInput, type PublishManifest } from '@siyuan-publish/shared';
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
+import { autoSharesFile, autoShareStatusFile, readAutoShares, type AutoShareEntry } from './auto-share.js';
 import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, fetchDrafts, scanBlogTree } from './blog-tree.js';
 import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources, type PreparedShare } from './publish.js';
@@ -81,6 +82,8 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
           <p class="syp-share-hint">${t('shareBatchLimit', { files: MAX_PUBLISH_FILES, size: SHARE_SOURCE_MIB })}</p>
         </fieldset>
         <p class="syp-share-hint" data-share-access-kept hidden>${t('shareAccessKept')}</p>
+        <label data-share-auto-row hidden><input type="checkbox" data-share-auto>${t('shareAutoUpdate')}</label>
+        <p class="syp-share-hint" data-share-auto-status role="status" hidden></p>
         <p class="syp-share-hint" data-share-members-incomplete hidden>${t('shareMembersIncomplete')}</p>
         <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${t('shareAddMembers')}</button>
         <label for="syp-visibility" data-share-access>${t('shareVisibility')}</label>
@@ -1125,6 +1128,64 @@ export default class SiyuanPublish extends Plugin {
     let shareLookup: 'loading' | 'ready' | 'failed' = 'loading';
     let lookupRequest = 0;
     const selectedShare = () => shares.find(({ shareUrl }) => shareUrl === shareTarget.value);
+    const autoShare = get<HTMLInputElement>('[data-share-auto]');
+    const autoShareRow = get('[data-share-auto-row]');
+    const autoShareStatus = get('[data-share-auto-status]');
+    let shareAutoBusy = false;
+    let shareAutoRequest = 0;
+    const shareAutoEntry = (): AutoShareEntry | undefined => {
+      const { origin, device } = this.session.current;
+      const publicationId = selectedShare()?.publicationId;
+      if (origin && device && target && publicationId) {
+        return { origin, deviceId: device.deviceId, publicationId, documentId: target.id, notebookId: target.notebookId };
+      }
+    };
+    const loadShareAuto = async () => {
+      const request = ++shareAutoRequest;
+      const entry = shareAutoEntry();
+      const share = selectedShare();
+      autoShareRow.hidden = autoShareStatus.hidden = true;
+      if (!share || !alive()) return;
+      if (!entry || !share.automaticShare) {
+        autoShareStatus.hidden = false;
+        autoShareStatus.textContent = this.t('shareAutoUnavailable');
+        return;
+      }
+      const [stored, status] = await Promise.all([this.loadData(autoSharesFile),
+        this.loadData(autoShareStatusFile).catch(() => undefined)]) as [unknown,
+        { noSecret?: boolean; origin?: string; deviceId?: string; failures?: Record<string, string> } | undefined];
+      if (!alive() || request !== shareAutoRequest) return;
+      autoShare.checked = readAutoShares(stored, entry.origin, entry.deviceId).some((item) => item.publicationId === entry.publicationId);
+      autoShareRow.hidden = !share.membersComplete && !autoShare.checked;
+      autoShare.disabled = shareAutoBusy || (!share.membersComplete && !autoShare.checked);
+      autoShareStatus.hidden = autoShareRow.hidden;
+      const code = status?.origin === entry.origin && status.deviceId === entry.deviceId ? status.failures?.[entry.publicationId] : undefined;
+      autoShareStatus.textContent = this.t(!autoShare.checked ? 'shareAutoHint' : status?.noSecret ? 'backgroundNoSecret' :
+        code === 'DYNAMIC_SCOPE_EXPANDED' ? 'backgroundScopeExpanded' : code === 'DYNAMIC_UNSUPPORTED' ? 'dynamicSnapshotUnsupported' :
+        code === 'SHARE_MEMBERS_CHANGED' || code === 'BASE_CONFLICT' ? 'shareAutoReview' :
+        code === 'SHARE_INACTIVE' || code === 'NOT_FOUND' ? 'shareUpdateUnavailable' :
+        code === 'SHARE_AUTO_UNAVAILABLE' ? 'shareAutoUnavailable' :
+        code === 'AUTH_REQUIRED' || code === 'DEVICE_REVOKED' ? 'backgroundAuthFailed' :
+        code === 'UNREACHABLE' ? 'backgroundUnreachable' : code ? 'shareAutoFailed' : 'shareAutoEnabledHint');
+    };
+    const refreshShareAuto = () => void loadShareAuto().catch((error) => { if (alive()) showMessage(this.errorText(error), 4_000, 'error'); });
+    autoShare.onchange = async () => {
+      const entry = shareAutoEntry();
+      const share = selectedShare();
+      const enabled = autoShare.checked;
+      if (!entry || !share?.automaticShare || (enabled && !share.membersComplete) || shareAutoBusy) return;
+      shareAutoBusy = autoShare.disabled = true;
+      try {
+        const stored = await this.loadData(autoSharesFile);
+        if (!alive() || shareAutoEntry()?.publicationId !== entry.publicationId || this.session.current.origin !== entry.origin ||
+            this.session.current.device?.deviceId !== entry.deviceId) return;
+        // 写入只替换这条开关，保留同一文档的其他链接以及别的设备配置。
+        const entries = Array.isArray(stored) ? stored.filter((item) => item?.origin !== entry.origin ||
+          item.deviceId !== entry.deviceId || item.publicationId !== entry.publicationId) : [];
+        await this.saveData(autoSharesFile, enabled ? [...entries, entry] : entries);
+      } catch (error) { if (alive()) showMessage(this.errorText(error), 4_000, 'error'); }
+      finally { shareAutoBusy = false; refreshShareAuto(); }
+    };
     const reviewList = get('[data-share-list]');
     const addMembers = get<HTMLButtonElement>('[data-share-add]');
     const backToMembers = get<HTMLButtonElement>('[data-share-back]');
@@ -1377,6 +1438,7 @@ export default class SiyuanPublish extends Plugin {
       shareTarget.textContent = '';
       shareLookup = lookup ? 'loading' : 'ready';
       lookupStatus.textContent = this.t('readingShareLinks');
+      refreshShareAuto();
       render();
       if (!lookup) return;
       try {
@@ -1409,6 +1471,7 @@ export default class SiyuanPublish extends Plugin {
         : (keepTarget ? previous : shares.length === 1 ? shares[0]!.shareUrl : '');
       if (preferredShareUrl && !preferred && shareLookup === 'ready') say(this.t('shareUpdateUnavailable'));
       syncShareMembers();
+      refreshShareAuto();
       void refreshPreview();
       render();
     };
@@ -1416,6 +1479,7 @@ export default class SiyuanPublish extends Plugin {
     reloadShares.onclick = () => void refreshShares();
     shareTarget.addEventListener('change', () => {
       syncShareMembers();
+      refreshShareAuto();
       clearReview();
       password.value = '';
       say('');

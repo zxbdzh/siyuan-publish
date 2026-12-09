@@ -23,7 +23,7 @@ export type Pairing = { userCode: string; deviceCode: string; expiresAt: number;
 export type PostResult = { documentId: string; alias: string; url: string; hasBody?: boolean };
 export type ShareMember = { documentId: string; title: string; treePath: string | null; position: number };
 export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean;
-  members?: ShareMember[]; membersComplete?: boolean };
+  publicationId?: string; automaticShare?: true; members?: ShareMember[]; membersComplete?: boolean };
 export type RecordStatus = 'active' | 'expired' | 'revoked' | 'withdrawn';
 /** 「已发布」列表的一条记录；状态由站点按期限、撤销和下线情况判定。 */
 export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; documentId: string;
@@ -53,6 +53,9 @@ const siteMessages: Record<string, { key: MessageKey; fallback: string }> = {
   PUBLISH_JOB_CONFLICT: { key: 'errorSitePublishJobConflict', fallback: '原上传内容已不可用，请重新发布。' },
   NOT_FOUND: { key: 'errorSiteNotFound', fallback: '发布站尚未找到这条任务。' },
   POLL_TIMEOUT: { key: 'errorSitePollTimeout', fallback: '发布站仍在处理，可再次查询结果。' },
+  SHARE_INACTIVE: { key: 'shareUpdateUnavailable', fallback: '这条分享已不可更新，请重新选择链接。' },
+  SHARE_AUTO_UNAVAILABLE: { key: 'shareAutoUnavailable', fallback: '此站点还不支持固定链接自动更新，仍可手动更新这条链接。' },
+  SHARE_MEMBERS_CHANGED: { key: 'shareAutoReview', fallback: '分享内容或版本已变化，请手动预览并确认更新。网站保留上一版。' },
 };
 
 export class SiteError extends PluginMessageError {
@@ -270,7 +273,7 @@ export class PublishSite {
 
   async listDocumentShares(device: Device, documentId: string): Promise<DocumentShare[]> {
     if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
-    const { shares, shareOrigin } = await this.request(`/api/device/shares/${documentId}`,
+    const { shares, shareOrigin, automaticShare } = await this.request(`/api/device/shares/${documentId}`,
       { headers: this.authorization(device) });
     if (!Array.isArray(shares)) throw new SiteError('INVALID_RESPONSE');
     const origins = this.shareOrigins(shareOrigin);
@@ -278,11 +281,13 @@ export class PublishSite {
     const base = origins[1] ?? this.origin;
     return shares.map((entry: unknown) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
-      const { revisionId, shareUrl, hasDirectory, members, membersComplete } = entry as Record<string, unknown>;
-      if (typeof revisionId !== 'string' || !uuidPattern.test(revisionId) || typeof hasDirectory !== 'boolean') {
+      const { revisionId, shareUrl, hasDirectory, members, membersComplete, publicationId } = entry as Record<string, unknown>;
+      if (typeof revisionId !== 'string' || !uuidPattern.test(revisionId) || typeof hasDirectory !== 'boolean' ||
+          (publicationId !== undefined && (typeof publicationId !== 'string' || !uuidPattern.test(publicationId)))) {
         throw new SiteError('INVALID_RESPONSE');
       }
-      const link = { revisionId, shareUrl: this.parseShareUrl(shareUrl, origins, base), hasDirectory };
+      const link: DocumentShare = { revisionId, shareUrl: this.parseShareUrl(shareUrl, origins, base), hasDirectory,
+        ...(typeof publicationId === 'string' ? { publicationId } : {}), ...(automaticShare === true ? { automaticShare } : {}) };
       if (members === undefined && membersComplete === undefined) return link;
       if (!Array.isArray(members) || typeof membersComplete !== 'boolean') throw new SiteError('INVALID_RESPONSE');
       const seen = new Set<string>();

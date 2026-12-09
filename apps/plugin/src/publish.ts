@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
-import { AUTO_POST_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
+import { AUTO_POST_PROTOCOL_VERSION, AUTO_SHARE_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
 import type { Device, PublishSite } from './site.js';
 import { SiteError } from './site.js';
 import type { SourceDocument } from './siyuan-document.js';
@@ -25,7 +25,8 @@ export function prepareShare(source: SourceDocument, device: Device, jobId = new
 }
 
 export async function prepareShareBatch(sources: readonly SourceDocument[], target: PublishManifest['target'], device: Device,
-  access?: ShareAccessInput, jobId = newJobId(), baseRevisionId: string | null = null): Promise<PreparedShare & { manifest: PublishManifest }> {
+  access?: ShareAccessInput, jobId = newJobId(), baseRevisionId: string | null = null,
+  automaticEpoch?: number): Promise<PreparedShare & { manifest: PublishManifest }> {
   const settings = shareAccessInputSchema.optional().safeParse(access);
   if (!settings.success || (baseRevisionId !== null && access !== undefined) ||
       !sources.some(({ documentId }) => documentId === target.documentId) ||
@@ -53,13 +54,13 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
       add(uploadPath ?? path, blob);
       assets.push({ path, uploadPath, size: blob.size, mime: blob.type, hash: await digest(blob) });
     }
-    documents.push({ documentId, title, hpath, htmlPath, assets, av: source.av, dynamicScope: source.dynamicScope,
+    documents.push({ documentId, title, hpath, htmlPath, assets, av: source.av, dynamicScope: source.dynamicScope ?? [],
       digest: await digest(html), sourceUpdatedAt,
       ...(!single ? { treePath, siblingOrder } : {}) });
   }
   const manifest = publishManifestSchema.safeParse({
-    protocol: settings.data || !single ? SHARE_PROTOCOL_VERSION : PROTOCOL_VERSION,
-    jobId, deviceId: device.deviceId, deviceEpoch: 0, kind: 'share', target,
+    protocol: automaticEpoch !== undefined ? AUTO_SHARE_PROTOCOL_VERSION : settings.data || !single ? SHARE_PROTOCOL_VERSION : PROTOCOL_VERSION,
+    jobId, deviceId: device.deviceId, deviceEpoch: automaticEpoch ?? 0, kind: 'share', target,
     baseRevisionId,
     sourceUpdatedAt: Math.max(0, ...documents.map((doc) => doc.sourceUpdatedAt)), documents,
   });

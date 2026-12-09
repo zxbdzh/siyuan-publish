@@ -1,4 +1,5 @@
 import { createAutoPostRunner } from './auto-post.js';
+import { autoSharesFile, autoShareStatusFile, createAutoShareRunner, readAutoShares } from './auto-share.js';
 import { PluginMessageError } from './message-error.js';
 import { createAutoScheduler } from './auto-scheduler.js';
 import type { PublishRoot } from './blog-root.js';
@@ -99,8 +100,61 @@ siyuan.plugin.lifecycle.onrunning = () => {
       throw error;
     }
   });
-  const disconnect = watchPublishSignals(() => siyuan.client.socket('/ws?app=siyuan-publish-kernel&id=auto&type=main'), scheduler.receive);
-  stop = () => { disconnect(); scheduler.stop(); };
+  // 分享是逐链接授权，博客切换自动设备或某篇失败也不能阻断分享。
+  const shares = createAutoScheduler(async (work, signal) => {
+    if (!work.documentIds.length) return;
+    const stored = await siyuan.storage.get(autoSharesFile).then((file) => file.json(), () => []);
+    if (!Array.isArray(stored) || !stored.length) return;
+    const value = siyuan.secrets.resolve(secret);
+    if (!value || value === secret) {
+      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ noSecret: true })).catch(() => undefined);
+      return;
+    }
+    let config: { origin?: unknown; deviceId?: unknown; deviceToken?: unknown } | null;
+    try {
+      config = JSON.parse(value);
+    } catch {
+      // secret 内容损坏时静默跳过，避免保存事件被后台任务打断。
+      return;
+    }
+    if (typeof config?.origin !== 'string' || typeof config.deviceId !== 'string' || !uuidPattern.test(config.deviceId) ||
+        typeof config.deviceToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.deviceToken)) return;
+    const { origin, deviceId, deviceToken } = config;
+    const entries = readAutoShares(stored, origin, deviceId);
+    if (!entries.length) return;
+    const transport = createKernelTransport((...args) => siyuan.client.fetch(...args), origin);
+    const site = new PublishSite(origin, transport);
+    if (site.origin !== origin) return;
+    const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined) as
+      { origin?: unknown; deviceId?: unknown; failures?: Record<string, string> } | undefined;
+    const failures: Record<string, string> = {};
+    for (const { publicationId } of entries) {
+      const code = previous?.origin === origin && previous.deviceId === deviceId ? previous.failures?.[publicationId] : undefined;
+      if (typeof code === 'string') failures[publicationId] = code;
+    }
+    try {
+      await createAutoShareRunner(site, { deviceId, deviceToken }, transport)(entries, work, signal, async (entry) => {
+        if (siyuan.secrets.resolve(secret) !== value) return false;
+        const latest = await siyuan.storage.get(autoSharesFile).then((file) => file.json(), () => []);
+        return readAutoShares(latest, origin, deviceId).some((item) => item.publicationId === entry.publicationId &&
+          item.documentId === entry.documentId && item.notebookId === entry.notebookId);
+      }, (publicationId, error) => {
+        if (!error) delete failures[publicationId];
+        else failures[publicationId] = error instanceof SiteError && ['SHARE_INACTIVE', 'SHARE_MEMBERS_CHANGED', 'SHARE_AUTO_UNAVAILABLE',
+          'NOT_FOUND', 'RATE_LIMITED'].includes(error.code) ? error.code : failureCode(error);
+      });
+    } finally {
+      if (!signal.aborted && siyuan.secrets.resolve(secret) === value) {
+        await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ origin, deviceId, failures })).catch(() => undefined);
+      }
+    }
+  });
+  const disconnect = watchPublishSignals(() => siyuan.client.socket('/ws?app=siyuan-publish-kernel&id=auto&type=main'), (event) => {
+    scheduler.receive(event);
+    // 固定链接只响应保存，不因启动、重连或定期核对自动公开当前快照。
+    if (event.kind !== 'reconcile') shares.receive(event);
+  });
+  stop = () => { disconnect(); scheduler.stop(); shares.stop(); };
 };
 
 siyuan.plugin.lifecycle.onunload = () => { stop?.(); stop = undefined; };

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
-import { publishManifestSchema } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, publishManifestSchema, type DynamicScope } from '@siyuan-publish/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -453,6 +453,198 @@ it('W4 更新指定旧成员、手动增减和单篇扩展均保留原分享设�
   db.prepare('DELETE FROM share_revision_documents WHERE revision_id = ? AND position = 2').run(changed.revisionId);
   expect(await list()).toMatchObject({ membersComplete: false, members: [expect.objectContaining({ documentId }),
     expect.objectContaining({ documentId: children[1]!.doc.documentId })] });
+});
+
+const autoFixture = (baseRevisionId: string, dynamicScope: DynamicScope = []) => {
+  const base = fixture(baseRevisionId);
+  return { ...base, protocol: AUTO_SHARE_PROTOCOL_VERSION,
+    documents: base.documents.map((doc) => ({ ...doc, dynamicScope })) };
+};
+
+const queryScope: DynamicScope = [{ blockId: '20261203120001-query01', kind: 'query', sourceId: '20261203120001-query01',
+  viewId: '', rowIds: ['row-1', 'row-2'], fieldIds: [], sourceIds: ['note-1'] }];
+
+async function publishShare(manifest: ReturnType<typeof fixture>, parts = files) {
+  expect((await upload(manifest, parts)).statusCode).toBe(202);
+  const result = await finished(manifest.jobId);
+  expect(result.state).toBe('done');
+  return result;
+}
+
+it('固定分享自动更新只改基线指向的单篇链接，保留密码和有效期', async () => {
+  const expiresAt = Date.now() + 60_000;
+  const first = { ...fixture(), protocol: 2, access: { visibility: 'password', password: '合成密码', expiresAt } };
+  const original = await publishShare(first);
+  const second = await publishShare(fixture());
+  const settings = () => db.prepare('SELECT short_id, visibility, password_hash, expires_at FROM shares WHERE publication_id = ?')
+    .get(original.publicationId);
+  const previousSettings = settings();
+  const other = addDevice();
+  // 固定分享使用普通授权，博客接管的是另一台设备。
+  db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 3, ?)').run(other.id);
+  const auto = { ...autoFixture(original.revisionId), deviceEpoch: 3 };
+  auto.documents[0]!.title = '只更新第一条分享';
+  const result = await publishShare(auto);
+  expect(result).toMatchObject({ publicationId: original.publicationId, shareUrl: original.shareUrl });
+  expect(result.revisionId).not.toBe(original.revisionId);
+  expect(settings()).toEqual(previousSettings);
+  expect((await app.inject(new URL(original.shareUrl).pathname)).statusCode).toBe(401);
+  const list = await app.inject({ url: `/api/device/shares/${documentId}`, headers: { authorization: authorDevice.authorization } });
+  expect(list.json().data).toMatchObject({ automaticShare: true });
+  expect(list.json().data.shares).toEqual(expect.arrayContaining([
+    expect.objectContaining({ revisionId: result.revisionId, expiresAt, hasPassword: true,
+      members: [expect.objectContaining({ title: auto.documents[0]!.title })] }),
+    expect.objectContaining({ revisionId: second.revisionId, members: [expect.objectContaining({ title: '合成文档' })] }),
+  ]));
+  expect(db.prepare('SELECT device_epoch FROM publish_jobs WHERE id = ?').pluck().get(auto.jobId)).toBe(3);
+  const identical = { ...auto, jobId: randomUUID(), baseRevisionId: result.revisionId };
+  expect(await publishShare(identical)).toMatchObject({ revisionId: result.revisionId });
+});
+
+it('旧动态分享须人工确认，相同正文可补录范围，自动缩小后允许重新出现', async () => {
+  const legacy = await publishShare(fixture());
+  const unchecked = await upload(autoFixture(legacy.revisionId, queryScope));
+  expect(unchecked.statusCode).toBe(409);
+  expect(unchecked.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+  const confirmed = await publishShare({ ...autoFixture(legacy.revisionId, queryScope), protocol: 1 });
+  expect(confirmed.revisionId).toBe(legacy.revisionId);
+
+  const reduced = autoFixture(confirmed.revisionId, [{ ...queryScope[0]!, rowIds: ['row-1'] }]);
+  reduced.documents[0]!.title = '动态结果缩小';
+  const updated = await publishShare(reduced);
+  expect(updated.revisionId).not.toBe(confirmed.revisionId);
+  const back = autoFixture(updated.revisionId, queryScope);
+  back.documents[0]!.title = '原来确认的行重新出现';
+  const returned = await publishShare(back);
+  const expanded = autoFixture(returned.revisionId, [{ ...queryScope[0]!, sourceIds: ['未确认的新来源'] }]);
+  const blocked = await upload(expanded);
+  expect(blocked.statusCode).toBe(409);
+  expect(blocked.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+  expect((await app.inject(new URL(returned.shareUrl).pathname)).body).toContain(back.documents[0]!.title);
+});
+
+it('固定分享恢复历史版本后，继续沿用该版人工确认的动态范围', async () => {
+  const first = { ...fixture(), documents: [{ ...fixture().documents[0]!, dynamicScope: queryScope }] };
+  const original = await publishShare(first);
+  const next = fixture(original.revisionId);
+  next.documents[0]!.title = '后续手动版本';
+  await publishShare(next);
+
+  const token = randomToken();
+  const now = Date.now();
+  db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '42', 'author', ?)").run(now);
+  db.prepare('INSERT INTO admin_sessions (id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
+    .run(randomUUID(), hashToken(token), now, now + 60_000, now);
+  const restored = await app.inject({ method: 'POST', url: `/api/history/${original.revisionId}/restore`, payload: {},
+    headers: { cookie: `__Host-siyuan-session=${token}`, origin: config.siteUrl, 'content-type': 'application/json' } });
+  expect(restored.statusCode).toBe(200);
+  const auto = autoFixture(restored.json().data.revisionId, queryScope);
+  auto.documents[0]!.title = '恢复后自动更新';
+  expect(await publishShare(auto)).toMatchObject({ shareUrl: original.shareUrl });
+});
+
+it('固定分享不会接受清单动态范围未覆盖的数据库快照', async () => {
+  const original = await publishShare(fixture());
+  const auto = autoFixture(original.revisionId);
+  const av = [{ blockId: '20261203120000-block01', avId: '20261203120000-av00001',
+    viewId: '20261203120000-view001', viewType: 'table',
+    columns: [{ id: 'name', name: '名称', type: 'text' }], rows: [{ id: 'extra', cells: [{ text: '未确认的值' }] }] }];
+  const rejected = await upload({ ...auto, documents: [{ ...auto.documents[0]!, av }] });
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+});
+
+const childId = '20261203120001-g2p4zkn';
+function treeFixture(baseRevisionId: string | null = null, base = fixture(baseRevisionId)) {
+  const treePath = `/${documentId}`;
+  const root = { ...base.documents[0]!, treePath, siblingOrder: 0 };
+  const childPath = 'docs/child.html';
+  const child = { ...root, documentId: childId, treePath: `${treePath}/${childId}`, htmlPath: childPath, assets: [] };
+  const tree = { ...base, target: { ...base.target, scope: 'tree', treePath }, documents: [root, child] };
+  return { tree, parts: [...files, { ...files[0]!, path: childPath }] };
+}
+
+it('目录自动更新要求形态和成员顺序一致，范围不能借用另一篇的确认', async () => {
+  const { tree, parts } = treeFixture();
+  const original = await publishShare({ ...tree, documents: tree.documents.map((doc, position) => ({
+    ...doc, dynamicScope: position === 0 ? queryScope : [],
+  })) }, parts);
+  const auto = { ...tree, protocol: AUTO_SHARE_PROTOCOL_VERSION, baseRevisionId: original.revisionId,
+    documents: tree.documents.map((doc, position) => ({ ...doc, dynamicScope: position === 0 ? queryScope : [] })) };
+  for (const [documents, uploadParts] of [
+    [[auto.documents[0]!], files],
+    [[...auto.documents].reverse(), parts],
+  ] as const) {
+    const rejected = await upload({ ...auto, jobId: randomUUID(), documents }, uploadParts);
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json().code).toBe('BASE_CONFLICT');
+  }
+  const single = await upload(autoFixture(original.revisionId, queryScope));
+  expect(single.json().code).toBe('BASE_CONFLICT');
+  const borrowed = await upload({ ...auto, jobId: randomUUID(), documents: [auto.documents[0]!,
+    { ...auto.documents[1]!, dynamicScope: queryScope }] }, parts);
+  expect(borrowed.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+  const update = { ...auto, jobId: randomUUID(), documents: [auto.documents[0]!, { ...auto.documents[1]!, title: '子文档更新' }] };
+  const current = await publishShare(update, parts);
+  expect(current).toMatchObject({ shareUrl: original.shareUrl, documentCount: 2 });
+  const child = await app.inject(`${new URL(current.shareUrl).pathname}?doc=${childId}`);
+  expect(child.body).toContain('子文档更新');
+  db.prepare('DELETE FROM share_revision_documents WHERE revision_id = ? AND document_id = ?').run(current.revisionId, childId);
+  const missing = await upload({ ...update, jobId: randomUUID(), baseRevisionId: current.revisionId,
+    documents: [update.documents[0]!] }, files);
+  expect(missing.statusCode).toBe(409);
+  expect(missing.json().code).toBe('BASE_CONFLICT');
+});
+
+it('固定分享入队拒绝旧轮次、有相同正文的旧基线和过期基线', async () => {
+  const original = await publishShare(fixture());
+  const next = fixture(original.revisionId);
+  next.documents[0]!.title = '第二版本';
+  const current = await publishShare(next);
+  db.prepare('INSERT INTO publish_state (id, epoch) VALUES (1, 1)').run();
+  const staleEpoch = await upload(autoFixture(current.revisionId));
+  expect(staleEpoch.statusCode).toBe(409);
+  expect(staleEpoch.json().code).toBe('EPOCH_STALE');
+  const staleBase = { ...autoFixture(original.revisionId), deviceEpoch: 1 };
+  staleBase.documents[0]!.title = next.documents[0]!.title;
+  const rejected = await upload(staleBase);
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().code).toBe('BASE_CONFLICT');
+  db.prepare('UPDATE shares SET expires_at = ? WHERE publication_id = ?').run(Date.now() - 1, current.publicationId);
+  const expired = await upload({ ...autoFixture(current.revisionId), deviceEpoch: 1 });
+  expect(expired.statusCode).toBe(404);
+  expect(expired.json().code).toBe('NOT_FOUND');
+});
+
+it.each(['base', 'epoch', 'scope', 'revoked'] as const)('固定分享在提交时复检入队后变化：%s', async (changed) => {
+  const first = { ...autoFixture(randomUUID(), queryScope), protocol: 1, baseRevisionId: null };
+  const original = await publishShare(first);
+  const replacement = { ...fixture(original.revisionId) };
+  replacement.documents[0]!.title = '线上第二版';
+  const current = await publishShare(replacement);
+  const auto = autoFixture(current.revisionId);
+  const pointer = () => db.prepare('SELECT current_revision_id FROM publications WHERE id = ?').pluck().get(current.publicationId);
+  if (changed === 'scope') {
+    await publishShare({ ...auto, protocol: 1, documents: auto.documents.map((doc) => ({ ...doc, dynamicScope: queryScope,
+      title: replacement.documents[0]!.title })) });
+    // no-op 人工确认随当前版本保存，随后模拟确认被同版本的人工发布收窄。
+    auto.jobId = randomUUID();
+    auto.documents[0]!.dynamicScope = queryScope;
+  }
+  const transition = changed === 'base'
+    ? `UPDATE publications SET current_revision_id = '${original.revisionId}' WHERE id = '${current.publicationId}'`
+    : changed === 'epoch' ? 'INSERT INTO publish_state (id, epoch) VALUES (1, 1)'
+      : changed === 'scope' ? `UPDATE share_revision_dynamic_scopes SET scope_json = '[]' WHERE revision_id = '${current.revisionId}'`
+        : `UPDATE shares SET revoked_at = 1 WHERE publication_id = '${current.publicationId}'`;
+  // 通过真实入队接口，直到 worker 认领才改变状态，避免测试依靠调度时序。
+  db.exec(`CREATE TRIGGER change_share_after_intake AFTER UPDATE OF state ON publish_jobs
+    WHEN NEW.state = 'running' AND NEW.id = '${auto.jobId}' BEGIN ${transition}; END;`);
+  expect((await upload(auto)).statusCode).toBe(202);
+  expect(await finished(auto.jobId)).toMatchObject({ state: 'failed', errorCode: {
+    base: 'BASE_CONFLICT', epoch: 'EPOCH_STALE', scope: 'DYNAMIC_SCOPE_EXPANDED', revoked: 'NOT_FOUND',
+  }[changed] });
+  expect(pointer()).toBe(changed === 'base' ? original.revisionId : current.revisionId);
+  expect(db.prepare('SELECT COUNT(*) FROM revisions WHERE publication_id = ?').pluck().get(current.publicationId)).toBe(2);
 });
 
 it('版本提交最后一步失败时，旧正文和附件仍可读取', async () => {

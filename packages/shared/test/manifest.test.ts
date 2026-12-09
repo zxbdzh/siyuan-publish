@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PROTOCOL_VERSION,
   AUTO_POST_PROTOCOL_VERSION,
+  AUTO_SHARE_PROTOCOL_VERSION,
   isSafeRelativePath,
   publishManifestSchema,
   type PublishManifest,
@@ -92,6 +93,23 @@ describe('发布清单', () => {
     expect(publishManifestSchema.safeParse(manifest).success).toBe(true);
     expect(publishManifestSchema.safeParse({ ...manifest, kind: 'share' }).success).toBe(false);
     expect(publishManifestSchema.safeParse({ ...manifest, protocol: PROTOCOL_VERSION }).success).toBe(false);
+  });
+
+  it('自动分享只更新既有版本，单篇不带树路径，目录必须带树路径', () => {
+    const manifest = validManifest({ protocol: AUTO_SHARE_PROTOCOL_VERSION });
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
+    manifest.baseRevisionId = '22222222-2222-4222-8222-222222222222';
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
+    manifest.documents[0]!.dynamicScope = [];
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(publishManifestSchema.safeParse({ ...manifest, kind: 'post' }).success).toBe(false);
+    expect(publishManifestSchema.safeParse({ ...manifest, shareAccess: { visibility: 'public' } }).success).toBe(false);
+    manifest.target.scope = 'tree';
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(false);
+    const treePath = `/${manifest.target.documentId}`;
+    manifest.target.treePath = treePath;
+    manifest.documents[0] = { ...manifest.documents[0]!, treePath, siblingOrder: 0 };
+    expect(publishManifestSchema.safeParse(manifest).success).toBe(true);
   });
 
   it('拒绝单篇分享提交多个文档', () => {

@@ -4,9 +4,10 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { checkAutoPost } from './auto-post.js';
-import { saveDynamicScope } from './dynamic-scope.js';
+import { checkAutoShare, readShareMembers } from './auto-share.js';
+import { copyShareDynamicScopes, saveDynamicScope, saveShareDynamicScopes } from './dynamic-scope.js';
 import { renderDynamicSnapshots, saveAvSnapshots } from './dynamic-snapshots.js';
 import { createAssetStore } from '../asset-store.js';
 import type { AppDatabase } from '../db.js';
@@ -44,17 +45,12 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
   const documentShares = db.prepare(`SELECT p.id AS publicationId, '/p/' || s.short_id AS shareUrl, r.id AS revisionId,
       r.title, s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.expires_at AS expiresAt,
-      (SELECT j.result_json FROM publish_jobs j WHERE j.revision_id = r.id AND j.state = 'done'
-        AND j.result_json IS NOT NULL LIMIT 1) AS resultJson
+      r.share_directory_count AS directoryCount
     FROM publications p JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE p.kind = 'share' AND p.document_id = ? AND r.state = 'active'
       AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
     ORDER BY s.created_at DESC, p.id`);
-
-  const shareMembers = db.prepare(`SELECT document_id AS documentId, title, tree_path AS treePath, position
-    FROM share_revision_documents WHERE revision_id = ? ORDER BY position`);
-  type ShareMember = { documentId: string; title: string; treePath: string | null; position: number };
 
   app.get<{ Params: { documentId: string } }>('/api/device/shares/:documentId', async (request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -70,24 +66,13 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     // 路径保持站内相对地址；独立分享域名由 shareOrigin 告知，插件据此还原完整链接。
     const rows = documentShares.all(parsed.data, Date.now()) as Array<{ publicationId: string; shareUrl: string;
       revisionId: string; title: string; visibility: 'link' | 'public' | 'password'; hasPassword: number;
-      expiresAt: number | null; resultJson: string | null }>;
+      expiresAt: number | null; directoryCount: number | null }>;
     return { code: 0, message: '', data: {
-      shares: rows.map(({ title, resultJson, hasPassword, ...row }) => {
-        const members = shareMembers.all(row.revisionId) as ShareMember[];
-        const hasDirectory = members.length > 0;
-        const recorded = resultJson ? JSON.parse(resultJson) as { documentCount?: number; hasDirectory?: boolean } : undefined;
-        const mainMember = { documentId: parsed.data, title, treePath: null, position: 0 };
-        // 旧单篇版本没有目录行，读者仍能访问主文档。目录异常时只补出可核对的主文档，提示插件阻止自动更新。
-        const hasMain = members.some((member) => member.documentId === parsed.data);
-        const membersComplete = (recorded?.hasDirectory === undefined || recorded.hasDirectory === hasDirectory) &&
-          (recorded?.documentCount === undefined || recorded.documentCount === (members.length || 1)) &&
-          (!hasDirectory || (hasMain && members.every((member, position) => member.position === position &&
-            documentIdSchema.safeParse(member.documentId).success &&
-            member.treePath?.endsWith(`/${member.documentId}`) &&
-            member.treePath.slice(1).split('/').every((id) => documentIdSchema.safeParse(id).success))));
-        return { ...row, hasPassword: hasPassword === 1, hasDirectory, membersComplete,
-          members: hasMain ? members : [mainMember, ...members] };
-      }),
+      shares: rows.map(({ title, directoryCount, hasPassword, ...row }) => ({
+        ...row, hasPassword: hasPassword === 1,
+        ...readShareMembers(db, row.revisionId, parsed.data, title, directoryCount),
+      })),
+      automaticShare: true,
       shareOrigin: shareOriginOf(shareUrl),
     }, requestId: request.id };
   });
@@ -103,6 +88,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     VALUES (?, ?, ?, ?, ?, ?)`);
   const saveShareDocument = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
     VALUES (?, ?, ?, ?, ?, ?)`);
+  const saveShareDirectoryCount = db.prepare('UPDATE revisions SET share_directory_count = ? WHERE id = ?');
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
       source_updated_at, created_at, created_by_device_id, state, plain_text, title_image)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`);
@@ -332,34 +318,54 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       return;
     }
     // 接管后旧 epoch 的在途任务可以传完，但不得再切换线上版本（D100、D104）。
-    if (job.deviceEpoch !== epochOf()) {
+    const epoch = epochOf();
+    if (job.deviceEpoch !== epoch) {
       failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', now, job.id);
       return;
+    }
+    const automatic = manifest.protocol === AUTO_SHARE_PROTOCOL_VERSION;
+    if (automatic) {
+      const error = checkAutoShare(db, job.deviceId, epoch, manifest, now);
+      if (error) {
+        failed.run(error, error === 'DYNAMIC_SCOPE_EXPANDED'
+          ? '动态内容新增了行、字段或来源，请预览确认后重新分享。网站保留上一版。'
+          : '自动分享条件已变化，请重新核对。', now, job.id);
+        return;
+      }
     }
     const { documents, target, shareAccess } = manifest;
     const doc = documents.find(({ documentId }) => documentId === target.documentId);
     if (!doc) throw new Error('清单不包含目标文档。');
     const { title, summary } = doc;
-    const revisionDigestFor = ({ title, digest, summary, assets, av, dynamicScope }: ManifestDocument) => {
+    const revisionDigestFor = ({ title, digest, summary, assets, av, dynamicScope }: ManifestDocument, legacy: boolean) => {
       const assetDigests = assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort();
       return { title, digest, summary, assetDigests, ...(av.length ? { av } : {}),
-        ...(dynamicScope?.length ? { dynamicScope } : {}) };
+        ...(legacy && dynamicScope?.length ? { dynamicScope } : {}) };
     };
-    // 单篇沿用旧摘要；多篇还需比对目录、文档次序和每篇内容。
-    const revisionContent = target.scope === 'doc' ? revisionDigestFor(doc) : {
-      scope: target.scope, documents: documents.map((item) => [item.documentId, item.treePath, revisionDigestFor(item)]),
-    };
-    const revisionDigest = createHash('sha256').update(JSON.stringify(revisionContent)).digest('hex');
-    // 固定分享只能通过明确指定的版本来替换；新建不会修改已有分享。M4 再处理基线冲突。
+    // 确认范围独立于正文摘要，使相同快照重新发布时可补确认；同时兼容曾把范围写进摘要的旧版本。
+    const computeDigest = (legacy: boolean) => createHash('sha256').update(JSON.stringify(target.scope === 'doc'
+      ? revisionDigestFor(doc, legacy)
+      : { scope: target.scope, documents: documents.map((item) => [item.documentId, item.treePath, revisionDigestFor(item, legacy)]) }
+    )).digest('hex');
+    const revisionDigest = computeDigest(false);
+    // 新建不会修改已有分享；自动任务已在本事务严格核对当前基线。
     const base = manifest.baseRevisionId;
     const current = base === null ? undefined : currentShare.get(base, doc.documentId, now) as CurrentShare | undefined;
     if (base !== null && !current) {
       failed.run('NOT_FOUND', '找不到可更新的分享，请重新选择。', now, job.id);
       return;
     }
+    const hasDirectory = target.scope !== 'doc';
+    const directoryCount = hasDirectory ? documents.length : 0;
     // 任务结果跟随本次提交，后续更新、历史恢复或版本清理都不能改变本次成功提示的篇数。
-    const resultJson = JSON.stringify({ documentCount: documents.length, hasDirectory: target.scope !== 'doc' });
-    if (current?.digest === revisionDigest) {
+    const resultJson = JSON.stringify({ documentCount: documents.length, hasDirectory });
+    if (current && (current.digest === revisionDigest ||
+        (documents.some((item) => item.dynamicScope?.length) && current.digest === computeDigest(true)))) {
+      // 当前版本的相同正文可补录人工确认；旧基线 no-op 只返回结果，不能改写确认范围。
+      if (!automatic && current.revisionId === base) {
+        saveShareDirectoryCount.run(directoryCount, current.revisionId);
+        saveShareDynamicScopes(db, current.revisionId, documents);
+      }
       done.run(current.publicationId, current.revisionId, resultJson, now, job.id);
       return;
     }
@@ -379,8 +385,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const revisionId = randomUUID();
     createRevision.run(revisionId, publicationId, (current?.seq ?? 0) + 1, title, htmls[documents.indexOf(doc)]!, revisionDigest, summary ?? null,
       target.scope === 'doc' ? doc.sourceUpdatedAt : manifest.sourceUpdatedAt, now, job.deviceId, null, null);
+    saveShareDirectoryCount.run(directoryCount, revisionId);
+    if (automatic && current) copyShareDynamicScopes(db, current.revisionId, revisionId);
+    else if (!automatic) saveShareDynamicScopes(db, revisionId, documents);
     for (const item of documents) saveAvSnapshots(db, revisionId, item.av, item.documentId);
-    if (target.scope !== 'doc') {
+    if (hasDirectory) {
       for (const [position, item] of documents.entries()) {
         saveShareDocument.run(revisionId, item.documentId, position, item.title, item.treePath!, htmls[position]!);
       }

@@ -7,6 +7,8 @@ export const PROTOCOL_VERSION = 1;
 export const SHARE_PROTOCOL_VERSION = 2;
 // 动态范围保护使用独立版本，旧站必须拒绝，不能忽略确认范围后自动公开新来源。
 export const AUTO_POST_PROTOCOL_VERSION = 4;
+// 固定分享自动更新走独立协议，避免被博客自动任务分支误识别。
+export const AUTO_SHARE_PROTOCOL_VERSION = 5;
 /** 旧插件的普通文章仍按自动任务校验；缺失动态范围时不能覆盖已保护的文章。 */
 export const isAutomaticPostProtocol = (protocol: number) => protocol === 3 || protocol === AUTO_POST_PROTOCOL_VERSION;
 
@@ -167,7 +169,7 @@ const storedShareAccessSchema = z.object({ ...shareAccessFields,
 
 export const publishManifestSchema = z
   .object({
-    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION)]),
+    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION), z.literal(AUTO_SHARE_PROTOCOL_VERSION)]),
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
@@ -197,6 +199,14 @@ export const publishManifestSchema = z
     }
     if (manifest.protocol === SHARE_PROTOCOL_VERSION && manifest.kind !== 'share') {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '此协议仅用于分享' });
+    }
+    if (manifest.protocol === AUTO_SHARE_PROTOCOL_VERSION) {
+      // 单篇没有内部树路径；目录必须有路径，避免后台按旧版的宽松清单更新。
+      if (manifest.kind !== 'share' || !z.string().uuid().safeParse(manifest.baseRevisionId).success ||
+          (target.scope !== 'doc' && !target.treePath) ||
+          documents.some((doc) => doc.dynamicScope === undefined || doc.alias !== undefined)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '自动分享任务必须绑定现有版本及动态范围' });
+      }
     }
     if (manifest.shareAccess && (manifest.protocol !== SHARE_PROTOCOL_VERSION || manifest.kind !== 'share' || manifest.baseRevisionId !== null)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['shareAccess'], message: '访问设置只随新分享提交' });
