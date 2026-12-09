@@ -327,5 +327,10 @@
   "shareAutoGroupTitle": "Automatic updates",
   "shareAccessGroupTitle": "Access",
   "configHelpTitle": "First-time setup for the background secret",
-  "configHelpSteps": "Click “Copy background update config”, add SIYUAN_PUBLISH_BACKGROUND under Settings → Secrets, paste the value, then tick the checkbox again."
+  "configHelpSteps": "Click “Copy background update config”, add SIYUAN_PUBLISH_BACKGROUND under Settings → Secrets, paste the value, then tick the checkbox again.",
+  "shareBurnConfirm": "Enable burn-after-reading? After the reader confirms and opens it once, this link is burned and cannot be restored or shared again.",
+  "shareBurnWarn": "Burn-after-reading cannot be undone: the link stops working after one confirmed view.",
+  "blockedSiteDirty": "The site address has changed. Save and test the connection first.",
+  "blockedNoDevice": "This device is not bound yet. Bind it first.",
+  "blockedLoading": "Reading existing shares, please wait."
 }

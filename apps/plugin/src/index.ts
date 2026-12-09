@@ -53,7 +53,7 @@ const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
   <section class="syp-section" data-home aria-label="${t('publishHome')}">
     <p class="syp-document" data-home-document></p>
     <nav class="syp-actions" aria-label="${t('publishHome')}">
-      <button class="b3-button b3-button--outline" data-home-action="share" type="button">${t('shareLink')}</button>
+      <button class="b3-button" data-home-action="share" type="button">${t('shareLink')}</button>
       <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${t('publishBlogCurrent')}</button>
       <button class="b3-button b3-button--outline" data-home-action="published" type="button">${t('published')}</button>
       <button class="b3-button b3-button--outline" data-home-changelog type="button">${t('whatsNew')}</button>
@@ -136,7 +136,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
             <input id="syp-burn" type="checkbox" data-share-access style="${checkboxStyle}">
             ${t('shareBurnAfterRead')}
           </label>
-          <p class="syp-share-hint" data-share-access>${t('shareBurnHint')}</p>
+          <p class="syp-share-hint syp-burn-hint" data-share-access>${t('shareBurnWarn')}</p>
         </fieldset>
       </div>
       <section class="syp-share-directory" aria-label="${t('shareDirectory')}">
@@ -165,6 +165,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
       <button class="b3-button b3-button--outline" data-resend type="button" hidden>${t('retryUpload')}</button>
       <button class="b3-button" data-action type="button">${t('publishAndCreateLink')}</button>
     </div>
+    <p class="syp-share-hint" data-action-hint role="status" hidden></p>
   </div>
   <p class="syp-status" data-status role="status" aria-live="polite"></p>
   <section class="syp-result" data-result hidden>
@@ -1189,6 +1190,7 @@ export default class SiyuanPublish extends Plugin {
     const expiry = get<HTMLSelectElement>('#syp-expiry');
     const expiryDate = get<HTMLInputElement>('#syp-expiry-date');
     const burn = get<HTMLInputElement>('#syp-burn');
+    const actionHint = get('[data-action-hint]');
     const shareTarget = get<HTMLSelectElement>('#syp-share-target');
     const lookupStatus = get('[data-share-lookup]');
     const reloadShares = get<HTMLButtonElement>('[data-share-reload]');
@@ -1524,6 +1526,12 @@ export default class SiyuanPublish extends Plugin {
         ? (reviewed ? 'shareConfirmUpdate' : 'shareUpdate') : (reviewed ? 'shareConfirm' : 'shareReview'));
       action.disabled = this.busy || dirty || !device || (!unfinished &&
         (!target || shareLookup === 'loading' || !hasTarget || (updating && !update.membersComplete)));
+      // 主按钮禁用时说明原因，不让用户对着灰按钮猜。用独立提示行，不覆盖任务状态。
+      const blockedHint = !action.disabled ? '' : unfinished ? ''
+        : dirty ? this.t('blockedSiteDirty') : !device ? this.t('blockedNoDevice')
+        : shareLookup === 'loading' ? this.t('blockedLoading') : updating && !update.membersComplete ? this.t('shareMembersIncomplete') : '';
+      actionHint.hidden = !blockedHint;
+      actionHint.textContent = blockedHint;
       action.hidden = !!link.value;
       reset.hidden = !jobId || terminal || !missing;
       reset.disabled = this.busy;
@@ -1834,6 +1842,10 @@ export default class SiyuanPublish extends Plugin {
         const update = selectedShare();
         if (update && !update.membersComplete) return;
         const baseRevisionId = update?.revisionId ?? null;
+        // 阅后即焚不可逆：只有新开链接勾选时需要确认，已有开关的更新沿用原设置。
+        const burnConfirm = baseRevisionId === null && burn.checked &&
+          !(await this.confirmAction(this.t('shareBurnConfirm')));
+        if (burnConfirm) return;
         const access = baseRevisionId === null ? readAccess() : undefined;
         const controller = new AbortController();
         preparation = controller;

@@ -327,5 +327,10 @@
   "shareAutoGroupTitle": "后台自动更新",
   "shareAccessGroupTitle": "访问控制",
   "configHelpTitle": "首次使用，完成密钥配置",
-  "configHelpSteps": "点「复制后台更新配置」，到 设置 → 密钥 添加 SIYUAN_PUBLISH_BACKGROUND 并粘贴保存，然后重新勾选。"
+  "configHelpSteps": "点「复制后台更新配置」，到 设置 → 密钥 添加 SIYUAN_PUBLISH_BACKGROUND 并粘贴保存，然后重新勾选。",
+  "shareBurnConfirm": "开启阅后即焚？读者确认打开一次后，这条链接会被焚毁，无法恢复或再次分享。",
+  "shareBurnWarn": "阅后即焚不可撤销：读者打开一次后链接即失效。",
+  "blockedSiteDirty": "站点地址已修改，先保存并测试连接。",
+  "blockedNoDevice": "尚未绑定本机设备，先完成绑定。",
+  "blockedLoading": "正在读取已有分享，请稍候。"
 }

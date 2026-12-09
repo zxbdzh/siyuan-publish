@@ -92,6 +92,8 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-config-help { font-size: 12px; color: var(--b3-theme-on-surface); }
 .syp-config-help summary { cursor: pointer; color: var(--b3-theme-on-surface); }
 .syp-config-help p { margin: 4px 0 0; }
+/* 阅后即焚不可逆，提示用警示色与普通说明区分。 */
+.syp-burn-hint { color: var(--b3-theme-warning, #b45309); }
 .syp-share-scope label {
   display: flex;
   align-items: center;
