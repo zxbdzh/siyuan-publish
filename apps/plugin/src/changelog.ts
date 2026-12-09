@@ -4,6 +4,21 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.9',
+    zh_CN: [
+      '分享支持阅后即焚：开启后，读者确认打开一次，关闭或超时后正文会从站点删除，链接随之失效。',
+      '分享页右栏增加本文目录：多篇分享会同时显示文档列表和当前文章目录。',
+      '保存后自动更新所需的密钥配置可以一键复制，粘贴到 设置 → 密钥和变量 即可，不用再手动拼内容。',
+      '请先更新发布站，再更新插件，才能使用阅后即焚。',
+    ],
+    en_US: [
+      'Shares can now burn after reading: once a reader confirms and opens one, the content is removed from the site after closing or timeout, and the link stops working.',
+      'Share pages gain an in-page table of contents; multi-document shares show both the document list and the current article outline.',
+      'The secret needed for automatic updates can now be copied with one click and pasted into Settings → Secrets and variables.',
+      'Update the publishing site before updating the plugin to use burn-after-reading.',
+    ],
+  },
+  {
     version: '0.1.8',
     zh_CN: [
       '修复每次重启思源后都要重新绑定设备的问题：绑定一次后，本地端口变化或重启都能继续使用。',
