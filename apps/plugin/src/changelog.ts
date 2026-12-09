@@ -4,6 +4,17 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.8',
+    zh_CN: [
+      '修复每次重启思源后都要重新绑定设备的问题：绑定一次后，本地端口变化或重启都能继续使用。',
+      '已有站点地址无需重新配置；升级后首次打开仍需完成一次绑定。',
+    ],
+    en_US: [
+      'Fixed having to bind the device again after every SiYuan restart: once bound, it survives local port changes and restarts.',
+      'Your site address needs no reconfiguration; one binding is still required the first time after upgrading.',
+    ],
+  },
+  {
     version: '0.1.7',
     zh_CN: [
       '固定分享可以按链接单独开启保存后自动更新；新建分享时也能勾选自动更新。开启后，原分享地址、密码和有效期保持不变。',
