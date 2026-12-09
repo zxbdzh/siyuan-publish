@@ -23,12 +23,13 @@ export type Pairing = { userCode: string; deviceCode: string; expiresAt: number;
 export type PostResult = { documentId: string; alias: string; url: string; hasBody?: boolean };
 export type ShareMember = { documentId: string; title: string; treePath: string | null; position: number };
 export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean;
-  publicationId?: string; automaticShare?: true; members?: ShareMember[]; membersComplete?: boolean };
-export type RecordStatus = 'active' | 'expired' | 'revoked' | 'withdrawn';
-/** 「已发布」列表的一条记录；状态由站点按期限、撤销和下线情况判定。 */
+  publicationId?: string; automaticShare?: true; burnAfterRead?: boolean; members?: ShareMember[]; membersComplete?: boolean };
+export type RecordStatus = 'active' | 'expired' | 'revoked' | 'burned' | 'withdrawn';
+/** 「已发布」列表的一条记录；状态由站点按期限、撤销、焚毁和下线情况判定。 */
 export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; documentId: string;
   notebookId: string; title: string; url: string; status: RecordStatus; updatedAt: number;
-  visibility?: 'link' | 'public' | 'password'; hasPassword?: boolean; expiresAt?: number | null; alias?: string };
+  visibility?: 'link' | 'public' | 'password'; hasPassword?: boolean; expiresAt?: number | null;
+  burnAfterRead?: boolean; burnedAt?: number | null; alias?: string };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
 export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean;
   publicationId?: string; title?: string; readable?: boolean };
@@ -332,7 +333,7 @@ export class PublishSite {
   private parseRecord(entry: unknown, shareOrigins: string[]): PublishRecord {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
     const { publicationId, kind, documentId, notebookId, title, path, status, updatedAt,
-      visibility, hasPassword, expiresAt, alias } = entry as Record<string, unknown>;
+      visibility, hasPassword, expiresAt, burnAfterRead, burnedAt, alias } = entry as Record<string, unknown>;
     const link = typeof path === 'string'
       ? parseUrl(path, kind === 'share' ? shareOrigins[1] ?? this.origin : this.origin) : undefined;
     // 记录地址只可能是本站分享或博客文章；分享域名可以不同于博客主域，博客地址仍只认主域。
@@ -340,7 +341,7 @@ export class PublishSite {
     if (typeof publicationId !== 'string' || !uuidPattern.test(publicationId) ||
       (kind !== 'share' && kind !== 'post') || typeof documentId !== 'string' || !documentIdPattern.test(documentId) ||
       typeof notebookId !== 'string' || !notebookId || typeof title !== 'string' ||
-      !['active', 'expired', 'revoked', 'withdrawn'].includes(status as string) ||
+      !['active', 'expired', 'revoked', 'burned', 'withdrawn'].includes(status as string) ||
       !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0 ||
       !link || !allowedOrigins.includes(publishOrigin(link)) || !(
         (kind === 'share' && /^\/p\/[\w-]{22}$/.test(link.pathname)) ||
@@ -350,10 +351,17 @@ export class PublishSite {
       url: link.href, status: status as RecordStatus, updatedAt: updatedAt as number };
     if (kind === 'share') {
       if (!['link', 'public', 'password'].includes(visibility as string) || typeof hasPassword !== 'boolean' ||
-        !(expiresAt === null || Number.isSafeInteger(expiresAt))) throw new SiteError('INVALID_RESPONSE');
+        !(expiresAt === null || Number.isSafeInteger(expiresAt)) ||
+        (burnAfterRead !== undefined && typeof burnAfterRead !== 'boolean') ||
+        (burnedAt !== undefined && burnedAt !== null && !Number.isSafeInteger(burnedAt))) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
       record.visibility = visibility as 'link' | 'public' | 'password';
       record.hasPassword = hasPassword;
       record.expiresAt = expiresAt as number | null;
+      // 旧站点不返回焚毁字段，按「未开启」处理，插件仍可降级使用。
+      record.burnAfterRead = burnAfterRead === true;
+      record.burnedAt = (burnedAt as number | null | undefined) ?? null;
     } else if (typeof alias !== 'string' || !alias) throw new SiteError('INVALID_RESPONSE');
     else record.alias = alias;
     return record;
@@ -361,7 +369,8 @@ export class PublishSite {
 
   /** 修改分享的可见性、密码或有效期；密码只在切换为密码分享时提交。 */
   async updateShareSettings(device: Device, publicationId: string,
-    input: { visibility: 'link' | 'public' | 'password'; password?: string; expiresAt: number | null }) {
+    input: { visibility: 'link' | 'public' | 'password'; password?: string; expiresAt: number | null;
+      burnAfterRead?: boolean }) {
     if (!uuidPattern.test(publicationId)) throw new SiteError('INVALID_RESPONSE');
     const data = await this.request(`/api/device/shares/${publicationId}`, {
       method: 'PATCH', headers: { ...this.authorization(device), 'content-type': 'application/json' },

@@ -365,11 +365,25 @@ it('读取已发布记录并按状态还原站内链接', async () => {
   const { path: sharePath, ...shareRest } = share!;
   const { path: postPath, ...postRest } = post!;
   await expect(site.listRecords(device, 'history')).resolves.toEqual([
-    { ...shareRest, url: `https://share.example.test${sharePath}` },
+    { ...shareRest, burnAfterRead: false, burnedAt: null, url: `https://share.example.test${sharePath}` },
     { ...postRest, url: `https://share.example.test${postPath}` },
   ]);
   expect(transport.mock.calls[0]?.[0]).toBe('https://share.example.test/api/device/records?filter=history');
   expect(new Headers(transport.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
+});
+
+it('接受已焚毁的记录并保留焚毁时间', async () => {
+  const records = [{ publicationId: deviceId, kind: 'share', documentId: entry.documentId,
+    notebookId: entry.documentId, title: '合成分享', path: '/p/abcdefghijklmnopqrstuv', status: 'burned',
+    updatedAt: 1, visibility: 'link', hasPassword: false, expiresAt: null, burnAfterRead: true, burnedAt: 1700 }];
+  const site = new PublishSite('https://share.example.test',
+    async () => Response.json({ code: 0, data: { records } }));
+  await expect(site.listRecords(device, 'history')).resolves.toEqual([{
+    publicationId: deviceId, kind: 'share', documentId: entry.documentId, notebookId: entry.documentId,
+    title: '合成分享', status: 'burned', updatedAt: 1, visibility: 'link', hasPassword: false,
+    expiresAt: null, burnAfterRead: true, burnedAt: 1700,
+    url: 'https://share.example.test/p/abcdefghijklmnopqrstuv',
+  }]);
 });
 
 it.each([

@@ -155,6 +155,8 @@ export const sharePasswordSchema = z.string().min(1).max(128);
 const shareAccessFields = {
   visibility: z.enum(['link', 'public', 'password']),
   expiresAt: z.number().int().positive().safe().optional(),
+  // 阅后即焚是独立开关，不是第四种可见性，因此与 visibility 并列。
+  burnAfterRead: z.boolean().optional(),
 };
 export const shareAccessInputSchema = z.object({ ...shareAccessFields, password: sharePasswordSchema.optional() }).strict()
   .refine(({ visibility, password }) => (visibility === 'password') === (password !== undefined));

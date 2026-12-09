@@ -41,6 +41,8 @@ export type ArticlePageOptions = {
   showSiteName?: boolean;
   unavailableText?: string;
   shareDirectory?: string;
+  /** 分享页：单篇也显示本文目录，右栏和正文并排。 */
+  sharePage?: boolean;
   shareUnlock?: string;
   /** 分享页「返回首页」的目标；独立分享域名下指向博客主域，缺省为站内根路径。 */
   homeHref?: string;
@@ -179,7 +181,11 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   gap: clamp(1rem, 4vw, 2.5rem); max-inline-size: 62rem; }
 .share-reading > article { min-inline-size: 0; }
 .share-reading .article-title { overflow-wrap: anywhere; }
-.share-directory { position: sticky; inset-block-start: 4.5rem; min-inline-size: 0;
+/* 侧栏整体吸顶，文档树和本文目录一起跟随滚动。 */
+.share-reading > .share-side { position: sticky; inset-block-start: 4.5rem; min-inline-size: 0;
+  display: grid; gap: .75rem; align-content: start; }
+.share-side .blog-toc { margin: 0; }
+.share-directory { min-inline-size: 0;
   border: 1px solid var(--b3-border-color, #d0d7de); border-radius: 8px;
   background: var(--b3-theme-background, Canvas); color: var(--b3-theme-on-background, CanvasText); font-size: .875rem; }
 .share-directory summary { padding: .75rem; font-weight: 650; cursor: pointer; }
@@ -210,7 +216,7 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
   outline: 2px solid var(--b3-theme-primary, Highlight); outline-offset: -2px; }
 @media (max-width: 760px) {
   .share-reading { grid-template-columns: minmax(0, 1fr); padding-block-start: 1rem; }
-  .share-directory { position: static; grid-row: 1; }
+  .share-side { position: static; grid-row: 1; }
   .share-directory ul { max-block-size: 30vh; }
 }
 .protyle { max-inline-size: 100%; }
@@ -529,6 +535,17 @@ body.blog-lightbox-open { overflow: hidden; }
 .reader-page .share-directory a { min-block-size: 2.75rem; box-sizing: border-box; padding-block: .7rem; border-radius: 0; }
 .reader-page .share-directory a:hover, .reader-page .share-directory a[aria-current] { background: var(--paper); }
 .reader-page .share-directory a[aria-current] { color: var(--cover); box-shadow: inset 3px 0 var(--cover); }
+/* 分享页的本文目录沿用文档树的卡片外观，避免右栏出现两种排版。 */
+.reader-page .share-side .blog-toc { margin: 0; padding: 0; border: 1px solid var(--rule); border-radius: 0;
+  background: var(--tint); color: var(--text); font-size: .875rem; }
+.reader-page .share-side .blog-toc details > summary { min-block-size: 0; padding: .8rem; gap: .5rem;
+  color: var(--text); font-family: inherit; font-size: .875rem; font-weight: 650; letter-spacing: 0; }
+.reader-page .share-side .blog-toc details > summary::after { margin-inline: auto .1rem; }
+.reader-page .share-side .blog-toc ol { margin: 0; padding: .35rem; border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+.reader-page .share-side .blog-toc a { min-block-size: 2.75rem; padding-block: .7rem; border-radius: 0; color: var(--text); font-size: .875rem; }
+.reader-page .share-side .blog-toc a::before { inset: .7rem auto .7rem 0; }
+.reader-page .share-side .blog-toc a:hover { background: var(--paper); }
+.reader-page .share-side .blog-toc a[aria-current="location"] { color: var(--cover); box-shadow: inset 3px 0 var(--cover); }
 .reader-page .share-unlock { inline-size: min(calc(100% - 2 * var(--gutter)), 28rem); padding: clamp(1.3rem, 4vw, 2rem);
   border: 1px solid var(--book-line); border-block-start: .35rem solid var(--cover); border-radius: 0;
   box-shadow: 3px 3px var(--book-line); background: var(--paper); color: var(--text); }
@@ -782,7 +799,7 @@ function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, titleHeading:
     ${blog.section === 'home' ? notebooks : ''}</header>`;
 }
 
-function tocSection(headings: ArticleHeading[]): string {
+function tocSection(headings: ArticleHeading[], label = '目录'): string {
   // 只有一节的正文不需要目录；层级用相对缩进，兼容从 h1 或 h2 开始的文章。
   if (headings.length < 2) return '';
   const base = Math.min(...headings.map((heading) => heading.level));
@@ -790,7 +807,7 @@ function tocSection(headings: ArticleHeading[]): string {
     + `<a href="#${escapeHtml(heading.id)}">${escapeHtml(heading.text)}</a></li>`).join('');
   return `<nav class="blog-toc" aria-labelledby="toc-title" data-blog-toc>
   <details>
-    <summary id="toc-title">目录</summary>
+    <summary id="toc-title">${escapeHtml(label)}</summary>
     <ol>${items}</ol>
   </details>
   <button type="button" class="toc-jump" data-toc-jump hidden>目录</button>
@@ -857,7 +874,10 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const merged = options.html !== null && (!blog || article) ? mergeArticleTitle(options.html, options.title) : undefined;
   // 目录与文内链接继续使用原 id，合并后唯一的跳转目标是页标题。
   const titleHeading = `<h1 class="article-title"${merged?.id ? ` id="${escapeHtml(merged.id)}"` : ''}>${title}</h1>`;
-  const toc = article && options.headings ? tocSection(options.headings) : '';
+  const sharePage = options.sharePage === true;
+  // 分享页（单篇或多篇）都显示本文目录；博客文章沿用原标题。
+  const toc = (article || sharePage) && options.headings
+    ? tocSection(options.headings, article ? '目录' : '本文目录') : '';
   // 图片灯箱与博客代码复制分开挂载；分享页只使用本次渲染的 article 正文。
   const hasImages = Boolean(options.html && /<img\b/i.test(options.html));
   const copyTools = article && options.html && options.html.includes('code-block');
@@ -916,7 +936,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     : options.shareDirectory ? `<main class="article-wrap share-reading">
   <article>${titleHeading}${articleContent}
   ${options.afterArticle ?? ''}</article>
-  ${options.shareDirectory}
+  <div class="share-side">${toc}${options.shareDirectory}</div>
+</main>`
+    : sharePage && toc ? `<main class="article-wrap share-reading">
+  <article>${titleHeading}${articleContent}
+  ${options.afterArticle ?? ''}</article>
+  <div class="share-side">${toc}</div>
 </main>`
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
   ${blog ? blogHeader(blog, titleHeading) : titleHeading}
@@ -941,7 +966,7 @@ ${head}
 <style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
-<body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${options.shareDirectory ? ' reader-share-page' : ''}`}">
+<body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${sharePage ? ' reader-share-page' : ''}`}">
 ${textureLayer}${bar}
 ${main}
 ${blog ? `<footer class="blog-foot"><span>${name}</span><a href="${blog.section === 'home' ? '/auth/github' : '/'}">${blog.section === 'home' ? '作者登录' : '返回首页'}</a></footer>` : ''}

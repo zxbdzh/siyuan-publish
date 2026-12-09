@@ -71,6 +71,9 @@
 /* 用 :not([hidden]) 限定，避免作者样式覆盖 hidden 属性本身的隐藏效果。 */
 .syp-share-settings > label[data-share-auto-row]:not([hidden]) { display: flex; align-items: center; gap: 8px; }
 .syp-share-settings > label[data-share-auto-row] > input { width: auto; flex: none; accent-color: var(--b3-theme-primary); }
+/* 焚毁等勾选框和标签文字同一行；上面的通用规则不能把它们铺满整行。 */
+label.syp-check-row { display: flex; align-items: center; gap: 6px; }
+label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto; min-height: 0; margin: 0; }
 .syp-share-scope { display: grid; gap: 4px; padding: 0; margin: 0; border: 0; min-inline-size: 0; }
 .syp-share-scope legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
 .syp-share-scope label {

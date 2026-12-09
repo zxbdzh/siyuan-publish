@@ -191,7 +191,7 @@ it('一条树分享只展示清单中的文档，并校验子文档的读取地�
   const path = new URL(result.shareUrl).pathname;
   const root = await app.inject(path);
   const $ = load(root.body);
-  const nav = $('main > article + nav[aria-label="分享文档"]');
+  const nav = $('main > article + .share-side nav[aria-label="分享文档"]');
   expect(nav.find('details > summary').text()).toContain('分享文档');
   expect(nav.find('a').map((_, a) => $(a).text()).get()).toEqual(['合成文档', '合成子文档']);
   expect(nav.find('a[aria-current="page"]').text()).toBe('合成文档');
