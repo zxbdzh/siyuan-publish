@@ -4,6 +4,23 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.6',
+    zh_CN: [
+      '博客文章和公开分享页带上了分享卡：把链接发到聊天工具或社交平台时，会显示标题、摘要和封面图；没有题头图和插图的文章会自动生成一张标题卡。',
+      '新增「关系图」页，把公开文章之间的引用画成一张可以缩放、拖动的关系网，点节点进入文章。每篇文章底部也能看到本篇与哪些文章相连。',
+      '正文里的引用链接悬停时会显示目标文章卡片，卡片上的标题可以直接点开。',
+      '动态视图内容发布前，确认框会列出这次要提交的范围和快照；后台自动更新没能上线时，发布面板会说明原因。',
+      '请先更新发布站，再更新插件。',
+    ],
+    en_US: [
+      'Blog posts and public share pages now carry link previews: sharing a link in a chat app or social platform shows the title, summary and cover image, and articles without a header image get a generated title card.',
+      'A new graph page draws references between public articles as a network you can zoom and drag, and tapping a node opens that article. Each article also shows its own connections at the bottom.',
+      'Hovering a reference link shows a card for the target article, and its title is clickable.',
+      'Before publishing dynamic views, the confirmation dialog lists the scope and snapshots being submitted, and the publish panel explains why a background update did not go live.',
+      'Update the publishing site before updating the plugin.',
+    ],
+  },
+  {
     version: '0.1.5',
     zh_CN: [
       '发布站统一了博客首页、分类和分享阅读页的样式。手机阅读长文时，滚出目录后仍可从右下角打开目录。',
