@@ -16,6 +16,8 @@
   "shareAccessKept": "更新会沿用此链接的访问方式、密码和有效期。",
   "shareAutoUpdate": "保存后自动更新此链接",
   "shareAutoHint": "仅对这条链接生效。首次使用，请先在思源设置 → 密钥和变量中配置 SIYUAN_PUBLISH_BACKGROUND。",
+  "shareAutoNewHint": "勾选后，发布成功即为这条新链接开启自动更新。首次使用，请先在思源设置 → 密钥和变量中配置 SIYUAN_PUBLISH_BACKGROUND。",
+  "shareAutoEnableFailed": "分享已成功，但未能开启自动更新。请重新打开分享面板，选择这条链接后开启。",
   "shareAutoEnabledHint": "已开启。保存分享内的笔记后，思源将在后台更新；原地址、密码和有效期不变。",
   "shareAutoUnavailable": "此站点还不支持固定链接自动更新，仍可手动更新这条链接。",
   "shareAutoReview": "分享内容或版本已变化，请手动预览并确认更新。网站保留上一版。",

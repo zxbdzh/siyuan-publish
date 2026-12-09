@@ -136,6 +136,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
   <section class="syp-result" data-result hidden>
     <p class="syp-document" data-result-title></p>
     <p data-result-count></p>
+    <p data-result-auto role="status" hidden></p>
     <label for="syp-link">${t('shareLink')}</label>
     <input id="syp-link" class="b3-text-field" readonly>
     <div class="syp-actions">
@@ -167,6 +168,8 @@ export default class SiyuanPublish extends Plugin {
   }, 'siyuan-publish:device:v1', defaultSite);
   private readonly transport = createSiyuanTransport(fetch, undefined, getFrontend());
   private pending: PreparedShare | undefined;
+  // 发布完成前还没有 publicationId；意愿随任务保留，关闭再打开面板也不能串到别的链接。
+  private pendingShareAuto: (Omit<AutoShareEntry, 'publicationId'> & { jobId: string }) | undefined;
   private checkedOrigin: string | undefined;
   private pairing: (Pairing & { origin: string; state: Awaited<ReturnType<PublishSite['pairingStatus']>>; received?: Device }) | undefined;
   private busy = false;
@@ -1133,6 +1136,20 @@ export default class SiyuanPublish extends Plugin {
     const autoShareStatus = get('[data-share-auto-status]');
     let shareAutoBusy = false;
     let shareAutoRequest = 0;
+    let newShareAuto = false;
+    const creatingShare = () => !selectedShare() &&
+      (shareTarget.value === newLink || (shareLookup === 'ready' && shares.length === 0));
+    const saveShareAuto = async (entry: AutoShareEntry, enabled: boolean, selected?: DocumentShare) => {
+      const stored = await this.loadData(autoSharesFile);
+      if (selected && (!alive() || selectedShare() !== selected)) return;
+      if (this.session.current.origin !== entry.origin || this.session.current.device?.deviceId !== entry.deviceId) {
+        throw new SiteError('AUTH_REQUIRED');
+      }
+      // 写入只替换这条开关，保留同一文档的其他链接以及别的设备配置。
+      const entries = Array.isArray(stored) ? stored.filter((item) => item?.origin !== entry.origin ||
+        item.deviceId !== entry.deviceId || item.publicationId !== entry.publicationId) : [];
+      await this.saveData(autoSharesFile, enabled ? [...entries, entry] : entries);
+    };
     const shareAutoEntry = (): AutoShareEntry | undefined => {
       const { origin, device } = this.session.current;
       const publicationId = selectedShare()?.publicationId;
@@ -1145,7 +1162,15 @@ export default class SiyuanPublish extends Plugin {
       const entry = shareAutoEntry();
       const share = selectedShare();
       autoShareRow.hidden = autoShareStatus.hidden = true;
-      if (!share || !alive()) return;
+      if (!alive()) return;
+      if (creatingShare() && target && this.session.current.device) {
+        autoShareRow.hidden = autoShareStatus.hidden = false;
+        autoShare.checked = newShareAuto;
+        autoShare.disabled = this.busy;
+        autoShareStatus.textContent = this.t('shareAutoNewHint');
+        return;
+      }
+      if (!share) return;
       if (!entry || !share.automaticShare) {
         autoShareStatus.hidden = false;
         autoShareStatus.textContent = this.t('shareAutoUnavailable');
@@ -1157,7 +1182,7 @@ export default class SiyuanPublish extends Plugin {
       if (!alive() || request !== shareAutoRequest) return;
       autoShare.checked = readAutoShares(stored, entry.origin, entry.deviceId).some((item) => item.publicationId === entry.publicationId);
       autoShareRow.hidden = !share.membersComplete && !autoShare.checked;
-      autoShare.disabled = shareAutoBusy || (!share.membersComplete && !autoShare.checked);
+      autoShare.disabled = this.busy || shareAutoBusy || (!share.membersComplete && !autoShare.checked);
       autoShareStatus.hidden = autoShareRow.hidden;
       const code = status?.origin === entry.origin && status.deviceId === entry.deviceId ? status.failures?.[entry.publicationId] : undefined;
       autoShareStatus.textContent = this.t(!autoShare.checked ? 'shareAutoHint' : status?.noSecret ? 'backgroundNoSecret' :
@@ -1170,19 +1195,19 @@ export default class SiyuanPublish extends Plugin {
     };
     const refreshShareAuto = () => void loadShareAuto().catch((error) => { if (alive()) showMessage(this.errorText(error), 4_000, 'error'); });
     autoShare.onchange = async () => {
+      if (this.busy) return;
+      if (creatingShare()) {
+        // 新建时只记意愿，发布成功并核对返回的链接后才写入授权。
+        newShareAuto = autoShare.checked;
+        return;
+      }
       const entry = shareAutoEntry();
       const share = selectedShare();
       const enabled = autoShare.checked;
       if (!entry || !share?.automaticShare || (enabled && !share.membersComplete) || shareAutoBusy) return;
       shareAutoBusy = autoShare.disabled = true;
       try {
-        const stored = await this.loadData(autoSharesFile);
-        if (!alive() || shareAutoEntry()?.publicationId !== entry.publicationId || this.session.current.origin !== entry.origin ||
-            this.session.current.device?.deviceId !== entry.deviceId) return;
-        // 写入只替换这条开关，保留同一文档的其他链接以及别的设备配置。
-        const entries = Array.isArray(stored) ? stored.filter((item) => item?.origin !== entry.origin ||
-          item.deviceId !== entry.deviceId || item.publicationId !== entry.publicationId) : [];
-        await this.saveData(autoSharesFile, enabled ? [...entries, entry] : entries);
+        await saveShareAuto(entry, enabled, share);
       } catch (error) { if (alive()) showMessage(this.errorText(error), 4_000, 'error'); }
       finally { shareAutoBusy = false; refreshShareAuto(); }
     };
@@ -1384,6 +1409,7 @@ export default class SiyuanPublish extends Plugin {
       get('[data-result]').hidden = !link.value;
       const unfinished = !!jobId && !terminal;
       const disabled = this.busy || dirty || !device || unfinished;
+      autoShare.disabled = disabled || shareAutoBusy || (!creatingShare() && !selectedShare()?.membersComplete && !autoShare.checked);
       backToMembers.hidden = !reviewed;
       backToMembers.disabled = disabled;
       const update = selectedShare();
@@ -1524,11 +1550,30 @@ export default class SiyuanPublish extends Plugin {
           const result = await site.getJob(device, jobId);
           missing = false;
           this.pending = undefined;
-          if (!alive()) return;
           if (result.state === 'done') {
+            let autoResult = '';
+            const intent = this.pendingShareAuto;
+            if (intent?.jobId === jobId) {
+              this.pendingShareAuto = undefined;
+              if ('shareUrl' in result) {
+                try {
+                  // 完整地址精确匹配，不能把同文档的另一条分享当作新建结果。
+                  const matches = (await site.listDocumentShares(device, intent.documentId))
+                    .filter((share) => share.shareUrl === result.shareUrl);
+                  const share = matches.length === 1 ? matches[0] : undefined;
+                  if (!share?.automaticShare || !share.publicationId || !share.membersComplete) throw new SiteError('SHARE_AUTO_UNAVAILABLE');
+                  await saveShareAuto({ origin: intent.origin, deviceId: intent.deviceId, documentId: intent.documentId,
+                    notebookId: intent.notebookId, publicationId: share.publicationId }, true);
+                  autoResult = this.t('shareAutoEnabledHint');
+                } catch { autoResult = this.t('shareAutoEnableFailed'); }
+              }
+            }
+            if (!alive()) return;
             terminal = true;
             if ('shareUrl' in result) {
               link.value = result.shareUrl;
+              get('[data-result-auto]').hidden = !autoResult;
+              get('[data-result-auto]').textContent = autoResult;
               get('[data-result-title]').textContent = this.t(once ? 'previousResultRestored' : update ? 'shareUpdated' : 'publishSucceeded');
               get('[data-result-count]').textContent = typeof result.documentCount === 'number'
                 ? this.t('shareCompletedCount', { count: result.documentCount }) : this.t('shareCountUnknown');
@@ -1540,6 +1585,8 @@ export default class SiyuanPublish extends Plugin {
             }
             return;
           }
+          if (result.state === 'failed' && this.pendingShareAuto?.jobId === jobId) this.pendingShareAuto = undefined;
+          if (!alive()) return;
           if (result.state === 'failed') {
             terminal = true;
             if (['BASE_CONFLICT', 'NOT_FOUND'].includes(result.errorCode)) void refreshShares();
@@ -1760,6 +1807,9 @@ export default class SiyuanPublish extends Plugin {
       // 请求可能已经受理但响应丢失，上传前记录任务 ID，关闭后仍可查询。
       this.session.track(share.jobId);
       this.pending = share;
+      this.pendingShareAuto = share.manifest.baseRevisionId === null && newShareAuto
+        ? { jobId: share.jobId, origin, deviceId: device.deviceId, documentId: target.id, notebookId: target.notebookId }
+        : undefined;
       render();
       say(this.t('uploadingContent'));
       try { await site.submitShare(device, share); } catch (error) {

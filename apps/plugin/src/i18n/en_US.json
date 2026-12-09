@@ -16,6 +16,8 @@
   "shareAccessKept": "This link keeps its access settings, password, and expiry.",
   "shareAutoUpdate": "Update this link automatically after saving",
   "shareAutoHint": "Applies only to this link. Before first use, configure SIYUAN_PUBLISH_BACKGROUND in SiYuan’s Settings → Secrets and variables.",
+  "shareAutoNewHint": "When checked, automatic updates start after this new link is published successfully. Before first use, configure SIYUAN_PUBLISH_BACKGROUND in SiYuan’s Settings → Secrets and variables.",
+  "shareAutoEnableFailed": "The share was published, but automatic updates could not be enabled. Reopen the share panel, select this link, and enable them.",
   "shareAutoEnabledHint": "On. Saving a note in this share updates it in the background. The URL, password, and expiry stay the same.",
   "shareAutoUnavailable": "This site does not support automatic updates for fixed links yet. You can still update this link manually.",
   "shareAutoReview": "The share contents or version changed. Preview and confirm the update manually. The previous version remains online.",

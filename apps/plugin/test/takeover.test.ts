@@ -3,6 +3,7 @@ import SiyuanPublish from '../src/index.js';
 import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
 import type { DocTreeTarget } from '../src/blog-root.js';
 import { appendDynamicPreview } from '../src/dynamic-preview.js';
+import { autoSharesFile } from '../src/auto-share.js';
 
 // 用最小宿主替身验证发布入口与 Dialog 生命周期，无需启动思源或引入 DOM 依赖。
 const host = vi.hoisted(() => {
@@ -104,6 +105,12 @@ vi.mock('../src/blog-tree.js', () => ({
   fetchBlogSiblingOrder: async () => new Map([['20261204120000-doc0001', 0]]),
 }));
 vi.mock('../src/siyuan-document.js', () => ({
+  exportShareDocuments: async (_id: string, notebookId: string, scope: string) => ({
+    sources: [{ documentId: target.id, notebookId, title: '笔记', treePath: `/${target.id}`,
+      hpath: '/笔记', html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1 }],
+    target: { documentId: target.id, notebookId, scope, rootPath: '/笔记',
+      ...(scope === 'doc' ? {} : { treePath: `/${target.id}` }) },
+  }),
   exportSelectedShareDocuments: (...args: unknown[]) => host.exportSelected(...args),
   previewShareDocuments: (...args: unknown[]) => host.previewShare(...args),
   exportDocument: async () => {
@@ -901,6 +908,132 @@ it('分享更新默认原三篇，新增子文未勾选；最终清单区分增�
   expect(openedLinks.some((link) => link.clicked)).toBe(false);
   panel.element.querySelector('[data-result-done]').click();
   expect(panel.destroyed).toBe(true);
+});
+
+const newPublicationId = '00000000-0000-4000-8000-000000000044';
+const newSharedUrl = 'https://share.example.test/p/' + 'N'.repeat(22);
+function newSharePanel(mode: 'supported' | 'unsupported' | 'different-link' | 'failed' = 'supported') {
+  const original = host.request.getMockImplementation()!;
+  host.request.mockImplementation(async (url, options) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/api/publish/jobs') && options?.method === 'POST') {
+      const { jobId } = JSON.parse((options.body as FormData).get('manifest') as string);
+      // 与真站一样，只有首次发布成功后，查询才返回新建链接的合法标识和成员。
+      documentShares = [{ publicationId: newPublicationId, revisionId: '00000000-0000-4000-8000-000000000045',
+        shareUrl: mode === 'different-link' ? sharedUrl : newSharedUrl, hasDirectory: false, membersComplete: true,
+        members: [{ documentId: target.id, title: '笔记', treePath: null, position: 0 }] }];
+      return Response.json({ code: 0, data: { jobId, state: 'queued' } });
+    }
+    if (/\/api\/publish\/jobs\/[^/]+$/.test(path)) {
+      return Response.json({ code: 0, data: { jobId: path.split('/').at(-1), ...(mode === 'failed'
+        ? { state: 'failed', errorCode: 'INVALID_MANIFEST' }
+        : { state: 'done', shareUrl: newSharedUrl, documentCount: 1 }) } });
+    }
+    if (path.includes('/api/device/shares/') && (options?.method ?? 'GET') === 'GET') {
+      return Response.json({ code: 0, data: { shares: documentShares, automaticShare: mode !== 'unsupported' } });
+    }
+    return original(url, options);
+  });
+  plugin.open({ id: target.id, notebookId: target.notebookId, title: '笔记' });
+  const panel = host.dialogs.at(-1)!;
+  panel.element.querySelector('#syp-visibility').value = 'link';
+  panel.element.querySelector('#syp-expiry').value = 'never';
+  return panel;
+}
+
+it.each([false, true])('新建分享勾选 %s 只在发布成功后为该链接登记自动更新', async (enabled) => {
+  const panel = newSharePanel();
+  const stored = [{ origin: 'https://share.example.test', deviceId: device.deviceId,
+    publicationId: '00000000-0000-4000-8000-000000000033', documentId: target.id, notebookId: target.notebookId }];
+  host.petal.set(autoSharesFile, stored);
+  const checkbox = panel.element.querySelector('[data-share-auto]');
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').disabled).toBe(false));
+  expect(panel.element.querySelector('[data-share-auto-row]').hidden).toBe(false);
+  expect(checkbox.checked).toBe(false);
+  expect(panel.element.querySelector('[data-share-auto-status]').textContent).toBe(zh_CN.shareAutoNewHint);
+  checkbox.checked = enabled;
+  (checkbox as unknown as HTMLInputElement).onchange?.(new Event('change'));
+  expect(host.petal.get(autoSharesFile)).toEqual(stored);
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-result]').hidden).toBe(false));
+  expect(panel.element.querySelector('#syp-link').value).toBe(newSharedUrl);
+  expect(host.petal.get(autoSharesFile)).toEqual(enabled ? [...stored, { ...stored[0], publicationId: newPublicationId }] : stored);
+  expect(panel.element.querySelector('[data-result-auto]').hidden).toBe(!enabled);
+  if (enabled) expect(panel.element.querySelector('[data-result-auto]').textContent).toContain('已开启');
+});
+
+it.each(['unsupported', 'different-link', 'failed'] as const)('新建分享 %s 时不误授权且说明结果', async (mode) => {
+  const panel = newSharePanel(mode);
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').disabled).toBe(false));
+  const checkbox = panel.element.querySelector('[data-share-auto]');
+  checkbox.checked = true;
+  (checkbox as unknown as HTMLInputElement).onchange?.(new Event('change'));
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));
+  panel.element.querySelector('[data-action]').click();
+  if (mode === 'failed') {
+    await vi.waitFor(() => expect(panel.element.querySelector('[data-status]').textContent).not.toBe(''));
+    expect(panel.element.querySelector('#syp-link').value).toBe('');
+  } else {
+    await vi.waitFor(() => expect(panel.element.querySelector('[data-result]').hidden).toBe(false));
+    expect(panel.element.querySelector('#syp-link').value).toBe(newSharedUrl);
+    expect(panel.element.querySelector('[data-result-auto]').textContent).toContain('未能开启');
+  }
+  expect(host.petal.get(autoSharesFile)).toBeUndefined();
+});
+
+it('另建链接的勾选不会沿用已有分享的开启状态', async () => {
+  const panel = seedMembers();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-share-list]').children).toHaveLength(3));
+  const checkbox = panel.element.querySelector('[data-share-auto]');
+  checkbox.checked = true;
+  const select = panel.element.querySelector('#syp-share-target');
+  select.value = 'new';
+  select.dispatchEvent(new Event('change'));
+  expect(panel.element.querySelector('[data-share-auto-row]').hidden).toBe(false);
+  expect(checkbox.checked).toBe(false);
+  expect(host.petal.get(autoSharesFile)).toBeUndefined();
+});
+
+it('新建勾选后取消发布不会写入授权', async () => {
+  const panel = newSharePanel();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').disabled).toBe(false));
+  const checkbox = panel.element.querySelector('[data-share-auto]');
+  checkbox.checked = true;
+  (checkbox as unknown as HTMLInputElement).onchange?.(new Event('change'));
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));
+  panel.element.querySelector('[data-close]').click();
+  expect(host.petal.get(autoSharesFile)).toBeUndefined();
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
+
+it('新建分享已上传时关闭再打开面板，仍只为原任务链接开启', async () => {
+  const panel = newSharePanel();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const original = host.request.getMockImplementation()!;
+  host.request.mockImplementation(async (url, options) => {
+    if (/\/api\/publish\/jobs\/[^/]+$/.test(new URL(String(url)).pathname)) await gate;
+    return original(url, options);
+  });
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').disabled).toBe(false));
+  const checkbox = panel.element.querySelector('[data-share-auto]');
+  checkbox.checked = true;
+  (checkbox as unknown as HTMLInputElement).onchange?.(new Event('change'));
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(callsTo('/api/publish/jobs')).toHaveLength(1));
+  panel.element.querySelector('[data-close]').click();
+  release();
+  await vi.waitFor(() => expect(host.petal.get(autoSharesFile)).toEqual([{ origin: 'https://share.example.test',
+    deviceId: device.deviceId, publicationId: newPublicationId, documentId: target.id, notebookId: target.notebookId }]));
+  plugin.open({ id: target.id, notebookId: target.notebookId, title: '笔记' });
+  await vi.waitFor(() => expect(host.dialogs.at(-1)!.element.querySelector('#syp-link').value).toBe(newSharedUrl));
 });
 
 it('旧分享缺失完整清单时展示已知成员但阻止更新', async () => {
