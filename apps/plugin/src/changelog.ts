@@ -4,6 +4,17 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.7',
+    zh_CN: [
+      '固定分享可以按链接单独开启保存后自动更新；新建分享时也能勾选自动更新。开启后，原分享地址、密码和有效期保持不变。',
+      '请先更新发布站，再更新插件，才能使用固定分享自动更新。已有站点地址和设备绑定无需重新配置。',
+    ],
+    en_US: [
+      'Enable save-triggered automatic updates separately for each fixed share. You can also turn them on when creating a share. The original link, password, and expiry remain unchanged.',
+      'Update the publishing site before updating the plugin to use automatic updates for fixed shares. Existing site addresses and device authorization do not need to be configured again.',
+    ],
+  },
+  {
     version: '0.1.6',
     zh_CN: [
       '博客文章和公开分享页带上了分享卡：把链接发到聊天工具或社交平台时，会显示标题、摘要和封面图；没有题头图和插图的文章会自动生成一张标题卡。',
