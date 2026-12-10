@@ -364,5 +364,5 @@
   "statusAutoFailed": "Last check failed",
   "statusAutoPending": "{count} awaiting review",
   "statusAutoReady": "Last check complete",
-  "statusShareAutoCount": "{count} enabled, {failed} failed"
+  "statusShareAutoCount": "{count} enabled; {failed} failures in the last record"
 }

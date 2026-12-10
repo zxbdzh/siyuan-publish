@@ -364,5 +364,5 @@
   "statusAutoFailed": "最近一次检查失败",
   "statusAutoPending": "{count} 篇待确认",
   "statusAutoReady": "最近检查完成",
-  "statusShareAutoCount": "已开启 {count} 条，失败 {failed} 条"
+  "statusShareAutoCount": "已开启 {count} 条；最近记录失败 {failed} 条"
 }
