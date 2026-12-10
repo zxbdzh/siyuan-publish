@@ -73,11 +73,14 @@ export function createSiyuanTransport(localFetch: typeof fetch = fetch,
     if (typeof code === 'number' && code !== 0) {
       // 内核消息可能含 URL、凭据和正文；只归类成固定文案，绝不展示原文。
       const message = typeof envelope?.msg === 'string' ? envelope.msg.slice(0, 4096) : '';
+      // 内核只回 "forward request failed: <原文>"，这里按关键词归成固定原因；原文可能带站点、凭据和正文，绝不展示。
       const key = /request body is too large/i.test(message) ? 'errorSiyuanProxyUploadTooLarge'
         : /timeout|timed out|deadline exceeded/i.test(message) ? 'errorSiyuanProxyTimeout'
-        : /no such host|dns|name resolution/i.test(message) ? 'errorSiyuanProxyDns'
+        : /no such host|dns|name resolution|ENOTFOUND|EAI_AGAIN/i.test(message) ? 'errorSiyuanProxyDns'
         : /x509|certificate|tls|ssl/i.test(message) ? 'errorSiyuanProxyTls'
-        : /connection refused|connection reset|unexpected EOF/i.test(message) ? 'errorSiyuanProxyConnection'
+        // proxyconnect 说明出口卡在系统代理上，比"目标站点不可达"更具体，先判断。
+        : /proxyconnect|proxy authentication|socks/i.test(message) ? 'errorSiyuanProxyProxy'
+        : /connection refused|connection reset|EOF|connectex|unreachable|no route to host|reset by peer|broken pipe|forcibly closed/i.test(message) ? 'errorSiyuanProxyConnection'
         : 'errorSiyuanProxyRejected';
       throw pluginError(key, '思源未能转发请求（内核错误码 {code}）。', { code });
     }

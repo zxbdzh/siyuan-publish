@@ -17,6 +17,9 @@ it('内核拒绝转发时显示错误码和安全原因，不暴露原始消息�
 it.each([
   ['no such host', 'errorSiyuanProxyDns'],
   ['x509: certificate signed by unknown authority', 'errorSiyuanProxyTls'],
+  // Windows 的系统代理出口失败会同时带 proxyconnect 和 connectex，先归类到代理。
+  ['forward request failed: proxyconnect tcp: dial tcp 127.0.0.1:7890: connectex: No connection could be made', 'errorSiyuanProxyProxy'],
+  ['forward request failed: connectex: No connection could be made because the target machine actively refused it', 'errorSiyuanProxyConnection'],
   ['unknown private response Bearer secret', 'errorSiyuanProxyRejected'],
 ])('内核错误 %s 只展示固定原因和错误码', async (msg, key) => {
   const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 8, msg, data: null }));
