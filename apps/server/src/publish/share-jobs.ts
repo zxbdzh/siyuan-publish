@@ -8,6 +8,7 @@ import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, dynamicScop
 import { checkAutoPost } from './auto-post.js';
 import { checkAutoShare, readShareMembers } from './auto-share.js';
 import { checkShareChange, getShareChangeTarget, shareChangeErrorMessage } from './share-change.js';
+import { checkManualShareExclusions } from './share-workflows.js';
 import { copyShareDynamicScopes, saveDynamicScope, saveShareDynamicScopes } from './dynamic-scope.js';
 import { renderDynamicSnapshots, saveAvSnapshots } from './dynamic-snapshots.js';
 import { createAssetStore } from '../asset-store.js';
@@ -587,6 +588,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const current = base === null ? undefined : currentShare.get(base, doc.documentId, now) as CurrentShare | undefined;
     if (base !== null && !current) {
       failed.run('NOT_FOUND', '找不到可更新的分享，请重新选择。', now, job.id);
+      return;
+    }
+    if (!automatic && current && !checkManualShareExclusions(db, current.revisionId, documents)) {
+      failed.run('EXCLUDED', shareChangeErrorMessage('EXCLUDED'), now, job.id);
       return;
     }
     const hasDirectory = target.scope !== 'doc';

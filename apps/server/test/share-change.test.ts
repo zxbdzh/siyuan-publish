@@ -298,6 +298,24 @@ it('未来创建时间不能作为追加证据', async () => {
   expect(rejected.json().code).toBe('INVALID_MANIFEST');
 });
 
+it('其他设备在核对后排除分支，提交旧清单不会加入该分支的新文档', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+  const addedId = '20261203120005-leaf001';
+  const next = treeManifest();
+  next.baseRevisionId = first.revisionId;
+  next.documents.push({ ...next.documents[1]!, documentId: addedId, title: '新增子文档',
+    htmlPath: 'docs/new.html', treePath: `/${documentId}/${childId}/${addedId}`, siblingOrder: 2 });
+  const patch = await app.inject({ method: 'PATCH', url: `/api/device/share-workflows/${first.publicationId}`,
+    headers: { authorization: authorDevice.authorization }, payload: { baseRevisionId: first.revisionId, version: 0,
+      enabled: true, scope: 'tree', rootPath: `/${documentId}`, baselineIds: [documentId, childId, addedId], excludedIds: [childId] } });
+  expect(patch.statusCode).toBe(200);
+  expect((await upload(next, [...treeParts, { path: 'docs/new.html', type: 'text/html', bytes: childV1 }])).statusCode).toBe(202);
+  expect(await finished(next.jobId)).toMatchObject({ state: 'failed', errorCode: 'EXCLUDED' });
+  expect(db.prepare('SELECT current_revision_id FROM publications WHERE id = ?').pluck().get(first.publicationId)).toBe(first.revisionId);
+});
+
 it('confirmedScope 也不能放过 AV 行列与声明范围不一致', async () => {
   const initial = treeManifest();
   expect((await upload(initial, treeParts)).statusCode).toBe(202);

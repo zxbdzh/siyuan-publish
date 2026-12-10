@@ -143,10 +143,24 @@ export type FollowAppendInput = {
   policyVersion: number;
 };
 
-/**
- * 新建文档进入跟随范围的统一检查。只读取持久化策略与当前线上版本，不做任何写操作；
- * 基线内的旧文档、排除分支、开启前的文档和已包含的文档都返回错误码，由调用方保留旧版。
- */
+/** 核对手动新增的成员；旧客户端和已经打开的核对页也须遵守链接的最新排除设置。 */
+export function checkManualShareExclusions(db: AppDatabase, revisionId: string, members: readonly { documentId: string; treePath?: string | undefined }[]) {
+  const row = db.prepare(`SELECT w.excluded_ids_json AS excludedIds FROM revisions r
+    JOIN share_workflows w ON w.publication_id = r.publication_id
+    WHERE r.id = ? AND w.enabled = 1`).get(revisionId) as { excludedIds: string } | undefined;
+  if (!row) return true;
+  const ids = readIdList(row.excludedIds, MAX_EXCLUDED_IDS);
+  if (!ids) return false;
+  if (!ids.length) return true;
+  const excluded = new Set(ids);
+  const online = db.prepare(`SELECT p.document_id FROM publications p WHERE p.current_revision_id = ?
+    UNION SELECT document_id FROM share_revision_documents WHERE revision_id = ?`).pluck().all(revisionId, revisionId);
+  const existing = new Set(online);
+  // 排除不会撤下已经公开的正文；只拦住试图新加入排除分支的成员。
+  return members.every((doc) => existing.has(doc.documentId) ||
+    ![doc.documentId, ...(doc.treePath ?? '').split('/')].some((id) => excluded.has(id)));
+}
+
 export function checkFollowAppend(db: AppDatabase, input: FollowAppendInput): string | undefined {
   const now = Date.now();
   const row = db.prepare(`SELECT p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
