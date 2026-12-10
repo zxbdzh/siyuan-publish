@@ -28,6 +28,20 @@ it.each([
   expect(errorText(failure, zh_CN)).not.toMatch(/private|secret|Bearer/);
 });
 
+it('内核 URL 或请求体校验失败不提示检查网络', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 1, msg: 'invalid [url]', data: null }));
+  const failure = await createSiyuanTransport(send)('https://share.example.test/api/device/shares/x').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ key: 'errorSiyuanProxyRejected', params: { code: 1 } });
+  expect(errorText(failure, zh_CN)).not.toContain('网络');
+});
+
+it('错误消息里的 URL 域名不参与原因判断', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 8,
+    msg: 'forward request failed: Get "https://tls.example.test/api/device/shares/x": connectex: No connection could be made', data: null }));
+  const failure = await createSiyuanTransport(send)('https://share.example.test/api/device/shares/x').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ key: 'errorSiyuanProxyConnection' });
+});
+
 it.each([
   [new TypeError('secret'), 'errorSiyuanProxyUnavailable'],
   [new DOMException('secret', 'TimeoutError'), 'errorSiyuanProxyLocalTimeout'],

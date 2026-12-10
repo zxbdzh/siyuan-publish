@@ -368,7 +368,7 @@
   "errorSiyuanProxyEncodeFailed": "Could not encode the request. Nothing was submitted to SiYuan's forwarding endpoint. Try again.",
   "errorSiyuanProxyUnavailable": "Could not reach SiYuan's forwarding endpoint. Check that the kernel is still running.",
   "errorSiyuanProxyLocalTimeout": "Waiting for SiYuan's forwarding endpoint timed out or the request was canceled. Try again later.",
-  "errorSiyuanProxyRejected": "SiYuan could not forward the request (kernel code {code}). Check your network, system proxy, and site address.",
+  "errorSiyuanProxyRejected": "SiYuan could not forward the request (kernel code {code}).",
   "errorSiyuanProxyTimeout": "SiYuan timed out connecting to the publishing site (kernel code {code}). Try again later.",
   "errorSiyuanProxyDns": "SiYuan could not resolve the site hostname (kernel code {code}). Check DNS or proxy settings.",
   "errorSiyuanProxyTls": "SiYuan's HTTPS connection or certificate validation failed (kernel code {code}).",

@@ -73,14 +73,17 @@ export function createSiyuanTransport(localFetch: typeof fetch = fetch,
     if (typeof code === 'number' && code !== 0) {
       // 内核消息可能含 URL、凭据和正文；只归类成固定文案，绝不展示原文。
       const message = typeof envelope?.msg === 'string' ? envelope.msg.slice(0, 4096) : '';
-      // 内核只回 "forward request failed: <原文>"，这里按关键词归成固定原因；原文可能带站点、凭据和正文，绝不展示。
+      // 内核只回 "forward request failed: <原文>"，原文常带完整 URL；先去掉 URL 再判断，避免把域名里的 tls/dns/socks 当成原因。
+      const reason = message.replace(/https?:\/\/\S+/gi, ' ');
+      // code 1-7 是 URL 与请求体校验失败，和网络无关；只有 code 8 才是转发请求本身失败。
       const key = /request body is too large/i.test(message) ? 'errorSiyuanProxyUploadTooLarge'
-        : /timeout|timed out|deadline exceeded/i.test(message) ? 'errorSiyuanProxyTimeout'
-        : /no such host|dns|name resolution|ENOTFOUND|EAI_AGAIN/i.test(message) ? 'errorSiyuanProxyDns'
-        : /x509|certificate|tls|ssl/i.test(message) ? 'errorSiyuanProxyTls'
-        // proxyconnect 说明出口卡在系统代理上，比"目标站点不可达"更具体，先判断。
-        : /proxyconnect|proxy authentication|socks/i.test(message) ? 'errorSiyuanProxyProxy'
-        : /connection refused|connection reset|EOF|connectex|unreachable|no route to host|reset by peer|broken pipe|forcibly closed/i.test(message) ? 'errorSiyuanProxyConnection'
+        : code !== 8 ? 'errorSiyuanProxyRejected'
+        : /timeout|timed out|deadline exceeded/i.test(reason) ? 'errorSiyuanProxyTimeout'
+        : /no such host|dns|name resolution|ENOTFOUND|EAI_AGAIN/i.test(reason) ? 'errorSiyuanProxyDns'
+        // proxyconnect 说明出口卡在系统代理上，比证书或连接中断更具体，先判断。
+        : /proxyconnect|proxy authentication|socks5|socks proxy/i.test(reason) ? 'errorSiyuanProxyProxy'
+        : /x509|certificate|tls|ssl/i.test(reason) ? 'errorSiyuanProxyTls'
+        : /connection refused|connection reset|EOF|connectex|unreachable|no route to host|reset by peer|broken pipe|forcibly closed/i.test(reason) ? 'errorSiyuanProxyConnection'
         : 'errorSiyuanProxyRejected';
       throw pluginError(key, '思源未能转发请求（内核错误码 {code}）。', { code });
     }
