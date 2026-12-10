@@ -21,6 +21,8 @@ const githubFetch = vi.fn<typeof fetch>();
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-author-'));
   db = await openDatabase(dataDir);
+  // 焚毁会话密钥和静态资源都写 dataDir，测试 app 必须指到本次临时目录。
+  config.dataDir = dataDir;
   githubFetch.mockReset().mockImplementation(async () => { throw new Error('unexpected GitHub request'); });
   app = buildApp({ config, db, setupToken: 'test-setup-token', logger: false, githubFetch });
   const setup = await app.inject({

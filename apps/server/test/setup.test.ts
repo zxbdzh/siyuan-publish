@@ -23,7 +23,8 @@ let db: AppDatabase;
 let app: ReturnType<typeof buildApp>;
 
 async function startApp(config = testConfig) {
-  app = buildApp({ config, db, setupToken: SETUP_TOKEN, logger: false });
+  // it.each 的用例参数在 beforeEach 之前求值，展开出来的 dataDir 是空串；启动时统一补上本次临时目录。
+  app = buildApp({ config: { ...config, dataDir: config.dataDir || dataDir }, db, setupToken: SETUP_TOKEN, logger: false });
   await app.ready();
 }
 

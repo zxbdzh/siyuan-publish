@@ -19,6 +19,8 @@ let app: ReturnType<typeof buildApp>;
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-device-'));
   db = await openDatabase(dataDir);
+  // 焚毁会话密钥和静态资源都写 dataDir，测试 app 必须指到本次临时目录。
+  config.dataDir = dataDir;
   const githubFetch = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ access_token: 'fixture-access' }))
     .mockResolvedValueOnce(Response.json({ id: 42, login: 'author' }));
