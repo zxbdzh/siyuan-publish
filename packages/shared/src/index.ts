@@ -9,6 +9,8 @@ export const SHARE_PROTOCOL_VERSION = 2;
 export const AUTO_POST_PROTOCOL_VERSION = 4;
 // 固定分享自动更新走独立协议，避免被博客自动任务分支误识别。
 export const AUTO_SHARE_PROTOCOL_VERSION = 5;
+// 单篇替换/受控追加协议；旧站必须拒绝，不能忽略 shareChange 后按整条链接覆盖。
+export const SHARE_CHANGE_PROTOCOL_VERSION = 6;
 /** 旧插件的普通文章仍按自动任务校验；缺失动态范围时不能覆盖已保护的文章。 */
 export const isAutomaticPostProtocol = (protocol: number) => protocol === 3 || protocol === AUTO_POST_PROTOCOL_VERSION;
 
@@ -106,6 +108,40 @@ export type DynamicScope = z.infer<typeof dynamicScopeSchema>;
 // 发布树的内部路径只含文档 ID，历史清单仍可不带这组字段。
 const treePathSchema = z.string().max(1024).regex(/^(?:\/\d{14}-[a-z0-9]{7})+$/);
 
+/**
+ * 单篇部分更新：replace 只替换链接里已在线的一篇，append 由后台按跟随规则追加。
+ * creation 是新增证据，replace 不接受；append 也不能借 confirmedScope 扩大动态范围。
+ */
+export const shareChangeCreationSchema = z.object({
+  at: z.number().int().nonnegative(),
+  treePath: treePathSchema,
+  /** 追加成员在结果中的 0 起算位置；父文档始终位于首位。 */
+  order: z.number().int().nonnegative().max(1_000_000).optional(),
+}).strict();
+export const shareChangeSchema = z.object({
+  // 链接 ID 与设备接口一致按小写入库，避免大小写差异导致找不到同一分享。
+  publicationId: z.string().uuid().transform((value) => value.toLowerCase()),
+  action: z.enum(['replace', 'append']),
+  confirmedScope: z.boolean().optional(),
+  creation: shareChangeCreationSchema.optional(),
+  policyVersion: z.number().int().nonnegative().optional(),
+}).strict().superRefine((change, ctx) => {
+  if (change.action === 'append') {
+    if (!change.creation) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['creation'], message: '追加必须携带创建证据' });
+    }
+    if (change.confirmedScope !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['confirmedScope'], message: '追加不能人工确认扩大范围' });
+    }
+    if (change.policyVersion === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['policyVersion'], message: '追加必须绑定已确认的跟随策略版本' });
+    }
+  } else if (change.creation || change.policyVersion !== undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['shareChange'], message: '替换不携带跟随证据' });
+  }
+});
+export type ShareChange = z.infer<typeof shareChangeSchema>;
+
 // 博客文章地址可由作者手动指定：允许各语言文字、数字、下划线和连字符，避免引入 URL 保留字符。
 export const postAliasSchema = z.string().min(1).max(128).regex(/^[\p{L}\p{N}_-]+$/u,
   '文章地址只能包含文字、数字、下划线和连字符');
@@ -171,7 +207,7 @@ const storedShareAccessSchema = z.object({ ...shareAccessFields,
 
 export const publishManifestSchema = z
   .object({
-    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION), z.literal(AUTO_SHARE_PROTOCOL_VERSION)]),
+    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION), z.literal(AUTO_SHARE_PROTOCOL_VERSION), z.literal(SHARE_CHANGE_PROTOCOL_VERSION)]),
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
@@ -181,6 +217,7 @@ export const publishManifestSchema = z
     sourceUpdatedAt: z.number().int().nonnegative(),
     documents: z.array(manifestDocumentSchema).max(MAX_PUBLISH_FILES),
     shareAccess: storedShareAccessSchema.optional(),
+    shareChange: shareChangeSchema.optional(),
   })
   .superRefine((manifest, ctx) => {
     const { target, documents } = manifest;
@@ -209,6 +246,21 @@ export const publishManifestSchema = z
           documents.some((doc) => doc.dynamicScope === undefined || doc.alias !== undefined)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '自动分享任务必须绑定现有版本及动态范围' });
       }
+    }
+    if (manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION) {
+      const change = manifest.shareChange;
+      const doc = documents[0];
+      // 部分更新只上传目标一篇；目录和顺序全部由服务端从当前版本继承。
+      if (manifest.kind !== 'share' || target.scope !== 'doc' || !change ||
+          !z.string().uuid().safeParse(manifest.baseRevisionId).success || documents.length !== 1 ||
+          !doc || doc.documentId !== target.documentId || doc.treePath !== undefined || doc.siblingOrder !== undefined ||
+          (change.action === 'append' && (!change.creation || !change.creation.treePath.endsWith(`/${doc.documentId}`)))) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'],
+          message: '部分更新必须绑定当前单篇链接、版本和创建证据' });
+      }
+    } else if (manifest.shareChange !== undefined) {
+      // 旧协议不认识 shareChange，静默忽略会退化成整条链接覆盖。
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['shareChange'], message: 'shareChange 仅用于部分更新协议' });
     }
     if (manifest.shareAccess && (manifest.protocol !== SHARE_PROTOCOL_VERSION || manifest.kind !== 'share' || manifest.baseRevisionId !== null)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['shareAccess'], message: '访问设置只随新分享提交' });

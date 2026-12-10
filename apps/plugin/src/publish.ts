@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
-import { AUTO_POST_PROTOCOL_VERSION, AUTO_SHARE_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
+import { AUTO_POST_PROTOCOL_VERSION, AUTO_SHARE_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput, type ShareChange } from '@siyuan-publish/shared';
 import type { Device, PublishSite } from './site.js';
 import { SiteError } from './site.js';
 import type { SourceDocument } from './siyuan-document.js';
@@ -74,6 +74,25 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
   for (const { path, blob } of files) form.append('file', blob, path);
   // 清单预览不携带密码；仅在用户确认后把 multipart 交给上传。
   return { jobId, form, manifest: manifest.data };
+}
+
+/**
+ * 单篇部分更新：只导出目标文档，服务端保留链接里的其他成员和线上资源。
+ * epoch 由调用方先 getDevice 取得；append 的创建证据由跟随流程生成后传入。
+ */
+export async function prepareShareChange(source: SourceDocument, device: Device, baseRevisionId: string,
+  epoch: number, shareChange: ShareChange, jobId = newJobId()): Promise<PreparedShare & { manifest: PublishManifest }> {
+  const { documentId, notebookId, hpath } = source;
+  const batch = await prepareShareBatch([source], { documentId, notebookId, scope: 'doc', rootPath: hpath }, device,
+    undefined, jobId, baseRevisionId);
+  const parsed = publishManifestSchema.safeParse({ ...batch.manifest, protocol: SHARE_CHANGE_PROTOCOL_VERSION,
+    deviceEpoch: epoch, shareChange });
+  if (!parsed.success) throw new SiteError('INVALID_MANIFEST');
+  const json = JSON.stringify(parsed.data);
+  if (new Blob([json]).size > 256 * 1024) throw new SiteError('UPLOAD_TOO_LARGE');
+  batch.form.set('manifest', json);
+  // 返回与 prepareShareBatch 相同的结构，提交仍走 site.submitShare。
+  return { ...batch, manifest: parsed.data };
 }
 
 /** 复用已经预览过的单篇正文和附件，后台只替换任务协议及其逐篇基线。 */
