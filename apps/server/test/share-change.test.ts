@@ -337,6 +337,21 @@ it('confirmedScope 也不能放过 AV 行列与声明范围不一致', async () 
   expect(rejected.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
 });
 
+it('再次人工确认仅记住本次展示的行和字段', async () => {
+  const initial = treeManifest([{ ...queryScope[0]!, fieldIds: ['旧字段'] }]);
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+  const shown = [{ ...queryScope[0]!, rowIds: ['row-3'], fieldIds: ['新字段'] }];
+  const change = replaceChild(first.publicationId, first.revisionId, childV2, { dynamicScope: shown, confirmedScope: true });
+  const part = [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }];
+  expect((await upload(change, part)).statusCode).toBe(202);
+  const latest = await finished(change.jobId);
+  const later = replaceChild(first.publicationId, latest.revisionId, childV2, { dynamicScope: [{ ...shown[0]!, fieldIds: ['旧字段'] }] });
+  const result = await upload(later, part);
+  expect(result.statusCode).toBe(409);
+  expect(result.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+});
+
 it('普通 replace 保留历史已确认范围，重复提交也不缩小', async () => {
   const initial = treeManifest(queryScope);
   expect((await upload(initial, treeParts)).statusCode).toBe(202);

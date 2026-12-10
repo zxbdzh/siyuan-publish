@@ -4,7 +4,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, dynamicScopeSchema, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type DynamicScope, type ManifestDocument } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { checkAutoPost } from './auto-post.js';
 import { checkAutoShare, readShareMembers } from './auto-share.js';
 import { checkShareChange, getShareChangeTarget, shareChangeErrorMessage } from './share-change.js';
@@ -28,40 +28,6 @@ type CurrentShare = { publicationId: string; revisionId: string; digest: string;
 type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'withdrawn' | 'draft';
   revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null;
   titleImage: string | null };
-
-/**
- * 合并历史已确认范围与本次声明范围：普通替换只能保持或追加既有确认，
- * 不能因为本次快照没覆盖某些行列就把作者之前的确认缩回去。
- */
-function mergeConfirmedScope(oldJson: string | null | undefined, next: DynamicScope | undefined): string | undefined {
-  // 旧客户端未采集范围时原样保留历史确认，不能当作作者撤回了确认。
-  if (next === undefined) return oldJson ?? undefined;
-  let prior: DynamicScope = [];
-  if (oldJson) {
-    try {
-      const parsed = dynamicScopeSchema.safeParse(JSON.parse(oldJson));
-      if (parsed.success) prior = parsed.data;
-    } catch {
-      // 历史记录损坏时以本次声明为准，不凭损坏数据推断更大范围。
-    }
-  }
-  const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
-  const regions = new Map(prior.map((region) => [region.blockId, region]));
-  for (const region of next) {
-    const previous = regions.get(region.blockId);
-    // 同一区域换了来源/视图身份时以作者本次显式声明的为准，不能把两套身份混在一起。
-    if (!previous || previous.kind !== region.kind || previous.sourceId !== region.sourceId ||
-        previous.viewId !== region.viewId) {
-      regions.set(region.blockId, region);
-      continue;
-    }
-    regions.set(region.blockId, { ...previous,
-      rowIds: union(previous.rowIds, region.rowIds),
-      fieldIds: union(previous.fieldIds, region.fieldIds),
-      sourceIds: union(previous.sourceIds, region.sourceIds) });
-  }
-  return JSON.stringify([...regions.values()]);
-}
 
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string,
   shareUrl: string | undefined, retention: RetentionOptions) {
@@ -136,15 +102,6 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     rows_json AS rowsJson FROM av_snapshots WHERE revision_id = ?`);
   const insertRevisionAvSnapshot = db.prepare(`INSERT OR IGNORE INTO av_snapshots
     (revision_id, av_id, view_type, columns_json, rows_json) VALUES (?, ?, ?, ?, ?)`);
-  const revisionDynamicScopes = db.prepare(`SELECT document_id AS documentId, scope_json AS scopeJson
-    FROM share_revision_dynamic_scopes WHERE revision_id = ?`);
-  const insertRevisionDynamicScope = db.prepare(`INSERT OR IGNORE INTO share_revision_dynamic_scopes
-    (revision_id, document_id, scope_json) VALUES (?, ?, ?)`);
-  // 局部更新沿用或合并确认范围时需要覆盖同一成员，不能只靠 INSERT OR IGNORE 跳过。
-  const saveDocumentScope = db.prepare(`INSERT INTO share_revision_dynamic_scopes (revision_id, document_id, scope_json)
-    VALUES (?, ?, ?) ON CONFLICT(revision_id, document_id) DO UPDATE SET scope_json = excluded.scope_json`);
-  const documentScope = db.prepare(`SELECT scope_json FROM share_revision_dynamic_scopes
-    WHERE revision_id = ? AND document_id = ?`).pluck();
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
       source_updated_at, created_at, created_by_device_id, state, plain_text, title_image)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`);
@@ -511,14 +468,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       if (current.digest === revisionDigest) {
         // 同一内容重复提交只补确认范围，不新建版本，也不改动其他成员。
         saveShareDirectoryCount.run(directoryCount, current.revisionId);
-        if (change.action === 'replace') {
-          // 普通替换不能把历史已确认范围缩小；确认扩大后也只追加，不覆盖旧范围。
-          const merged = mergeConfirmedScope(documentScope.get(current.revisionId, doc.documentId) as string | undefined,
-            doc.dynamicScope);
-          if (merged !== undefined) saveDocumentScope.run(current.revisionId, doc.documentId, merged);
-        } else {
-          saveShareDynamicScopes(db, current.revisionId, [doc]);
-        }
+        if (change.confirmedScope === true) saveShareDynamicScopes(db, current.revisionId, [doc]);
         done.run(current.publicationId, current.revisionId, resultJson, now, job.id);
         return;
       }
@@ -550,19 +500,9 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         insertRevisionAvSnapshot.run(revisionId, snapshot.avId, snapshot.viewType, snapshot.columnsJson, snapshot.rowsJson);
       }
       saveAvSnapshots(db, revisionId, doc.av, doc.documentId);
-      const priorScopes = revisionDynamicScopes.all(current.revisionId) as Array<{ documentId: string; scopeJson: string }>;
-      for (const scope of priorScopes) {
-        if (change.action === 'replace' && scope.documentId === doc.documentId) continue;
-        insertRevisionDynamicScope.run(revisionId, scope.documentId, scope.scopeJson);
-      }
-      if (change.action === 'replace') {
-        // 普通替换保留历史已确认范围；人工确认的扩大也在此基础上追加，不能把旧确认缩小。
-        const merged = mergeConfirmedScope(priorScopes.find((scope) => scope.documentId === doc.documentId)?.scopeJson,
-          doc.dynamicScope);
-        if (merged !== undefined) saveDocumentScope.run(revisionId, doc.documentId, merged);
-      } else {
-        saveShareDynamicScopes(db, revisionId, [doc]);
-      }
+      // 普通保存继承原确认。作者明确核对后仅授权屏幕上所见的新快照，避免把新行与未展示的旧字段交叉授权。
+      copyShareDynamicScopes(db, current.revisionId, revisionId);
+      if (change.action === 'append' || change.confirmedScope === true) saveShareDynamicScopes(db, revisionId, [doc]);
       supersede.run(current.revisionId);
       switchRevision.run(revisionId, now, current.publicationId);
       done.run(current.publicationId, revisionId, resultJson, now, job.id);
