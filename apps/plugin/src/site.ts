@@ -7,6 +7,8 @@ import type { PreparedShare } from './publish.js';
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const documentIdPattern = /^\d{14}-[a-z0-9]{7}$/;
+// 与发布清单一致的内部文档树路径：只含思源文档 ID。
+const treePathPattern = /^(?:\/\d{14}-[a-z0-9]{7})+$/;
 // 站点与分享域名都必须是无路径、无查询的 origin；本机测试允许 HTTP。
 const localHosts = ['localhost', '127.0.0.1', '[::1]'];
 function isSiteOrigin(value: string): boolean {
@@ -24,6 +26,21 @@ export type PostResult = { documentId: string; alias: string; url: string; hasBo
 export type ShareMember = { documentId: string; title: string; treePath: string | null; position: number };
 export type DocumentShare = { revisionId: string; shareUrl: string; hasDirectory: boolean;
   publicationId?: string; automaticShare?: true; burnAfterRead?: boolean; members?: ShareMember[]; membersComplete?: boolean };
+/** 单条链接的跟随策略；rootPath 是只含文档 ID 的内部树路径（tree）或 '/'（notebook），不靠推断扩大。 */
+export type ShareWorkflow = { enabled: boolean; scope: 'tree' | 'notebook'; rootPath: string | null;
+  enabledAt: number | null; version: number; excludedIds: string[]; baselineIds: string[] };
+/** 相关链接的严格元数据；备注名只用于作者界面，不进入读者页面。 */
+export type WorkflowShare = DocumentShare & { publicationId: string; rootDocumentId: string; notebookId: string;
+  rootTitle: string; remark: string; updatedAt: number; visibility: 'link' | 'public' | 'password';
+  revisionId: string; shareUrl: string; hasDirectory: boolean; members: ShareMember[]; membersComplete: true;
+  workflow: ShareWorkflow;
+  /** 失败只回放真实任务记录；能准确关联到单篇时才带 documentId，否则为 null/缺省。 */
+  latestFailure: { jobId: string; code: string; message: string; occurredAt: number; documentId?: string } | null };
+/** 修改跟随策略的输入；baseRevisionId 与 version 用于并发保护，其余字段只在显式提交时变更。 */
+export type ShareWorkflowUpdate = { baseRevisionId: string; version: number; remark?: string; enabled?: boolean;
+  scope?: 'tree' | 'notebook'; rootPath?: string | null; excludedIds?: string[]; baselineIds?: string[] };
+export type ShareWorkflowState = { publicationId: string; revisionId: string; rootDocumentId: string;
+  remark: string; updatedAt: number; workflow: ShareWorkflow };
 export type RecordStatus = 'active' | 'expired' | 'revoked' | 'burned' | 'withdrawn';
 /** 「已发布」列表的一条记录；状态由站点按期限、撤销、焚毁和下线情况判定。 */
 export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; documentId: string;
@@ -38,7 +55,7 @@ export type JobStatus = { state: 'queued' | 'running' }
   | { state: 'done'; posts: PostResult[] }
   | { state: 'failed'; errorCode: string };
 
-const siteMessages: Record<string, { key: MessageKey; fallback: string }> = {
+const siteMessages: Record<string, { key?: MessageKey; fallback: string }> = {
   AUTH_REQUIRED: { key: 'errorSiteAuthRequired', fallback: '设备授权无效，请重新绑定。' },
   DEVICE_REVOKED: { key: 'errorSiteDeviceRevoked', fallback: '设备授权已撤销，请重新绑定。' },
   DEVICE_AUTHORIZATION_NOT_FOUND: { key: 'errorSiteDeviceCodeExpired', fallback: '设备短码已失效，请重新获取。' },
@@ -57,6 +74,15 @@ const siteMessages: Record<string, { key: MessageKey; fallback: string }> = {
   SHARE_INACTIVE: { key: 'shareUpdateUnavailable', fallback: '这条分享已不可更新，请重新选择链接。' },
   SHARE_AUTO_UNAVAILABLE: { key: 'shareAutoUnavailable', fallback: '此站点还不支持固定链接自动更新，仍可手动更新这条链接。' },
   SHARE_MEMBERS_CHANGED: { key: 'shareAutoReview', fallback: '分享内容或版本已变化，请手动预览并确认更新。网站保留上一版。' },
+  SHARE_METADATA_INCOMPLETE: { fallback: '这条链接的成员信息不完整，请先更新一次链接。' },
+  SHARE_WORKFLOW_VERSION_CONFLICT: { fallback: '链接设置已在其他设备更新，请刷新后重试。' },
+  WORKFLOW_SCOPE_REQUIRED: { fallback: '请先选择跟随范围（目录或整个笔记本）。' },
+  WORKFLOW_ROOT_REQUIRED: { fallback: '请选择要跟随的目录。' },
+  WORKFLOW_ROOT_MISMATCH: { fallback: '所选目录与链接的最新内容不一致，请重新选择。' },
+  WORKFLOW_ROOT_INVALID: { fallback: '跟随目录无效，请重新选择。' },
+  WORKFLOW_ROOT_EXCLUDED: { fallback: '根文档不能排除。' },
+  WORKFLOW_BASELINE_REQUIRED: { fallback: '首次开启或扩大范围时需要确认目录内的全部文档。' },
+  WORKFLOW_BASELINE_INCOMPLETE: { fallback: '目录清单不完整，请重新读取目录后再试。' },
 };
 
 export class SiteError extends PluginMessageError {
@@ -301,6 +327,169 @@ export class PublishSite {
         return [{ documentId: id, title, treePath, position }];
       });
       return { ...link, members: parsed, membersComplete: membersComplete && parsed.length === members.length && seen.has(documentId) };
+    });
+  }
+
+  /**
+   * 读取确实包含选中文档的在线链接（根直接或目录成员），每条链接各带独立跟随策略。
+   * 服务端已过滤过期、撤销、焚毁和成员不完整的记录；这里再核对身份与成员完整性。
+   */
+  async listRelatedShares(device: Device, documentId: string): Promise<WorkflowShare[]> {
+    if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
+    const { shares, shareOrigin } = await this.request(`/api/device/related-shares/${documentId}`,
+      { headers: this.authorization(device) });
+    if (!Array.isArray(shares)) throw new SiteError('INVALID_RESPONSE');
+    const origins = this.shareOrigins(shareOrigin);
+    const parsed = shares.map((entry: unknown) => this.parseWorkflowShare(entry, origins, documentId));
+    if (new Set(parsed.map((s) => s.publicationId.toLowerCase())).size !== parsed.length ||
+        new Set(parsed.map((s) => s.shareUrl)).size !== parsed.length) throw new SiteError('INVALID_RESPONSE');
+    return parsed;
+  }
+
+  /** 显式修改备注名或跟随策略；baseRevisionId 与 version 绑定当前线上版本和策略版本。 */
+  async updateShareWorkflow(device: Device, publicationId: string,
+    input: ShareWorkflowUpdate): Promise<ShareWorkflowState> {
+    if (!uuidPattern.test(publicationId)) throw new SiteError('INVALID_RESPONSE');
+    const data = await this.request(`/api/device/share-workflows/${publicationId}`, {
+      method: 'PATCH', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+      body: JSON.stringify(this.workflowInput(input)),
+    });
+    const { publicationId: returnedId, revisionId, rootDocumentId, remark, updatedAt, workflow } = data;
+    if (returnedId !== publicationId || typeof revisionId !== 'string' || !uuidPattern.test(revisionId) ||
+      revisionId.toLowerCase() !== input.baseRevisionId.toLowerCase() ||
+      typeof rootDocumentId !== 'string' || !documentIdPattern.test(rootDocumentId) ||
+      typeof remark !== 'string' || remark.length > 200 ||
+      !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0) throw new SiteError('INVALID_RESPONSE');
+    return { publicationId, revisionId, rootDocumentId, remark, updatedAt: updatedAt as number,
+      workflow: this.parseWorkflow(workflow, rootDocumentId) };
+  }
+
+  private parseWorkflowShare(entry: unknown, origins: string[], documentId: string): WorkflowShare {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
+    const { publicationId, revisionId, rootDocumentId, notebookId, rootTitle, remark, updatedAt,
+      visibility, shareUrl, hasDirectory, members, membersComplete, workflow, latestFailure } = entry as Record<string, unknown>;
+    if (typeof publicationId !== 'string' || !uuidPattern.test(publicationId) ||
+      typeof revisionId !== 'string' || !uuidPattern.test(revisionId) ||
+      typeof rootDocumentId !== 'string' || !documentIdPattern.test(rootDocumentId) ||
+      typeof notebookId !== 'string' || !notebookId || notebookId.length > 128 ||
+      typeof rootTitle !== 'string' || typeof remark !== 'string' || remark.length > 200 ||
+      !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0 ||
+      !['link', 'public', 'password'].includes(visibility as string) ||
+      typeof hasDirectory !== 'boolean' || membersComplete !== true || !Array.isArray(members)) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    const seen = new Set<string>();
+    const parsed = members.map((value: unknown, position: number): ShareMember => {
+      const { documentId: id, title, treePath, position: storedPosition } = (value ?? {}) as Record<string, unknown>;
+      if (typeof id !== 'string' || !documentIdPattern.test(id) || seen.has(id) || typeof title !== 'string' ||
+        (treePath !== null && (typeof treePath !== 'string' || !treePathPattern.test(treePath) || !treePath.endsWith(`/${id}`))) ||
+        storedPosition !== position || hasDirectory !== (treePath !== null)) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+      seen.add(id);
+      return { documentId: id, title, treePath, position };
+    });
+    // 相关链接必须确实包含选中文档和根文档；否则身份对不上，不能拿来展示或修改。
+    if (!seen.has(documentId) || !seen.has(rootDocumentId)) throw new SiteError('INVALID_RESPONSE');
+    // 只核对成员路径格式与单篇/目录形态；整本分享允许成员分布在多个顶层目录，不要求都在 root 子树下。
+    if (!hasDirectory && parsed.length !== 1) throw new SiteError('INVALID_RESPONSE');
+    return {
+      publicationId, revisionId, rootDocumentId, notebookId, rootTitle, remark, updatedAt: updatedAt as number,
+      visibility: visibility as 'link' | 'public' | 'password',
+      shareUrl: this.parseShareUrl(shareUrl, origins, origins[1] ?? this.origin),
+      hasDirectory: hasDirectory as boolean, members: parsed, membersComplete: true,
+      workflow: this.parseWorkflow(workflow, rootDocumentId),
+      // 失败文档可能还没上线（例如追加失败），这里只严格校验身份格式，不要求它已在成员清单里。
+      latestFailure: this.parseLatestFailure(latestFailure),
+    };
+  }
+
+  private parseWorkflow(value: unknown, rootDocumentId: string): ShareWorkflow {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SiteError('INVALID_RESPONSE');
+    const { enabled, scope, rootPath, enabledAt, version, excludedIds, baselineIds } = value as Record<string, unknown>;
+    if (typeof enabled !== 'boolean' || (scope !== 'tree' && scope !== 'notebook') ||
+      (rootPath !== null && (typeof rootPath !== 'string' ||
+        (rootPath !== '/' && !treePathPattern.test(rootPath)))) ||
+      (enabledAt !== null && (!Number.isSafeInteger(enabledAt) || (enabledAt as number) < 0)) ||
+      !Number.isSafeInteger(version) || (version as number) < 0) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    const excluded = this.workflowIds(excludedIds, 2_000);
+    const baseline = this.workflowIds(baselineIds, 10_000);
+    if (enabled) {
+      // 开启状态必须带时间、可验证的根路径和包含根文档的基线，缺一项都无法安全自动纳入。
+      if (enabledAt === null ||
+        (scope === 'tree' && (typeof rootPath !== 'string' || !rootPath.endsWith(`/${rootDocumentId}`))) ||
+        (scope === 'notebook' && rootPath !== '/') ||
+        !baseline.includes(rootDocumentId) || excluded.includes(rootDocumentId)) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+    } else if (enabledAt !== null) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { enabled, scope: scope as 'tree' | 'notebook', rootPath: rootPath as string | null,
+      enabledAt: enabledAt as number | null,
+      version: version as number, excludedIds: excluded, baselineIds: baseline };
+  }
+
+  private parseLatestFailure(value: unknown): WorkflowShare['latestFailure'] {
+    if (value === null) return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SiteError('INVALID_RESPONSE');
+    const { jobId, code, message, occurredAt, documentId } = value as Record<string, unknown>;
+    if (typeof jobId !== 'string' || !uuidPattern.test(jobId) ||
+      typeof code !== 'string' || !code || code.length > 64 ||
+      typeof message !== 'string' || message.length > 500 ||
+      !Number.isSafeInteger(occurredAt) || (occurredAt as number) < 0 ||
+      // 只有能精确定位到单篇时才接受 documentId；格式不对就拒绝整个响应，不降级猜测。
+      (documentId !== undefined && (typeof documentId !== 'string' || !documentIdPattern.test(documentId)))) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { jobId, code, message, occurredAt: occurredAt as number,
+      ...(typeof documentId === 'string' ? { documentId } : {}) };
+  }
+
+  /** 只发送约定的策略字段；未知字段和格式错误在本地拦下，避免把读者设置混进请求。 */
+  private workflowInput(input: ShareWorkflowUpdate) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SiteError('INVALID_RESPONSE');
+    const allowed = new Set(['baseRevisionId', 'version', 'remark', 'enabled', 'scope', 'rootPath',
+      'excludedIds', 'baselineIds']);
+    if (Object.keys(input).some((key) => !allowed.has(key))) throw new SiteError('INVALID_RESPONSE');
+    if (typeof input.baseRevisionId !== 'string' || !uuidPattern.test(input.baseRevisionId) ||
+      !Number.isSafeInteger(input.version) || input.version < 0) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    const body: Record<string, unknown> = { baseRevisionId: input.baseRevisionId, version: input.version };
+    if (input.remark !== undefined) {
+      if (typeof input.remark !== 'string' || input.remark.length > 200) throw new SiteError('INVALID_RESPONSE');
+      body.remark = input.remark;
+    }
+    if (input.enabled !== undefined) {
+      if (typeof input.enabled !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+      body.enabled = input.enabled;
+    }
+    if (input.scope !== undefined) {
+      if (input.scope !== 'tree' && input.scope !== 'notebook') throw new SiteError('INVALID_RESPONSE');
+      body.scope = input.scope;
+    }
+    if (input.rootPath !== undefined) {
+      if (input.rootPath !== null && (typeof input.rootPath !== 'string' ||
+        (input.rootPath !== '/' && !treePathPattern.test(input.rootPath)))) throw new SiteError('INVALID_RESPONSE');
+      body.rootPath = input.rootPath;
+    }
+    if (input.excludedIds !== undefined) body.excludedIds = this.workflowIds(input.excludedIds, 2_000);
+    if (input.baselineIds !== undefined) body.baselineIds = this.workflowIds(input.baselineIds, 10_000);
+    return body;
+  }
+
+  private workflowIds(value: unknown, max: number): string[] {
+    if (!Array.isArray(value) || value.length > max) throw new SiteError('INVALID_RESPONSE');
+    const seen = new Set<string>();
+    return value.map((id: unknown) => {
+      if (typeof id !== 'string' || !documentIdPattern.test(id) || seen.has(id)) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+      seen.add(id);
+      return id;
     });
   }
 

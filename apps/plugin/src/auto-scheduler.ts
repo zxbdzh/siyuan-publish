@@ -1,10 +1,15 @@
-import type { PublishSignal } from './kernel-events.js';
+import type { CreatedDocument, PublishSignal } from './kernel-events.js';
 
-export type AutoPublishWork = { reconcile: boolean; documentIds: readonly string[] };
+export type AutoPublishWork = { reconcile: boolean; documentIds: readonly string[];
+  /** 本轮明确可信的新建证据；移动或再次保存不会让普通保存变成新增。 */
+  creations: readonly CreatedDocument[] };
 
 /** 统一协调保存、同步与补查；执行过程中收到的消息留给下一轮。 */
 export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSignal) => Promise<void>) {
   const dirty = new Set<string>();
+  // 新建证据只保留到本轮消费；同一篇后续保存不改变证据，移动则立即撤回。
+  const creations = new Map<string, CreatedDocument>();
+  let activeCreations: CreatedDocument[] = [];
   const lifetime = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let syncTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -27,20 +32,24 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
   }
 
   async function flush() {
-    const work = { reconcile, documentIds: [...dirty] };
+    activeCreations = [...creations.values()];
+    const work = { reconcile, documentIds: [...dirty], creations: activeCreations };
     dirty.clear();
     reconcile = false;
+    creations.clear();
     running = true;
     try {
       await run(work, lifetime.signal);
       failures = 0;
     } catch {
-      // 失败不能丢弃已合并的保存事件；退避后重新读取源文档。
+      // 失败不能丢弃已合并的保存事件或尚未消费的创建证据；退避后重新读取源文档。
       for (const id of work.documentIds) dirty.add(id);
+      for (const creation of activeCreations) if (!creations.has(creation.documentId)) creations.set(creation.documentId, creation);
       reconcile ||= work.reconcile;
       due = Math.max(due, Date.now() + Math.min(30_000 * 2 ** failures++, 300_000));
     } finally {
       running = false;
+      activeCreations = [];
       arm();
     }
   }
@@ -52,6 +61,23 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
         dirty.add(signal.documentId);
         schedule(30_000);
         break;
+      case 'created':
+        // 创建后仍可能立即编辑或移动，和保存一样静默 30 秒再核对路径。
+        creations.set(signal.document.documentId, signal.document);
+        dirty.add(signal.document.documentId);
+        schedule(30_000);
+        break;
+      case 'moved': {
+        // 父目录移动也撤回后代的创建证据，包括正在导出以及等待退避重试的批次。
+        const movedIds = new Set(signal.documents.map((d) => d.documentId));
+        const stale = (doc: CreatedDocument) => signal.uncertain || doc.treePath.split('/').some((id) => movedIds.has(id));
+        for (const [id, doc] of creations) if (stale(doc)) creations.delete(id);
+        for (let i = activeCreations.length - 1; i >= 0; i--) if (stale(activeCreations[i]!)) activeCreations.splice(i, 1);
+        for (const id of movedIds) dirty.add(id);
+        if (signal.uncertain) reconcile = true;
+        schedule(30_000);
+        break;
+      }
       case 'sync-start':
         syncing = true;
         if (syncTimeout !== undefined) clearTimeout(syncTimeout);
@@ -85,5 +111,6 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
     if (syncTimeout !== undefined) clearTimeout(syncTimeout);
     clearInterval(periodic);
     dirty.clear();
+    creations.clear();
   } };
 }

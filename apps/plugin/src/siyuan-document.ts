@@ -233,7 +233,7 @@ function sourceTimestamp(value: unknown): number {
   return Math.max(0, date.getTime());
 }
 
-async function documentPath(documentId: string, notebookId: string, transport: PublishTransport) {
+export async function documentPath(documentId: string, notebookId: string, transport: PublishTransport) {
   if (!siyuanId.test(documentId) || !siyuanId.test(notebookId)) {
     throw pluginError('errorSiyuanDocumentIdInvalid', '思源文档或笔记本 ID 无效。');
   }

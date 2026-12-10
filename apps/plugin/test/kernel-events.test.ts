@@ -2,7 +2,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { parsePublishSignal, watchPublishSignals } from '../src/kernel-events.js';
 
 const id = '20261208120000-test001';
+const notebookId = '20261208110000-note001';
+const rootId = '20261208110001-root001';
 const save = JSON.stringify({ cmd: 'savedoc', code: 0, data: { rootID: id } });
+const create = (overrides: Record<string, unknown> = {}) => JSON.stringify({ cmd: 'create', code: 0,
+  data: { box: { id: notebookId }, path: `/${rootId}/${id}.sy`, ...overrides } });
+const move = (overrides: Record<string, unknown> = {}) => JSON.stringify({ cmd: 'moveDocs', code: 0,
+  data: { moves: [{ fromNotebook: notebookId, fromPath: `/${rootId}/${id}.sy`, toNotebook: notebookId,
+    toPath: `/${rootId}`, newPath: `/${rootId}/${notebookId}/${id}.sy`, ...overrides }] } });
 
 function socket() {
   return {
@@ -23,6 +30,32 @@ it('只识别有效保存事件和明确的同步状态', () => {
   }
   for (const invalid of [null, 'null', 'truncated', '{}', '{"cmd":"savedoc","code":0,"data":{"rootID":"bad"}}',
     '{"cmd":"syncing","code":"1"}', '{"cmd":"transactions","code":0}']) expect(parsePublishSignal(invalid)).toBeUndefined();
+});
+
+it('只把成功的 create 当作新建证据，并取出内部路径和笔记本', () => {
+  expect(parsePublishSignal(create())).toEqual({ kind: 'created',
+    document: { documentId: id, notebookId, treePath: `/${rootId}/${id}` } });
+  // 普通保存不能冒充新建；失败、缺失笔记本、带标题的人类路径都不可信。
+  expect(parsePublishSignal(JSON.stringify({ cmd: 'create', code: 1, data: { box: { id: notebookId }, path: `/${id}.sy` } })))
+    .toBeUndefined();
+  expect(parsePublishSignal(create({ box: null }))).toBeUndefined();
+  expect(parsePublishSignal(create({ path: `/笔记/${id}.sy` }))).toBeUndefined();
+  expect(parsePublishSignal(create({ path: `/${id}.html` }))).toBeUndefined();
+});
+
+it('moveDocs 只接受源和目标一致的完整路径，用于撤回创建证据', () => {
+  expect(parsePublishSignal(move())).toEqual({ kind: 'moved',
+    documents: [{ documentId: id, notebookId, treePath: `/${rootId}/${notebookId}/${id}` }] });
+  // 源路径指向另一篇、路径/笔记本不完整或超出批量上限时，整条移动按不可信处理。
+  for (const invalid of [
+    move({ fromPath: '/20261208110001-root002/20261208120000-test002.sy' }),
+    move({ newPath: `/${id}` }),
+    move({ toNotebook: 'bad' }),
+    JSON.stringify({ cmd: 'moveDocs', code: 0, data: { moves: [{ fromPath: `/${id}.sy` }] } }),
+  ]) expect(parsePublishSignal(invalid)).toEqual({ kind: 'moved', documents: [], uncertain: true });
+  // 空的移动列表没有可撤回的目标，也不影响创建证据。
+  expect(parsePublishSignal(JSON.stringify({ cmd: 'moveDocs', code: 0, data: { moves: [] } })))
+    .toEqual({ kind: 'moved', documents: [] });
 });
 
 it('断线后只重连一次、补查漏收事件，并在卸载后停止', async () => {

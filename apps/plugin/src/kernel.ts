@@ -1,5 +1,7 @@
 import { createAutoPostRunner } from './auto-post.js';
-import { autoSharesFile, autoShareStatusFile, createAutoShareRunner, readAutoShares } from './auto-share.js';
+import { autoShareFlags, autoSharesFile, autoShareStatusFile, createAutoShareRunner, readAutoShares } from './auto-share.js';
+import { readShareStatus, type BackgroundShareFailure, type BackgroundSharePending } from './background-status.js';
+import { backgroundVerifyChannel, watchBackgroundVerification, type VerificationConfig } from './background-verify.js';
 import { PluginMessageError } from './message-error.js';
 import { createAutoScheduler } from './auto-scheduler.js';
 import type { PublishRoot } from './blog-root.js';
@@ -13,6 +15,19 @@ const secret = '{{secrets.SIYUAN_PUBLISH_BACKGROUND}}';
 const statusFile = 'background-status.json';
 const idPattern = /^\d{14}-[a-z0-9]{7}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+
+/** 本机密钥只接受完整绑定；损坏时返回 undefined，由调用方按未配置或损坏处理。 */
+function readSecretConfig(value: string): VerificationConfig | undefined {
+  if (!value || value === secret) return;
+  try {
+    const config = JSON.parse(value) as { origin?: unknown; deviceId?: unknown; deviceToken?: unknown } | null;
+    if (!config || typeof config.origin !== 'string' || typeof config.deviceId !== 'string' || !uuidPattern.test(config.deviceId) ||
+        typeof config.deviceToken !== 'string' || !tokenPattern.test(config.deviceToken)) return;
+    return { origin: config.origin, deviceId: config.deviceId, deviceToken: config.deviceToken };
+  } catch { return; }
+}
+
 
 declare const siyuan: {
   client: { fetch: Parameters<typeof createKernelTransport>[0]; socket: (path: string) => ReturnType<Parameters<typeof watchPublishSignals>[0]> };
@@ -32,7 +47,10 @@ siyuan.plugin.lifecycle.onrunning = () => {
   let documents: { id: string; notebookId: string; path: string; title: string; code: string }[] = [];
   const failureCode = (error: unknown) => error instanceof PluginMessageError && error.key === 'dynamicSnapshotUnsupported'
     ? 'DYNAMIC_UNSUPPORTED' : error instanceof SiteError && ['AUTH_REQUIRED', 'FORBIDDEN', 'DEVICE_REVOKED', 'BASE_CONFLICT',
-      'EPOCH_STALE', 'DYNAMIC_SCOPE_EXPANDED', 'POLL_TIMEOUT', 'UNREACHABLE', 'INVALID_MANIFEST', 'INVALID_RESPONSE', 'UPLOAD_TOO_LARGE']
+      'EPOCH_STALE', 'DYNAMIC_SCOPE_EXPANDED', 'POLL_TIMEOUT', 'UNREACHABLE', 'INVALID_MANIFEST', 'INVALID_RESPONSE',
+      'UPLOAD_TOO_LARGE', 'SHARE_INACTIVE', 'SHARE_MEMBERS_CHANGED', 'SHARE_AUTO_UNAVAILABLE', 'RATE_LIMITED',
+      'WORKFLOW_DISABLED', 'POLICY_VERSION_MISMATCH', 'SCOPE_MISMATCH', 'TREE_PATH_INVALID', 'EXCLUDED',
+      'BASELINE_DOCUMENT', 'BEFORE_ENABLED', 'ALREADY_INCLUDED', 'NOT_FOUND']
       .includes(error.code) ? error.code : 'PUBLISH_SKIPPED';
   // 只有写盘成功才去重；某篇成功不能清掉其它篇尚待确认的原因。
   const report = async (state: string, code?: string) => {
@@ -101,8 +119,12 @@ siyuan.plugin.lifecycle.onrunning = () => {
     }
   });
   // 分享是逐链接授权，博客切换自动设备或某篇失败也不能阻断分享。
+  // 状态里的失败尽量落到具体文档；待确认只保留仍开启“跟随目录新增”的链接。
+  let shareFailures: Record<string, string> = {};
+  let shareDocuments: BackgroundShareFailure[] = [];
+  let sharePending: BackgroundSharePending[] = [];
   const shares = createAutoScheduler(async (work, signal) => {
-    if (!work.documentIds.length) return;
+    if (!work.documentIds.length && !work.creations.length && !work.reconcile) return;
     const stored = await siyuan.storage.get(autoSharesFile).then((file) => file.json(), () => []);
     if (!Array.isArray(stored) || !stored.length) return;
     const value = siyuan.secrets.resolve(secret);
@@ -110,16 +132,9 @@ siyuan.plugin.lifecycle.onrunning = () => {
       await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ noSecret: true, at: Date.now() })).catch(() => undefined);
       return;
     }
-    let config: { origin?: unknown; deviceId?: unknown; deviceToken?: unknown } | null;
-    try {
-      config = JSON.parse(value);
-    } catch {
-      // 密钥内容损坏时无法确认属于哪台设备；写明确状态，前端按未知处理而不是沿用旧的就绪。
-      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ broken: true, at: Date.now() })).catch(() => undefined);
-      return;
-    }
-    if (typeof config?.origin !== 'string' || typeof config.deviceId !== 'string' || !uuidPattern.test(config.deviceId) ||
-        typeof config.deviceToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.deviceToken)) {
+    const config = readSecretConfig(value);
+    if (!config) {
+      // 密钥内容损坏时无法确认属于哪台设备；写明确状态，前端按未配置处理。
       await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ broken: true, at: Date.now() })).catch(() => undefined);
       return;
     }
@@ -129,36 +144,110 @@ siyuan.plugin.lifecycle.onrunning = () => {
     const transport = createKernelTransport((...args) => siyuan.client.fetch(...args), origin);
     const site = new PublishSite(origin, transport);
     if (site.origin !== origin) return;
-    const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined) as
-      { origin?: unknown; deviceId?: unknown; failures?: Record<string, string> } | undefined;
-    const failures: Record<string, string> = {};
-    for (const { publicationId } of entries) {
-      const code = previous?.origin === origin && previous.deviceId === deviceId ? previous.failures?.[publicationId] : undefined;
-      if (typeof code === 'string') failures[publicationId] = code;
-    }
+    // 只继承当前站点+设备的状态；旧格式或别的设备不能让本机显示“已就绪”。
+    const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined);
+    const prior = readShareStatus(previous, { origin, deviceId });
+    shareFailures = prior.kind === 'ready' ? prior.failures : {};
+    shareDocuments = prior.kind === 'ready' ? prior.documents : [];
+    sharePending = prior.kind === 'ready' ? prior.pending : [];
     try {
       await createAutoShareRunner(site, { deviceId, deviceToken }, transport)(entries, work, signal, async (entry) => {
-        if (siyuan.secrets.resolve(secret) !== value) return false;
+        // 执行到一半关闭开关或换密钥时立即停手，不用启动时的旧授权继续提交。
+        if (siyuan.secrets.resolve(secret) !== value) return undefined;
         const latest = await siyuan.storage.get(autoSharesFile).then((file) => file.json(), () => []);
-        return readAutoShares(latest, origin, deviceId).some((item) => item.publicationId === entry.publicationId &&
-          item.documentId === entry.documentId && item.notebookId === entry.notebookId);
-      }, (publicationId, error) => {
-        if (!error) delete failures[publicationId];
-        else failures[publicationId] = error instanceof SiteError && ['SHARE_INACTIVE', 'SHARE_MEMBERS_CHANGED', 'SHARE_AUTO_UNAVAILABLE',
-          'NOT_FOUND', 'RATE_LIMITED'].includes(error.code) ? error.code : failureCode(error);
-      });
+        const found = readAutoShares(latest, origin, deviceId).find((item) =>
+          item.publicationId === entry.publicationId && item.documentId === entry.documentId &&
+          item.notebookId === entry.notebookId);
+        return found ? autoShareFlags(found) : undefined;
+      }, async (result) => {
+        const { publicationId } = result;
+        if (result.kind === 'ok') {
+          if (result.documentId) {
+            shareDocuments = shareDocuments.filter((item) =>
+              !(item.publicationId === publicationId && item.documentId === result.documentId));
+            sharePending = sharePending.filter((item) =>
+              !(item.publicationId === publicationId && item.documentId === result.documentId));
+            if (!shareDocuments.some((item) => item.publicationId === publicationId)) delete shareFailures[publicationId];
+          } else {
+            // 旧站整条链接成功时没有单篇定位，清除这条链接下的全部失败与待确认。
+            delete shareFailures[publicationId];
+            shareDocuments = shareDocuments.filter((item) => item.publicationId !== publicationId);
+            sharePending = sharePending.filter((item) => item.publicationId !== publicationId);
+          }
+        } else if (result.kind === 'failed') {
+          const code = failureCode(result.error);
+          shareFailures[publicationId] = code;
+          if (result.documentId) {
+            shareDocuments = [...shareDocuments.filter((item) =>
+              !(item.publicationId === publicationId && item.documentId === result.documentId)),
+              { publicationId, documentId: result.documentId, code }];
+          }
+        } else if (result.kind === 'pending-cleared') {
+          // 范围/排除/成员关系变化后，旧提示不再成立。
+          sharePending = sharePending.filter((item) =>
+            !(item.publicationId === publicationId && item.documentId === result.documentId));
+        } else {
+          sharePending = [...sharePending.filter((item) =>
+            !(item.publicationId === publicationId && item.documentId === result.documentId)),
+            { publicationId, documentId: result.documentId, code: result.code,
+              ...(result.title ? { title: result.title } : {}) }];
+        }
+      }, (publicationId) => sharePending
+        .filter((item) => item.publicationId === publicationId)
+        .map((item) => item.documentId));
     } finally {
       if (!signal.aborted && siyuan.secrets.resolve(secret) === value) {
-        await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ origin, deviceId, failures })).catch(() => undefined);
+        // 以写盘时的本机开关为准过滤，关闭链接或跟随开关后旧提示不会继续出现。
+        const latest = await siyuan.storage.get(autoSharesFile).then((file) => file.json(), () => []);
+        const active = new Map(readAutoShares(latest, origin, deviceId)
+          .map((entry) => [entry.publicationId, autoShareFlags(entry)]));
+        const failures = Object.fromEntries(Object.entries(shareFailures).filter(([id]) => active.has(id)));
+        const documents = shareDocuments.filter((item) => active.has(item.publicationId));
+        const pending = sharePending.filter((item) => active.get(item.publicationId)?.follow === true);
+        await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ origin, deviceId, failures, documents, pending,
+          at: Date.now() })).catch(() => undefined);
       }
     }
   });
-  const disconnect = watchPublishSignals(() => siyuan.client.socket('/ws?app=siyuan-publish-kernel&id=auto&type=main'), (event) => {
-    scheduler.receive(event);
-    // 固定链接只响应保存，不因启动、重连或定期核对自动公开当前快照。
-    if (event.kind !== 'reconcile') shares.receive(event);
+  // 本机广播只用于一次性核验：请求只带随机值、站点和设备 ID，回执不携带任何凭据。
+  // 内核必须先用密钥里的设备令牌向发布站 getDevice 成功，才允许回执 ready。
+  const verificationStop = watchBackgroundVerification({
+    connect: () => siyuan.client.socket(`/ws/broadcast?channel=${encodeURIComponent(backgroundVerifyChannel)}`),
+    post: async (message) => {
+      const response = await siyuan.client.fetch('/api/broadcast/postMessage', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ channel: backgroundVerifyChannel, message }),
+      });
+      if (!response.ok) throw new Error('broadcast failed');
+      const envelope = await response.json() as { code?: unknown } | null;
+      if (envelope?.code !== 0) throw new Error('broadcast failed');
+    },
+    getConfig: () => {
+      let value = '';
+      try { value = siyuan.secrets.resolve(secret); } catch { return undefined; }
+      if (!value || value === secret) return undefined;
+      return readSecretConfig(value) ?? 'invalid';
+    },
+    verify: async (config) => {
+      try {
+        const transport = createKernelTransport((...args) => siyuan.client.fetch(...args), config.origin);
+        const site = new PublishSite(config.origin, transport);
+        if (site.origin !== config.origin) return 'INVALID_MANIFEST';
+        await site.getDevice(config);
+        return undefined;
+      } catch (error) {
+        // 只回固定分类码，绝不把站点原文或凭据带回本机广播。
+        return error instanceof SiteError ? error.code : 'VERIFY_FAILED';
+      }
+    },
   });
-  stop = () => { disconnect(); scheduler.stop(); shares.stop(); };
+  const disconnect = watchPublishSignals(() => siyuan.client.socket('/ws?app=siyuan-publish-kernel&id=auto&type=main'), (event) => {
+    // 博客自动更新仍只跟随保存/同步；新建与移动交给分享，避免无意扩大博客的公开范围。
+    if (event.kind !== 'created' && event.kind !== 'moved') scheduler.receive(event);
+    // 固定链接的常规核对只清理过期待确认，不会在没有保存/可信新建时提交公开内容。
+    shares.receive(event);
+  });
+  stop = () => { disconnect(); scheduler.stop(); shares.stop(); verificationStop(); };
 };
 
 siyuan.plugin.lifecycle.onunload = () => { stop?.(); stop = undefined; };
