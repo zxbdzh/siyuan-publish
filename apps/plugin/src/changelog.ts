@@ -4,6 +4,23 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.12',
+    zh_CN: [
+      '阅读后即焚的访问更严格：只有首次确认的浏览器能在 12 小时内继续阅读、翻页和取附件，其他浏览器立即失效。',
+      '焚毁到期后会清理这条分享的历史正文与附件，保留标题和焚毁状态；整站备份中可能仍有副本。',
+      '修复自动更新状态误报：更换绑定或同步旧状态时，不再显示“已就绪”。',
+      '发布首页新增「发布状态」，可集中查看站点、本机设备、最近任务和后台更新状态。',
+      '请先更新发布站，再更新插件。',
+    ],
+    en_US: [
+      'Burn-after-reading is stricter: only the browser that confirmed first can keep reading, paging and loading attachments for 12 hours; other browsers are locked out immediately.',
+      'When the window ends, the share\'s historical body and attachments are removed while its title and burned state remain; site backups may still hold copies.',
+      'Fixed false “ready” background-update status after rebinding or when syncing an old state file.',
+      'The publish home now has “Publishing status”, showing the site, this device, the recent task and background update states.',
+      'Update the publishing site before updating the plugin.',
+    ],
+  },
+  {
     version: '0.1.11',
     zh_CN: [
       '分享面板分成「分享范围」「后台自动更新」「访问控制」三组，设置更容易找到。',

@@ -1,6 +1,6 @@
 # 部署与运维手册
 
-适用于 siyuan-publish 0.1.11。部署形态固定为**单实例**：一个 Node.js 进程、一个 SQLite 文件、一个数据目录，前面放 HTTPS 反向代理。不支持多实例共享同一数据目录。
+适用于 siyuan-publish 0.1.12。部署形态固定为**单实例**：一个 Node.js 进程、一个 SQLite 文件、一个数据目录，前面放 HTTPS 反向代理。不支持多实例共享同一数据目录。
 
 仓库内的示例：`deploy/docker-compose.yml`、`deploy/nginx.conf.example`、`deploy/Caddyfile.example`。
 
