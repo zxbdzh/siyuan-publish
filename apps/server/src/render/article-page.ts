@@ -3,6 +3,8 @@ import type { StaticManifest } from '../static-assets.js';
 import type { ArticleHeading } from './article-body.js';
 import { highlightScript, mermaidScript } from './article-scripts.js';
 import { articleLightboxScript } from './article-lightbox.js';
+import { shareTableScript, shareTableStyles } from './share-table.js';
+import { shareReaderScript, shareReaderStyles } from './share-reader.js';
 
 export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
 
@@ -528,24 +530,6 @@ body.blog-lightbox-open { overflow: hidden; }
 .reader-page .article-wrap { box-sizing: border-box; inline-size: min(calc(100% - 2 * var(--gutter)), var(--measure)); max-inline-size: none;
   padding: clamp(1.5rem, 4vw, 3rem) 0 4rem; }
 .reader-page .article-title { overflow-wrap: anywhere; font: 800 clamp(1.85rem, 3.6vw, 2.75rem)/1.3 var(--display); }
-.reader-page .share-directory { border-color: var(--rule); border-radius: 0; background: var(--tint); color: var(--text); }
-.reader-page .share-directory summary { padding: .8rem; }
-.reader-page .share-directory summary span { color: var(--muted); }
-.reader-page .share-directory ul { border-color: var(--rule); }
-.reader-page .share-directory a { min-block-size: 2.75rem; box-sizing: border-box; padding-block: .7rem; border-radius: 0; }
-.reader-page .share-directory a:hover, .reader-page .share-directory a[aria-current] { background: var(--paper); }
-.reader-page .share-directory a[aria-current] { color: var(--cover); box-shadow: inset 3px 0 var(--cover); }
-/* 分享页的本文目录沿用文档树的卡片外观，避免右栏出现两种排版。 */
-.reader-page .share-side .blog-toc { margin: 0; padding: 0; border: 1px solid var(--rule); border-radius: 0;
-  background: var(--tint); color: var(--text); font-size: .875rem; }
-.reader-page .share-side .blog-toc details > summary { min-block-size: 0; padding: .8rem; gap: .5rem;
-  color: var(--text); font-family: inherit; font-size: .875rem; font-weight: 650; letter-spacing: 0; }
-.reader-page .share-side .blog-toc details > summary::after { margin-inline: auto .1rem; }
-.reader-page .share-side .blog-toc ol { margin: 0; padding: .35rem; border-inline-start: 0; border-block-start: 1px solid var(--rule); }
-.reader-page .share-side .blog-toc a { min-block-size: 2.75rem; padding-block: .7rem; border-radius: 0; color: var(--text); font-size: .875rem; }
-.reader-page .share-side .blog-toc a::before { inset: .7rem auto .7rem 0; }
-.reader-page .share-side .blog-toc a:hover { background: var(--paper); }
-.reader-page .share-side .blog-toc a[aria-current="location"] { color: var(--cover); box-shadow: inset 3px 0 var(--cover); }
 .reader-page .share-unlock { inline-size: min(calc(100% - 2 * var(--gutter)), 28rem); padding: clamp(1.3rem, 4vw, 2rem);
   border: 1px solid var(--book-line); border-block-start: .35rem solid var(--cover); border-radius: 0;
   box-shadow: 3px 3px var(--book-line); background: var(--paper); color: var(--text); }
@@ -659,7 +643,8 @@ const tocScript = `(function(){
 var nav=document.querySelector('[data-blog-toc]');if(!nav)return;
 var details=nav.querySelector('details'),links=[].slice.call(nav.querySelectorAll('a'));
 if(!links.length)return;
-var wide=matchMedia('(min-width: 66rem)'),calm=matchMedia('(prefers-reduced-motion: reduce)');
+var share=document.body.classList.contains('reader-share-page');
+var wide=matchMedia(share?'(min-width: 761px)':'(min-width: 66rem)'),calm=matchMedia('(prefers-reduced-motion: reduce)');
 var jump=nav.querySelector('[data-toc-jump]');
 function behavior(){return calm.matches?'auto':'smooth';}
 function sync(){if(details)details.open=wide.matches;}
@@ -673,7 +658,8 @@ function follow(){if(jump)jump.hidden=wide.matches||nav.getBoundingClientRect().
 var ticking=false;
 function update(){
   ticking=false;
-  var line=window.scrollY+48,id='';
+  var bar=share&&document.querySelector('.site-bar');
+  var line=window.scrollY+(bar?bar.getBoundingClientRect().bottom+32:48),id='';
   for(var i=0;i<heads.length;i++){var h=heads[i];if(h&&h.getBoundingClientRect().top+window.scrollY<=line)id=h.id;}
   mark(id);follow();
 }
@@ -905,6 +891,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     copyTools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',
     // 只有正文里真的带数据库导出表格时才输出这段脚本，普通文章不多付体积。
     options.html?.includes('data-type="NodeTable"') ? `<script nonce="${options.nonce}">${avTableScript}</script>` : '',
+    sharePage ? `<script nonce="${options.nonce}">${shareReaderScript}</script>` : '',
+    // 分享页宽表细轨必须在数据库视图移入滚动容器之后挂载，博客表格保持原生滚动体验。
+    sharePage && options.html?.includes('<table') ? `<script nonce="${options.nonce}">${shareTableScript}</script>` : '',
     toc ? `<script nonce="${options.nonce}">${tocScript}</script>` : '',
     highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
     mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
@@ -963,7 +952,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <title>${title}</title>
 <link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32">
 ${head}
-<style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${options.extraStyle ?? ''}</style>
+<style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles + shareTableStyles : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
 <body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${sharePage ? ' reader-share-page' : ''}`}">
