@@ -283,6 +283,21 @@ it('草稿状态读取失败后可从菜单重试', async () => {
   expect(host.readDraft).toHaveBeenCalledTimes(2);
 });
 
+it('发布状态中心只显示本机可核实的信息', async () => {
+  host.getTopBar()!.callback();
+  const home = host.dialogs.at(-1)!;
+  home.homeButtons().find((button) => button.dataset.homeAction === 'status')!.click();
+  const panel = host.dialogs.at(-1)!;
+  expect(panel.options.title).toBe('发布状态');
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-status-job]').textContent).toBe(zh_CN.statusNoJob));
+  expect(panel.element.querySelector('[data-status-device]').textContent).toBe(zh_CN.statusDeviceBound);
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-status-share]').textContent).toBe(zh_CN.statusAutoUnknown));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-status-blog]').textContent).toBe(zh_CN.statusAutoUnknown));
+  // 测试环境没有可用的健康接口，状态中心只说明无法连接，不编造版本。
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-status-health]').textContent)
+    .toBe(zh_CN.statusHealthFail));
+});
+
 it('顶栏缺文档时提示先打开，博客导航仍可从设置进入', async () => {
   expect(host.getTopBar()?.callback).toBeTypeOf('function');
   host.getTopBar()!.callback();
@@ -290,7 +305,7 @@ it('顶栏缺文档时提示先打开，博客导航仍可从设置进入', asyn
   expect(home.options.title).toBe('发布');
   expect(home.element.querySelector('[data-home-document]').textContent)
     .toBe('当前没有打开的文档。');
-  expect(home.homeButtons().map((button) => button.dataset.homeAction)).toEqual(['share', 'blog', 'published']);
+  expect(home.homeButtons().map((button) => button.dataset.homeAction)).toEqual(['share', 'blog', 'published', 'status']);
 
   // 设置是次要入口，不混进首页三个主要动作里。
   home.element.querySelector('[data-home-settings]')!.click();

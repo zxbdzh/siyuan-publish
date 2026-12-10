@@ -160,3 +160,8 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 /* 更新日志：版本之间用分隔线区分，条目缩进与预览列表一致。 */
 .syp-changelog h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .syp-changelog ul { margin: 0; padding-inline-start: 20px; }
+
+/* 发布状态中心：左侧标签、右侧结论，长地址与错误码换行。 */
+.syp-status-center .syp-status-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 13px; }
+.syp-status-center .syp-status-line > span:first-child { flex: none; color: var(--b3-theme-on-surface); }
+.syp-status-center .syp-status-line > span:last-child { text-align: end; overflow-wrap: anywhere; }

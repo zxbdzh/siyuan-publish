@@ -57,6 +57,7 @@ const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
       <button class="b3-button" data-home-action="share" type="button">${t('shareLink')}</button>
       <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${t('publishBlogCurrent')}</button>
       <button class="b3-button b3-button--outline" data-home-action="published" type="button">${t('published')}</button>
+      <button class="b3-button b3-button--outline" data-home-action="status" type="button">${t('publishStatus')}</button>
       <button class="b3-button b3-button--outline" data-home-changelog type="button">${t('whatsNew')}</button>
     </nav>
     <p class="syp-status" data-home-status role="status"></p>
@@ -184,7 +185,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
 </div>`;
 
 type DocumentTarget = { id: string; notebookId: string; title: string };
-type PublishHomeAction = 'share' | 'blog' | 'published';
+type PublishHomeAction = 'share' | 'blog' | 'published' | 'status';
 function documentTarget(editor: NonNullable<ReturnType<typeof getActiveEditor>>['protyle'] | undefined, untitledTitle: string): DocumentTarget | undefined {
   if (!editor) return;
   const { block, notebookId, title } = editor;
@@ -480,6 +481,87 @@ export default class SiyuanPublish extends Plugin {
     if (origin && device) return new PublishSite(origin, this.transport).listDocumentShares(device, documentId);
   }
 
+  /**
+   * 发布状态中心：只展示当前站点和设备能核实的信息。
+   * 不把站点内容记录当任务历史，也不为无法确认的状态编造最近成功时间。
+   */
+  private async openStatus() {
+    if (this.dialog) return;
+    const { origin, device, jobId } = this.session.current;
+    const dialog = new Dialog({ title: this.t('publishStatus'), width: 'min(620px, 94vw)', content: `<div class="syp-dialog syp-status-center">
+      <section class="syp-section">
+        <div class="syp-status-line"><span>${this.t('statusSite')}</span><span data-status-site></span></div>
+        <div class="syp-status-line"><span>${this.t('statusHealth')}</span><span data-status-health role="status"></span></div>
+        <div class="syp-status-line"><span>${this.t('statusDevice')}</span><span data-status-device></span></div>
+      </section>
+      <section class="syp-section">
+        <div class="syp-status-line"><span>${this.t('statusJob')}</span><span data-status-job role="status"></span></div>
+        <div class="syp-status-line"><span>${this.t('statusBlogAuto')}</span><span data-status-blog role="status"></span></div>
+        <div class="syp-status-line"><span>${this.t('statusShareAuto')}</span><span data-status-share role="status"></span></div>
+      </section>
+      <div class="syp-actions">
+        <button class="b3-button b3-button--text" data-status-published type="button">${this.t('published')}</button>
+        <button class="b3-button b3-button--outline" data-status-close type="button">${this.t('close')}</button>
+      </div>
+    </div>`, destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
+    this.dialog = dialog;
+    const root = dialog.element;
+    const alive = () => this.dialog === dialog;
+    const set = (selector: string, text: string) => { if (alive()) root.querySelector(selector)!.textContent = text; };
+    set('[data-status-site]', origin || this.t('statusNoSite'));
+    set('[data-status-device]', device ? this.t('statusDeviceBound') : this.t('statusDeviceUnbound'));
+    root.querySelector<HTMLButtonElement>('[data-status-close]')!.onclick = () => dialog.destroy();
+    root.querySelector<HTMLButtonElement>('[data-status-published]')!.onclick =
+      () => this.switchDialog(() => this.openPublished());
+
+    // 本机只跟踪一个手动任务；没有记录时明确说明，而不是显示空白。
+    if (jobId && origin && device) {
+      try {
+        const job = await new PublishSite(origin, this.transport).getJob(device, jobId);
+        set('[data-status-job]', job.state === 'done' ? this.t('statusJobDone') :
+          job.state === 'failed' ? this.t('statusJobFailed', { code: job.errorCode }) : this.t('statusJobRunning'));
+      } catch { set('[data-status-job]', this.t('statusJobUnknown')); }
+    } else set('[data-status-job]', this.t('statusNoJob'));
+
+    // 站点健康只取公开接口的版本与状态；失败时不推断服务端数据状态。
+    if (origin) {
+      try {
+        const response = await this.transport(`${origin}/healthz`, { method: 'GET' });
+        const health = response.ok ? await response.json().catch(() => undefined) as
+          { status?: unknown; version?: unknown } | undefined : undefined;
+        set('[data-status-health]', health?.status === 'ok' && typeof health.version === 'string'
+          ? this.t('statusHealthOk', { version: health.version }) : this.t('statusHealthFail'));
+      } catch { set('[data-status-health]', this.t('statusHealthFail')); }
+    } else set('[data-status-health]', this.t('statusHealthNoSite'));
+
+    // 后台自动更新只认当前站点与设备的记录；其余情况显示无法确认。
+    const identity = origin && device ? { origin, deviceId: device.deviceId } : undefined;
+    const [shareStored, shareStatusRaw, blogRaw] = await Promise.all([
+      this.loadData(autoSharesFile).catch(() => undefined),
+      this.loadData(autoShareStatusFile).catch(() => undefined),
+      this.loadData('background-status.json').catch(() => undefined),
+    ]);
+    if (!alive()) return;
+    const shareStatus = readShareStatus(shareStatusRaw, identity);
+    const shareCount = identity && Array.isArray(shareStored)
+      ? readAutoShares(shareStored, identity.origin, identity.deviceId).length : 0;
+    set('[data-status-share]', shareStatus.kind === 'unconfigured' ? this.t('statusAutoUnconfigured') :
+      shareStatus.kind === 'other-device' ? this.t('statusAutoOtherDevice') :
+      shareStatus.kind === 'unknown' ? this.t('statusAutoUnknown') :
+      this.t('statusShareAutoCount', { count: shareCount, failed: Object.keys(shareStatus.failures).length }));
+
+    const blog = blogRaw as { state?: unknown; origin?: unknown; deviceId?: unknown; documents?: unknown } | undefined;
+    if (!blog || typeof blog !== 'object') set('[data-status-blog]', this.t('statusAutoUnknown'));
+    else if (blog.state === 'no-secret') set('[data-status-blog]', this.t('statusAutoUnconfigured'));
+    else if (!identity || blog.origin !== identity.origin || blog.deviceId !== identity.deviceId) {
+      set('[data-status-blog]', this.t('statusAutoUnknown'));
+    } else if (blog.state === 'error') set('[data-status-blog]', this.t('statusAutoFailed'));
+    else {
+      const pending = Array.isArray(blog.documents) ? blog.documents.length : 0;
+      set('[data-status-blog]', pending ? this.t('statusAutoPending', { count: pending }) : this.t('statusAutoReady'));
+    }
+  }
+
   /** 切换面板前先销毁当前 Dialog，否则 open() 的重复打开保护会吞掉导航。 */
   private switchDialog(open: () => void) {
     this.dialog?.destroy();
@@ -489,6 +571,7 @@ export default class SiyuanPublish extends Plugin {
   }
 
   private onHomeAction(action: PublishHomeAction, target?: DocumentTarget) {
+    if (action === 'status') { this.switchDialog(() => void this.openStatus()); return; }
     if (action === 'published') { this.switchDialog(() => this.openPublished()); return; }
     if (!target) {
       const status = this.dialog?.element.querySelector('[data-home-status]');
