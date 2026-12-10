@@ -26,6 +26,7 @@ import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
 import { registerVisitRoutes } from './http/visits.js';
 import { registerShareJobs } from './publish/share-jobs.js';
+import { registerShareWorkflowRoutes } from './publish/share-workflows.js';
 import { cleanupExpiredBurns } from './publish/burn.js';
 import { createCommentNotifier } from './notifications/comment-notifier.js';
 import { createEmailCrypto } from './notifications/email.js';
@@ -179,6 +180,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     const startShareJobs = registerShareJobs(app, options.db, options.config.dataDir, shareUrl, retention);
     registerPublishJobRoutes(app, options.db, options.config.dataDir, options.config.siteUrl,
       shareUrl, startShareJobs, retention);
+    // 相关链接与跟随策略独立注册；恢复实例不开放设备接口，也不挂载这些路由。
+    registerShareWorkflowRoutes(app, options.db, shareUrl);
   }
   registerPublishPreviewRoutes(app, options.db);
   // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。

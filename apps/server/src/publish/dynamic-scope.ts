@@ -24,11 +24,10 @@ function checkConfirmedScope(stored: unknown, scope: DynamicScope | undefined) {
   }
 }
 
-export function checkShareDynamicScopes(db: AppDatabase, revisionId: string, documents: readonly ManifestDocument[]) {
-  const get = db.prepare('SELECT scope_json FROM share_revision_dynamic_scopes WHERE revision_id = ? AND document_id = ?').pluck();
+/** AV 快照的行、字段必须都在本次声明的范围内；这是硬约束，人工确认扩大范围也不能绕过。 */
+export function checkAvSnapshotScopes(documents: readonly ManifestDocument[]) {
   for (const doc of documents) {
     const scope = doc.dynamicScope;
-    // AV 是独立提交的结构化快照，不能用空范围或少报行、字段绕开确认。
     const regions = new Map(scope?.map((entry) => [entry.blockId, entry]));
     if (!scope || doc.av.some((snapshot) => {
       const region = regions.get(snapshot.blockId);
@@ -37,6 +36,18 @@ export function checkShareDynamicScopes(db: AppDatabase, revisionId: string, doc
       const fields = new Set(region.fieldIds);
       return snapshot.rows.some(({ id }) => !rows.has(id)) || snapshot.columns.some(({ id }) => !fields.has(id));
     })) return 'DYNAMIC_SCOPE_EXPANDED' as const;
+  }
+  return undefined;
+}
+
+export function checkShareDynamicScopes(db: AppDatabase, revisionId: string, documents: readonly ManifestDocument[]) {
+  const get = db.prepare('SELECT scope_json FROM share_revision_dynamic_scopes WHERE revision_id = ? AND document_id = ?').pluck();
+  // AV 是独立提交的结构化快照，不能用空范围或少报行、字段绕开确认。
+  const avError = checkAvSnapshotScopes(documents);
+  if (avError) return avError;
+  for (const doc of documents) {
+    const scope = doc.dynamicScope;
+    if (!scope) return 'DYNAMIC_SCOPE_EXPANDED' as const;
     const error = checkConfirmedScope(get.get(revisionId, doc.documentId), scope);
     if (error) return error;
   }

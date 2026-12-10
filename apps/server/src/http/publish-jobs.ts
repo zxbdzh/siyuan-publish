@@ -10,9 +10,10 @@ import { authenticateDevice } from './device-auth.js';
 import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
 import { shareLink, shareOriginOf } from '../share-links.js';
-import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, isAutomaticPostProtocol } from '@siyuan-publish/shared';
 import { checkAutoPost } from '../publish/auto-post.js';
 import { checkAutoShare } from '../publish/auto-share.js';
+import { checkShareChange, shareChangeErrorMessage, shareChangeErrorStatus } from '../publish/share-change.js';
 
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -45,9 +46,13 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
   const retryTarget = db.prepare('SELECT state, payload_path AS payloadPath FROM publish_jobs WHERE id = ? AND device_id = ?');
   const retry = db.prepare(`UPDATE publish_jobs SET state = 'queued', error_code = NULL, error_message = NULL,
     updated_at = ? WHERE id = ? AND device_id = ? AND state IN ('failed', 'interrupted')`);
-  const insert = db.prepare(`INSERT INTO publish_jobs (id, device_id, device_epoch, base_revision_id,
-    source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`);
+  const insert = db.prepare(`INSERT INTO publish_jobs (id, publication_id, document_id, device_id, device_epoch,
+    base_revision_id, source_updated_at, digest, payload_path, state, created_at, updated_at, idempotency_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`);
+  // 入队时只关联能确认归属的分享：目标文档、当前基线、链接状态三者必须同时对上，不能跨链接猜测。
+  const sharePublicationByBase = db.prepare(`SELECT p.id FROM publications p JOIN shares s ON s.publication_id = p.id
+    WHERE p.kind = 'share' AND p.document_id = ? AND p.current_revision_id = ?
+      AND s.revoked_at IS NULL AND s.burned_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)`).pluck();
   // 手动发布盖当前版本；自动请求必须携带同一轮次才能入队。
   const siteEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
 
@@ -119,9 +124,21 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
             ? checkAutoShare(db, deviceId, epoch, manifest, Date.now())
             : automatic ? checkAutoPost(db, deviceId, manifest.deviceEpoch, manifest.target, manifest.documents[0]!) : undefined;
           if (autoError) return { autoError };
+          // 部分更新在受理时就核对身份、轮次、链接状态和基线，避免过期请求占用上传目录。
+          const shareError = manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION
+            ? checkShareChange(db, deviceId, epoch, manifest, Date.now()) : undefined;
+          if (shareError) return { shareError };
           const now = Date.now();
+          // 单篇任务能准确指出失败文档；多篇分享失败时无法定位到某篇，保持为空。
+          const documentId = manifest.documents.length === 1 ? manifest.documents[0]!.documentId : null;
+          const publicationId = manifest.kind !== 'share' ? null
+            : manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION
+              ? manifest.shareChange!.publicationId
+              : manifest.baseRevisionId
+                ? (sharePublicationByBase.get(manifest.target.documentId, manifest.baseRevisionId, now) as string | undefined) ?? null
+                : null;
           // 先使完整目录可用再提交队列；事务失败由外层清除已经改名的目录。
-          insert.run(jobId, deviceId, epoch, manifest.baseRevisionId,
+          insert.run(jobId, publicationId, documentId, deviceId, epoch, manifest.baseRevisionId,
             manifest.sourceUpdatedAt, digest, `uploads/${jobId}`, now, now, key.data ?? null);
           renameSync(staging, destination);
           moved = destination;
@@ -132,6 +149,10 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           const status = result.autoError === 'FORBIDDEN' ? 403 : result.autoError === 'NOT_FOUND' ? 404
             : result.autoError === 'DEVICE_REVOKED' ? 401 : 409;
           return fail(request, reply, status, result.autoError, '自动发布条件已变化，请重新核对。');
+        }
+        if (result.shareError) {
+          return fail(request, reply, shareChangeErrorStatus(result.shareError), result.shareError,
+            shareChangeErrorMessage(result.shareError));
         }
         if (result.stale) return fail(request, reply, 409, 'EPOCH_STALE', '自动发布设备已切换，请重新发布。');
         if (!result.job) return fail(request, reply, 409, 'PUBLISH_JOB_CONFLICT', '任务 ID 或幂等键已用于另一条请求。');

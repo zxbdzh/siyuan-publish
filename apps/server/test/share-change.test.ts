@@ -1,0 +1,394 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { load } from 'cheerio';
+import { SHARE_CHANGE_PROTOCOL_VERSION, type DynamicScope, type PublishManifest } from '@siyuan-publish/shared';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import type { Config } from '../src/config.js';
+import { openDatabase, type AppDatabase } from '../src/db.js';
+import { hashToken, randomToken } from '../src/http/auth-tokens.js';
+
+const api = '/api/publish/jobs';
+const documentId = '20261203120000-g2p4zkn';
+const childId = '20261203120001-g2p4zkn';
+const rootHtml = Buffer.from('<p>根文档正文</p><img src="assets/pixel.png" alt="根图">');
+const childV1 = Buffer.from('<p>子文档第一版</p>');
+const childV2 = Buffer.from('<p>子文档第二版</p>');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6ioAAAAASUVORK5CYII=', 'base64');
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const queryScope: DynamicScope = [{ blockId: '20261203120001-query01', kind: 'query', sourceId: '20261203120001-query01',
+  viewId: '', rowIds: ['row-1', 'row-2'], fieldIds: [], sourceIds: ['note-1'] }];
+
+let dataDir: string;
+let app: ReturnType<typeof buildApp>;
+let db: AppDatabase;
+let config: Config;
+let authorDevice: ReturnType<typeof addDevice>;
+
+function addDevice() {
+  const id = randomUUID();
+  const token = randomToken();
+  db.prepare('INSERT INTO devices (id, name, platform, token_hash, authorized_at) VALUES (?, ?, ?, ?, ?)')
+    .run(id, '合成设备', 'test', hashToken(token), Date.now());
+  return { id, authorization: `Bearer ${token}` };
+}
+
+function upload(manifest: PublishManifest, parts: readonly { path: string; type: string; bytes: Buffer }[]) {
+  const boundary = `share-change-${randomUUID()}`;
+  const payload = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifest)}\r\n`),
+    ...parts.flatMap(({ path, type, bytes }) => [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${path}"\r\nContent-Type: ${type}\r\n\r\n`),
+      bytes, Buffer.from('\r\n'),
+    ]),
+    Buffer.from(`--${boundary}--\r\n`),
+  ]);
+  return app.inject({ method: 'POST', url: api, headers: {
+    'content-type': `multipart/form-data; boundary=${boundary}`,
+    authorization: authorDevice.authorization
+  }, payload });
+}
+
+async function finished(id: string) {
+  let data;
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const response = await app.inject({ url: `${api}/${id}`, headers: { authorization: authorDevice.authorization } });
+    expect(response.statusCode).toBe(200);
+    data = response.json().data;
+    if (!['queued', 'running'].includes(data.state)) return data;
+    await delay(20);
+  }
+  throw new Error(`任务未结束：${JSON.stringify(data)}`);
+}
+
+function treeManifest(childScope: DynamicScope = []): PublishManifest {
+  const treePath = `/${documentId}`;
+  return {
+    protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'tree', rootPath: '/合成文档', treePath },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [
+      { documentId, title: '根文档', hpath: '/合成文档', htmlPath: 'docs/source.html', treePath, siblingOrder: 0,
+        digest: digest(rootHtml), assets: [{ path: 'assets/pixel.png', size: png.length, hash: digest(png), mime: 'image/png' }],
+        av: [], dynamicScope: [], sourceUpdatedAt: 1000 },
+      { documentId: childId, title: '子文档', hpath: '/合成文档/子文档', htmlPath: 'docs/child.html',
+        treePath: `${treePath}/${childId}`, siblingOrder: 1, digest: digest(childV1), assets: [],
+        av: [], dynamicScope: childScope, sourceUpdatedAt: 1000 },
+    ],
+  };
+}
+
+function replaceChild(publicationId: string, baseRevisionId: string, body: Buffer,
+  options: { confirmedScope?: boolean; dynamicScope?: DynamicScope; documentId?: string; epoch?: number } = {}): PublishManifest {
+  const targetId = options.documentId ?? childId;
+  return {
+    protocol: SHARE_CHANGE_PROTOCOL_VERSION,
+    jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: options.epoch ?? 0, kind: 'share',
+    target: { documentId: targetId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档/子文档' },
+    baseRevisionId, sourceUpdatedAt: 2000,
+    documents: [{ documentId: targetId, title: '子文档', hpath: '/合成文档/子文档', htmlPath: 'docs/source.html',
+      digest: digest(body), assets: [], av: [], dynamicScope: options.dynamicScope ?? [], sourceUpdatedAt: 2000 }],
+    shareChange: { publicationId, action: 'replace',
+      ...(options.confirmedScope === undefined ? {} : { confirmedScope: options.confirmedScope }) },
+  };
+}
+
+const treeParts = [
+  { path: 'docs/source.html', type: 'text/html', bytes: rootHtml },
+  { path: 'docs/child.html', type: 'text/html', bytes: childV1 },
+  { path: 'assets/pixel.png', type: 'image/png', bytes: png },
+];
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'siyuan-share-change-'));
+  db = await openDatabase(dataDir);
+  config = {
+    nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
+    siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
+  };
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
+    setupToken: 'fixture-setup', githubLogin: 'author',
+  } })).statusCode).toBe(303);
+  authorDevice = addDevice();
+});
+
+afterEach(async () => {
+  await app.close();
+  db.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+it('replace 只替换目标成员，保留目录顺序、主文档正文和线上资源', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+  expect(first).toMatchObject({ state: 'done', documentCount: 2 });
+
+  const change = replaceChild(first.publicationId, first.revisionId, childV2);
+  expect((await upload(change, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const updated = await finished(change.jobId);
+  expect(updated).toMatchObject({ state: 'done', shareUrl: first.shareUrl, publicationId: first.publicationId,
+    documentCount: 2 });
+  expect(updated.revisionId).not.toBe(first.revisionId);
+
+  const path = new URL(first.shareUrl).pathname;
+  const rootPage = load((await app.inject(path)).body);
+  expect(rootPage('article').text()).toContain('根文档正文');
+  const childHref = rootPage('nav[aria-label="分享文档"] a').last().attr('href');
+  expect(childHref).toBeTruthy();
+  const childPage = await app.inject(childHref!);
+  expect(childPage.body).toContain('子文档第二版');
+  expect(childPage.body).not.toContain('子文档第一版');
+
+  const members = db.prepare(`SELECT document_id AS documentId, position, title FROM share_revision_documents
+    WHERE revision_id = ? ORDER BY position`).all(updated.revisionId);
+  expect(members).toEqual([
+    { documentId, position: 0, title: '根文档' },
+    { documentId: childId, position: 1, title: '子文档' },
+  ]);
+  // 主文档引用的图片仍在线上，访问路径不变。
+  const imageUrl = rootPage('article img').attr('src')!;
+  expect((await app.inject(imageUrl)).rawPayload).toEqual(png);
+  expect(db.prepare('SELECT COUNT(*) FROM revision_assets WHERE revision_id = ?').pluck().get(updated.revisionId)).toBe(1);
+});
+
+it('部分更新在受理时拒绝旧轮次、缺失成员和未确认的动态范围', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+
+  const stale = replaceChild(first.publicationId, first.revisionId, childV2, { epoch: 1 });
+  expect((await upload(stale, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(409);
+  expect((await upload(stale, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).json().code).toBe('EPOCH_STALE');
+
+  const missing = replaceChild(first.publicationId, first.revisionId, childV2,
+    { documentId: '20261203120009-g2p4zkn' });
+  expect((await upload(missing, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(404);
+  expect((await upload({ ...missing, jobId: randomUUID() },
+    [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).json().code).toBe('NOT_FOUND');
+
+  const plain = replaceChild(first.publicationId, first.revisionId, childV2);
+  expect((await upload(plain, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const current = await finished(plain.jobId);
+  expect(current.state).toBe('done');
+
+  const expanded = replaceChild(first.publicationId, current.revisionId, childV2, { dynamicScope: queryScope });
+  const rejected = await upload(expanded, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }]);
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+  // 首次触发展示快照后，作者确认仍以同一内容补录范围，不新建版本。
+  const confirmed = { ...expanded, jobId: randomUUID(), shareChange: { ...expanded.shareChange!, confirmedScope: true } };
+  expect((await upload(confirmed, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const result = await finished(confirmed.jobId);
+  expect(result).toMatchObject({ state: 'done', revisionId: current.revisionId });
+  expect(JSON.parse(db.prepare(`SELECT scope_json FROM share_revision_dynamic_scopes
+    WHERE revision_id = ? AND document_id = ?`).pluck().get(current.revisionId, childId) as string)).toEqual(queryScope);
+});
+
+it('已焚毁的旧整链更新不再覆盖线上版本', async () => {
+  const single: PublishManifest = {
+    protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId, title: '根文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
+      digest: digest(rootHtml), assets: [], av: [], sourceUpdatedAt: 1000 }],
+  };
+  expect((await upload(single, [{ path: 'docs/source.html', type: 'text/html', bytes: rootHtml }])).statusCode).toBe(202);
+  const original = await finished(single.jobId);
+  db.prepare('UPDATE shares SET burned_at = ? WHERE publication_id = ?').run(Date.now(), original.publicationId);
+
+  const next = { ...single, jobId: randomUUID(), baseRevisionId: original.revisionId,
+    documents: [{ ...single.documents[0]!, digest: digest(childV2) }] };
+  expect((await upload(next, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  expect(await finished(next.jobId)).toMatchObject({ state: 'failed', errorCode: 'NOT_FOUND' });
+  expect(db.prepare('SELECT current_revision_id FROM publications WHERE id = ?').pluck().get(original.publicationId))
+    .toBe(original.revisionId);
+});
+
+it('append 把原单篇链接扩成目录，并保留原主文档与地址', async () => {
+  const appendedId = '20261203120002-g2p4zkn';
+  const appendedHtml = Buffer.from('<p>跟随新建的文档</p>');
+  const single: PublishManifest = {
+    protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId, title: '根文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
+      digest: digest(rootHtml), assets: [], av: [], sourceUpdatedAt: 1000 }],
+  };
+  expect((await upload(single, [{ path: 'docs/source.html', type: 'text/html', bytes: rootHtml }])).statusCode).toBe(202);
+  const original = await finished(single.jobId);
+
+  // 合成一条已开启的跟随策略；新文档在开启后创建，才允许自动纳入。
+  const enabledAt = Date.now() - 1_000;
+  db.prepare(`INSERT INTO share_workflows (publication_id, enabled, scope, root_path, enabled_at, version,
+      excluded_ids_json, baseline_ids_json, updated_at) VALUES (?, 1, 'tree', ?, ?, 3, '[]', '[]', ?)`)
+    .run(original.publicationId, `/${documentId}`, enabledAt, enabledAt);
+  const append: PublishManifest = {
+    protocol: SHARE_CHANGE_PROTOCOL_VERSION, jobId: randomUUID(), deviceId: authorDevice.id,
+    deviceEpoch: 0, kind: 'share',
+    target: { documentId: appendedId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档/跟随新建' },
+    baseRevisionId: original.revisionId, sourceUpdatedAt: 2000,
+    documents: [{ documentId: appendedId, title: '跟随新建', hpath: '/合成文档/跟随新建',
+      htmlPath: 'docs/source.html', digest: digest(appendedHtml), assets: [], av: [], dynamicScope: [],
+      sourceUpdatedAt: 2000 }],
+    shareChange: { publicationId: original.publicationId, action: 'append',
+      creation: { at: Date.now(), treePath: `/${documentId}/${appendedId}`, order: 1 }, policyVersion: 3 },
+  };
+  expect((await upload(append, [{ path: 'docs/source.html', type: 'text/html', bytes: appendedHtml }])).statusCode).toBe(202);
+  const expanded = await finished(append.jobId);
+  expect(expanded).toMatchObject({ state: 'done', shareUrl: original.shareUrl,
+    publicationId: original.publicationId, documentCount: 2 });
+
+  const listed = await app.inject({ url: `/api/device/shares/${documentId}`,
+    headers: { authorization: authorDevice['authorization'] } });
+  expect(listed.json().data.shares.find((share: { publicationId: string }) =>
+    share.publicationId === original.publicationId)).toMatchObject({ hasDirectory: true, membersComplete: true,
+    members: [{ documentId, title: '根文档', treePath: `/${documentId}`, position: 0 },
+      { documentId: appendedId, title: '跟随新建', treePath: `/${documentId}/${appendedId}`, position: 1 }] });
+  const path = new URL(original.shareUrl).pathname;
+  const rootPage = load((await app.inject(path)).body);
+  expect(rootPage('nav[aria-label="分享文档"] a').map((_, link) => rootPage(link).text()).get())
+    .toEqual(['根文档', '跟随新建']);
+  expect(rootPage('article').text()).toContain('根文档正文');
+  expect((await app.inject(rootPage('nav[aria-label="分享文档"] a').last().attr('href')!)).body)
+    .toContain('跟随新建的文档');
+});
+
+it('入队时记录可确认的分享归属与单篇文档，失败回读不依赖上传清单', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+
+  const change = replaceChild(first.publicationId, first.revisionId, childV2);
+  expect((await upload(change, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  expect(db.prepare('SELECT publication_id AS publicationId, document_id AS documentId FROM publish_jobs WHERE id = ?')
+    .get(change.jobId)).toEqual({ publicationId: first.publicationId, documentId: childId });
+  expect(await finished(change.jobId)).toMatchObject({ state: 'done', publicationId: first.publicationId });
+});
+
+it('未来创建时间不能作为追加证据', async () => {
+  const single: PublishManifest = {
+    protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId, title: '根文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
+      digest: digest(rootHtml), assets: [], av: [], sourceUpdatedAt: 1000 }],
+  };
+  expect((await upload(single, [{ path: 'docs/source.html', type: 'text/html', bytes: rootHtml }])).statusCode).toBe(202);
+  const original = await finished(single.jobId);
+
+  const appendedId = '20261203120003-g2p4zkn';
+  const append: PublishManifest = {
+    protocol: SHARE_CHANGE_PROTOCOL_VERSION, jobId: randomUUID(), deviceId: authorDevice.id,
+    deviceEpoch: 0, kind: 'share',
+    target: { documentId: appendedId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档/新文档' },
+    baseRevisionId: original.revisionId, sourceUpdatedAt: 2000,
+    documents: [{ documentId: appendedId, title: '新文档', hpath: '/合成文档/新文档',
+      htmlPath: 'docs/source.html', digest: digest(childV2), assets: [], av: [], dynamicScope: [],
+      sourceUpdatedAt: 2000 }],
+    shareChange: { publicationId: original.publicationId, action: 'append',
+      creation: { at: Date.now() + 60_000, treePath: `/${documentId}/${appendedId}` }, policyVersion: 0 },
+  };
+  const rejected = await upload(append, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }]);
+  expect(rejected.statusCode).toBe(400);
+  expect(rejected.json().code).toBe('INVALID_MANIFEST');
+});
+
+it('confirmedScope 也不能放过 AV 行列与声明范围不一致', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+
+  const blockId = '20261203120001-avblock';
+  const avId = '20261203120002-av00001';
+  const viewId = '20261203120003-view001';
+  const av = [{ blockId, avId, viewId, viewType: 'table',
+    columns: [{ id: 'c1', name: '列', type: 'text' }],
+    rows: [{ id: 'r1', cells: [{ text: 'A' }] }, { id: 'r2', cells: [{ text: 'B' }] }] }];
+  const region: DynamicScope = [{ blockId, kind: 'av', sourceId: avId, viewId,
+    rowIds: ['r1'], fieldIds: ['c1'], sourceIds: [] }];
+  const change = replaceChild(first.publicationId, first.revisionId, childV2,
+    { confirmedScope: true, dynamicScope: region });
+  change.documents[0] = { ...change.documents[0]!, av };
+  const rejected = await upload(change, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }]);
+  expect(rejected.statusCode).toBe(409);
+  expect(rejected.json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+});
+
+it('普通 replace 保留历史已确认范围，重复提交也不缩小', async () => {
+  const initial = treeManifest(queryScope);
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+
+  const plain = replaceChild(first.publicationId, first.revisionId, childV2);
+  expect((await upload(plain, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const updated = await finished(plain.jobId);
+  const scopeOf = (revisionId: string) => JSON.parse(db.prepare(`SELECT scope_json
+    FROM share_revision_dynamic_scopes WHERE revision_id = ? AND document_id = ?`)
+    .pluck().get(revisionId, childId) as string);
+  expect(scopeOf(updated.revisionId)).toEqual(queryScope);
+
+  // 同一内容再次提交走 no-op，确认范围仍不能退回到本次空清单。
+  const repeat = replaceChild(first.publicationId, updated.revisionId, childV2);
+  expect((await upload(repeat, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  expect(await finished(repeat.jobId)).toMatchObject({ state: 'done', revisionId: updated.revisionId });
+  expect(scopeOf(updated.revisionId)).toEqual(queryScope);
+});
+
+it('单篇升级目录时旧根附件补根 ID，替换根后不再泄露旧附件', async () => {
+  const single: PublishManifest = {
+    protocol: 1, jobId: randomUUID(), deviceId: authorDevice.id, deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档' },
+    baseRevisionId: null, sourceUpdatedAt: 1000,
+    documents: [{ documentId, title: '根文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
+      digest: digest(rootHtml), assets: [{ path: 'assets/pixel.png', size: png.length, hash: digest(png), mime: 'image/png' }],
+      av: [], dynamicScope: [], sourceUpdatedAt: 1000 }],
+  };
+  expect((await upload(single, [
+    { path: 'docs/source.html', type: 'text/html', bytes: rootHtml },
+    { path: 'assets/pixel.png', type: 'image/png', bytes: png },
+  ])).statusCode).toBe(202);
+  const original = await finished(single.jobId);
+  db.prepare(`INSERT INTO share_workflows (publication_id, enabled, scope, root_path, enabled_at, version,
+      excluded_ids_json, baseline_ids_json, remark, updated_at) VALUES (?, 1, 'tree', ?, ?, 1, '[]', ?, '', ?)`)
+    .run(original.publicationId, `/${documentId}`, Date.now() - 1_000, JSON.stringify([documentId]), Date.now() - 1_000);
+
+  const appendedId = '20261203120004-g2p4zkn';
+  const append: PublishManifest = {
+    protocol: SHARE_CHANGE_PROTOCOL_VERSION, jobId: randomUUID(), deviceId: authorDevice.id,
+    deviceEpoch: 0, kind: 'share',
+    target: { documentId: appendedId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档/新文档' },
+    baseRevisionId: original.revisionId, sourceUpdatedAt: 2000,
+    documents: [{ documentId: appendedId, title: '新文档', hpath: '/合成文档/新文档',
+      htmlPath: 'docs/source.html', digest: digest(childV2), assets: [], av: [], dynamicScope: [],
+      sourceUpdatedAt: 2000 }],
+    shareChange: { publicationId: original.publicationId, action: 'append',
+      creation: { at: Date.now(), treePath: `/${documentId}/${appendedId}`, order: 1 }, policyVersion: 1 },
+  };
+  expect((await upload(append, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const expanded = await finished(append.jobId);
+  expect(expanded).toMatchObject({ state: 'done', documentCount: 2 });
+  const paths = db.prepare('SELECT logical_path AS path FROM revision_assets WHERE revision_id = ? ORDER BY path')
+    .pluck().all(expanded.revisionId);
+  expect(paths).toEqual([`${documentId}/assets/pixel.png`]);
+
+  // 替换根文档后，旧根附件必须随旧引用一起消失，不能在目录版本里继续被授权。
+  const replaceRoot: PublishManifest = {
+    protocol: SHARE_CHANGE_PROTOCOL_VERSION, jobId: randomUUID(), deviceId: authorDevice.id,
+    deviceEpoch: 0, kind: 'share',
+    target: { documentId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档' },
+    baseRevisionId: expanded.revisionId, sourceUpdatedAt: 3000,
+    documents: [{ documentId, title: '根文档', hpath: '/合成文档', htmlPath: 'docs/source.html',
+      digest: digest(childV2), assets: [], av: [], dynamicScope: [], sourceUpdatedAt: 3000 }],
+    shareChange: { publicationId: original.publicationId, action: 'replace' },
+  };
+  expect((await upload(replaceRoot, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const replaced = await finished(replaceRoot.jobId);
+  expect(replaced).toMatchObject({ state: 'done', documentCount: 2 });
+  expect(db.prepare('SELECT COUNT(*) FROM revision_assets WHERE revision_id = ? AND asset_hash = ?')
+    .pluck().get(replaced.revisionId, digest(png))).toBe(0);
+});

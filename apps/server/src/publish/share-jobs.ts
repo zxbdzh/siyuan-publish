@@ -4,9 +4,10 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, dynamicScopeSchema, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type DynamicScope, type ManifestDocument } from '@siyuan-publish/shared';
 import { checkAutoPost } from './auto-post.js';
 import { checkAutoShare, readShareMembers } from './auto-share.js';
+import { checkShareChange, getShareChangeTarget, shareChangeErrorMessage } from './share-change.js';
 import { copyShareDynamicScopes, saveDynamicScope, saveShareDynamicScopes } from './dynamic-scope.js';
 import { renderDynamicSnapshots, saveAvSnapshots } from './dynamic-snapshots.js';
 import { createAssetStore } from '../asset-store.js';
@@ -27,6 +28,40 @@ type CurrentPost = { publicationId: string; alias: string; status: 'active' | 'w
   revisionId: string | null; digest: string | null; seq: number | null; sourceUpdatedAt: number | null;
   titleImage: string | null };
 
+/**
+ * 合并历史已确认范围与本次声明范围：普通替换只能保持或追加既有确认，
+ * 不能因为本次快照没覆盖某些行列就把作者之前的确认缩回去。
+ */
+function mergeConfirmedScope(oldJson: string | null | undefined, next: DynamicScope | undefined): string | undefined {
+  // 旧客户端未采集范围时原样保留历史确认，不能当作作者撤回了确认。
+  if (next === undefined) return oldJson ?? undefined;
+  let prior: DynamicScope = [];
+  if (oldJson) {
+    try {
+      const parsed = dynamicScopeSchema.safeParse(JSON.parse(oldJson));
+      if (parsed.success) prior = parsed.data;
+    } catch {
+      // 历史记录损坏时以本次声明为准，不凭损坏数据推断更大范围。
+    }
+  }
+  const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
+  const regions = new Map(prior.map((region) => [region.blockId, region]));
+  for (const region of next) {
+    const previous = regions.get(region.blockId);
+    // 同一区域换了来源/视图身份时以作者本次显式声明的为准，不能把两套身份混在一起。
+    if (!previous || previous.kind !== region.kind || previous.sourceId !== region.sourceId ||
+        previous.viewId !== region.viewId) {
+      regions.set(region.blockId, region);
+      continue;
+    }
+    regions.set(region.blockId, { ...previous,
+      rowIds: union(previous.rowIds, region.rowIds),
+      fieldIds: union(previous.fieldIds, region.fieldIds),
+      sourceIds: union(previous.sourceIds, region.sourceIds) });
+  }
+  return JSON.stringify([...regions.values()]);
+}
+
 export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir: string,
   shareUrl: string | undefined, retention: RetentionOptions) {
   const store = createAssetStore(db, dataDir);
@@ -42,7 +77,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE base.id = ? AND p.kind = 'share' AND p.document_id = ?
-      AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
+      AND s.revoked_at IS NULL AND s.burned_at IS NULL
+      AND (s.expires_at IS NULL OR s.expires_at > ?) AND r.state = 'active'`);
   const documentShares = db.prepare(`SELECT p.id AS publicationId, '/p/' || s.short_id AS shareUrl, r.id AS revisionId,
       r.title, s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.expires_at AS expiresAt,
       s.burn_after_read AS burnAfterRead,
@@ -90,6 +126,24 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const saveShareDocument = db.prepare(`INSERT INTO share_revision_documents (revision_id, document_id, position, title, tree_path, html)
     VALUES (?, ?, ?, ?, ?, ?)`);
   const saveShareDirectoryCount = db.prepare('UPDATE revisions SET share_directory_count = ? WHERE id = ?');
+  const shareMemberRows = db.prepare(`SELECT document_id AS documentId, position, title, tree_path AS treePath, html
+    FROM share_revision_documents WHERE revision_id = ? ORDER BY position`);
+  // 部分更新生成新版本时，其他成员的资源、AV 快照和确认范围必须原样带过去。
+  const revisionAssetRows = db.prepare('SELECT asset_hash AS hash, logical_path AS path FROM revision_assets WHERE revision_id = ?');
+  const insertRevisionAsset = db.prepare('INSERT OR IGNORE INTO revision_assets (revision_id, asset_hash, logical_path) VALUES (?, ?, ?)');
+  const revisionAvSnapshots = db.prepare(`SELECT av_id AS avId, view_type AS viewType, columns_json AS columnsJson,
+    rows_json AS rowsJson FROM av_snapshots WHERE revision_id = ?`);
+  const insertRevisionAvSnapshot = db.prepare(`INSERT OR IGNORE INTO av_snapshots
+    (revision_id, av_id, view_type, columns_json, rows_json) VALUES (?, ?, ?, ?, ?)`);
+  const revisionDynamicScopes = db.prepare(`SELECT document_id AS documentId, scope_json AS scopeJson
+    FROM share_revision_dynamic_scopes WHERE revision_id = ?`);
+  const insertRevisionDynamicScope = db.prepare(`INSERT OR IGNORE INTO share_revision_dynamic_scopes
+    (revision_id, document_id, scope_json) VALUES (?, ?, ?)`);
+  // 局部更新沿用或合并确认范围时需要覆盖同一成员，不能只靠 INSERT OR IGNORE 跳过。
+  const saveDocumentScope = db.prepare(`INSERT INTO share_revision_dynamic_scopes (revision_id, document_id, scope_json)
+    VALUES (?, ?, ?) ON CONFLICT(revision_id, document_id) DO UPDATE SET scope_json = excluded.scope_json`);
+  const documentScope = db.prepare(`SELECT scope_json FROM share_revision_dynamic_scopes
+    WHERE revision_id = ? AND document_id = ?`).pluck();
   const createRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
       source_updated_at, created_at, created_by_device_id, state, plain_text, title_image)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`);
@@ -347,6 +401,171 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
           : '自动分享条件已变化，请重新核对。', now, job.id);
         return;
       }
+    }
+    if (manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION) {
+      const change = manifest.shareChange;
+      if (!change) {
+        failed.run('INVALID_MANIFEST', shareChangeErrorMessage('INVALID_MANIFEST'), now, job.id);
+        return;
+      }
+      // 提交时在事务内再核对一次；受理后链接可能被更新、撤销或焚毁。
+      const error = checkShareChange(db, job.deviceId, epoch, manifest, now);
+      if (error) {
+        failed.run(error, shareChangeErrorMessage(error), now, job.id);
+        return;
+      }
+      const doc = manifest.documents[0]!;
+      const current = getShareChangeTarget(db, change.publicationId, now);
+      if (!current || current.revisionId !== manifest.baseRevisionId) {
+        failed.run('BASE_CONFLICT', shareChangeErrorMessage('BASE_CONFLICT'), now, job.id);
+        return;
+      }
+      const { members, hasDirectory, membersComplete } = readShareMembers(db, current.revisionId,
+        current.rootDocumentId, current.title, current.directoryCount);
+      if (!membersComplete) {
+        failed.run('BASE_CONFLICT', shareChangeErrorMessage('BASE_CONFLICT'), now, job.id);
+        return;
+      }
+      const rows = shareMemberRows.all(current.revisionId) as Array<{ documentId: string; position: number;
+        title: string; treePath: string; html: string }>;
+      const htmlByDocument = new Map(rows.map((row) => [row.documentId, row.html]));
+      // 主文档以 revisions 为准，其他成员沿用当前版本的标题、路径和正文。
+      const resultMembers = members.map((member) => ({
+        documentId: member.documentId,
+        title: member.documentId === current.rootDocumentId ? current.title : member.title,
+        treePath: member.treePath as string | null,
+        html: member.documentId === current.rootDocumentId ? current.html : htmlByDocument.get(member.documentId) ?? '',
+      }));
+      if (resultMembers.some((member) => !member.html)) {
+        failed.run('BASE_CONFLICT', shareChangeErrorMessage('BASE_CONFLICT'), now, job.id);
+        return;
+      }
+      const newHtml = htmls[0]!;
+      let mainTitle = current.title;
+      let mainHtml = current.html;
+      let mainSummary = current.summary;
+      let mainSourceUpdatedAt = current.sourceUpdatedAt;
+      if (change.action === 'replace') {
+        const index = resultMembers.findIndex((member) => member.documentId === doc.documentId);
+        if (index < 0) {
+          failed.run('NOT_FOUND', shareChangeErrorMessage('NOT_FOUND'), now, job.id);
+          return;
+        }
+        resultMembers[index] = { ...resultMembers[index]!, title: doc.title, html: newHtml };
+        if (doc.documentId === current.rootDocumentId) {
+          mainTitle = doc.title;
+          mainHtml = newHtml;
+          mainSummary = doc.summary ?? null;
+          mainSourceUpdatedAt = doc.sourceUpdatedAt;
+        }
+      } else {
+        const creation = change.creation!;
+        const root = resultMembers.find((member) => member.documentId === current.rootDocumentId);
+        if (!root) {
+          failed.run('BASE_CONFLICT', shareChangeErrorMessage('BASE_CONFLICT'), now, job.id);
+          return;
+        }
+        // 旧单篇没有保存内部分布路径：能沿创建路径找到主文档时复用真实层级，
+        // 整本跟随等不经过主文档的情况退回只含自身 ID 的稳定路径，不影响成员身份。
+        if (!root.treePath) {
+          const segments = creation.treePath.split('/').filter(Boolean);
+          const rootIndex = segments.indexOf(current.rootDocumentId);
+          root.treePath = rootIndex < 0 ? `/${current.rootDocumentId}`
+            : `/${segments.slice(0, rootIndex + 1).join('/')}`;
+        }
+        // 已知 order 时按结果位置插入，主文档保持首位；缺省追加到末尾。
+        const position = creation.order === undefined ? resultMembers.length
+          : Math.min(Math.max(creation.order, 1), resultMembers.length);
+        resultMembers.splice(position, 0, { documentId: doc.documentId, title: doc.title,
+          treePath: creation.treePath, html: newHtml });
+      }
+      // 追加会把原来的单篇链接扩成目录；替换保持原形态。
+      const hasDirectoryAfter = change.action === 'append' ? true : hasDirectory;
+      const directoryCount = hasDirectoryAfter ? resultMembers.length : 0;
+      const digestMembers = (hasDirectoryAfter ? resultMembers : resultMembers.slice(0, 1)).map((member, position) => ({
+        documentId: member.documentId,
+        position,
+        title: member.title,
+        treePath: hasDirectoryAfter ? member.treePath : null,
+        html: createHash('sha256').update(member.html).digest('hex'),
+      }));
+      // 摘要覆盖结果清单、目标成员本体的资源与 AV 快照；只有这些内容完全相同才算 no-op。
+      // 动态范围单独确认，不把相同正文的补确认变成新版本。
+      const digestTarget = {
+        documentId: doc.documentId,
+        assets: doc.assets.map(({ path, hash }) => JSON.stringify([path, hash])).sort(),
+        av: doc.av.map((snapshot) => JSON.stringify([snapshot.blockId, snapshot.avId, snapshot.viewType,
+          snapshot.columns, snapshot.rows])).sort(),
+      };
+      const revisionDigest = createHash('sha256').update(JSON.stringify({
+        shareChange: { publicationId: change.publicationId, action: change.action,
+          creation: change.creation ? { at: change.creation.at, treePath: change.creation.treePath,
+            ...(change.creation.order === undefined ? {} : { order: change.creation.order }) } : null },
+        target: digestTarget,
+        members: digestMembers,
+        summary: mainSummary,
+      })).digest('hex');
+      const resultJson = JSON.stringify({ documentCount: hasDirectoryAfter ? resultMembers.length : 1,
+        hasDirectory: hasDirectoryAfter });
+      if (current.digest === revisionDigest) {
+        // 同一内容重复提交只补确认范围，不新建版本，也不改动其他成员。
+        saveShareDirectoryCount.run(directoryCount, current.revisionId);
+        if (change.action === 'replace') {
+          // 普通替换不能把历史已确认范围缩小；确认扩大后也只追加，不覆盖旧范围。
+          const merged = mergeConfirmedScope(documentScope.get(current.revisionId, doc.documentId) as string | undefined,
+            doc.dynamicScope);
+          if (merged !== undefined) saveDocumentScope.run(current.revisionId, doc.documentId, merged);
+        } else {
+          saveShareDynamicScopes(db, current.revisionId, [doc]);
+        }
+        done.run(current.publicationId, current.revisionId, resultJson, now, job.id);
+        return;
+      }
+      const revisionId = randomUUID();
+      createRevision.run(revisionId, current.publicationId, current.seq + 1, mainTitle, mainHtml, revisionDigest,
+        mainSummary, mainSourceUpdatedAt ?? manifest.sourceUpdatedAt, now, job.deviceId, null, null);
+      saveShareDirectoryCount.run(directoryCount, revisionId);
+      if (hasDirectoryAfter) {
+        for (const [position, member] of resultMembers.entries()) {
+          if (!member.treePath) throw new Error('目录成员缺少内部路径。');
+          saveShareDocument.run(revisionId, member.documentId, position, member.title, member.treePath, member.html);
+        }
+      }
+      // 保留其他成员的线上资源；被替换成员旧的引用不再带入新版本。
+      // 单篇升级成目录时旧引用都属于根文档，必须补上根 ID 前缀，后续替换根才能准确移除旧附件。
+      const upgradingToDirectory = !hasDirectory && hasDirectoryAfter;
+      for (const reference of revisionAssetRows.all(current.revisionId) as Array<{ hash: string; path: string }>) {
+        if (change.action === 'replace' &&
+            (!hasDirectory || reference.path.startsWith(`${doc.documentId}/`))) continue;
+        const path = upgradingToDirectory ? `${current.rootDocumentId}/${reference.path}` : reference.path;
+        insertRevisionAsset.run(revisionId, reference.hash, path);
+      }
+      store.addReferences(revisionId, doc.assets.map((asset) => hasDirectoryAfter
+        ? { ...asset, path: `${doc.documentId}/${asset.path}` } : asset));
+      for (const snapshot of revisionAvSnapshots.all(current.revisionId) as Array<{ avId: string; viewType: string;
+        columnsJson: string; rowsJson: string }>) {
+        // 被替换成员的 AV 快照整体换成本次清单；其他成员原样保留。
+        if (change.action === 'replace' && snapshot.avId.startsWith(`${doc.documentId}/`)) continue;
+        insertRevisionAvSnapshot.run(revisionId, snapshot.avId, snapshot.viewType, snapshot.columnsJson, snapshot.rowsJson);
+      }
+      saveAvSnapshots(db, revisionId, doc.av, doc.documentId);
+      const priorScopes = revisionDynamicScopes.all(current.revisionId) as Array<{ documentId: string; scopeJson: string }>;
+      for (const scope of priorScopes) {
+        if (change.action === 'replace' && scope.documentId === doc.documentId) continue;
+        insertRevisionDynamicScope.run(revisionId, scope.documentId, scope.scopeJson);
+      }
+      if (change.action === 'replace') {
+        // 普通替换保留历史已确认范围；人工确认的扩大也在此基础上追加，不能把旧确认缩小。
+        const merged = mergeConfirmedScope(priorScopes.find((scope) => scope.documentId === doc.documentId)?.scopeJson,
+          doc.dynamicScope);
+        if (merged !== undefined) saveDocumentScope.run(revisionId, doc.documentId, merged);
+      } else {
+        saveShareDynamicScopes(db, revisionId, [doc]);
+      }
+      supersede.run(current.revisionId);
+      switchRevision.run(revisionId, now, current.publicationId);
+      done.run(current.publicationId, revisionId, resultJson, now, job.id);
+      return;
     }
     const { documents, target, shareAccess } = manifest;
     const doc = documents.find(({ documentId }) => documentId === target.documentId);
