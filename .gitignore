@@ -14,3 +14,4 @@ backups/
 *.log
 
 .grow-me/
+.archify/
