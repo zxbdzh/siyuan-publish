@@ -3,7 +3,7 @@ import SiyuanPublish from '../src/index.js';
 import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
 import type { DocTreeTarget } from '../src/blog-root.js';
 import { appendDynamicPreview } from '../src/dynamic-preview.js';
-import { autoSharesFile } from '../src/auto-share.js';
+import { autoSharesFile, autoShareStatusFile } from '../src/auto-share.js';
 
 // 用最小宿主替身验证发布入口与 Dialog 生命周期，无需启动思源或引入 DOM 依赖。
 const host = vi.hoisted(() => {
@@ -193,7 +193,8 @@ beforeEach(() => {
       return Response.json({ code: 0, data: { records } });
     }
     if (String(url).includes('/api/device/shares/') && (options?.method ?? 'GET') === 'GET') {
-      return Response.json({ code: 0, data: { shares: documentShares } });
+      // 站点声明支持逐链接自动更新；具体分享是否开启仍按成员完整性判断。
+      return Response.json({ code: 0, data: { shares: documentShares, automaticShare: true } });
     }
     if (String(url).includes('/api/device/shares/')) {
       const status = String(url).endsWith('/restore') ? 'active' : 'revoked';
@@ -776,8 +777,12 @@ it('后台状态按固定分类码说明目录为什么没有更新', async () =
   host.petal.set('background-roots.json', [{ origin: 'https://share.example.test', deviceId: device.deviceId,
     notebookId: target.notebookId, path: '/', hpath: '/笔记' }]);
   expect(await text(target.id)).toBe(zh_CN.backgroundNoSecret);
-  host.petal.set('background-status.json', { state: 'error', code: 'FORBIDDEN' });
+  host.petal.set('background-status.json', { origin: 'https://share.example.test', deviceId: device.deviceId,
+    state: 'error', code: 'FORBIDDEN' });
   expect(await text(target.id)).toBe(zh_CN.backgroundNotAutoDevice);
+  // 旧格式缺身份的状态不能当成本机结论。
+  host.petal.set('background-status.json', { state: 'error', code: 'FORBIDDEN' });
+  expect(await text(target.id)).toBeUndefined();
   host.petal.set('background-status.json', { state: 'ready' });
   expect(await text(target.id)).toBeUndefined();
 });
@@ -864,6 +869,16 @@ function seedMembers(complete = true) {
       documentId, title: '旧文' + position, position,
       treePath: documentId === target.id ? '/' + target.id : '/' + target.id + '/' + documentId,
     })) }];
+  plugin.open({ id: target.id, notebookId: target.notebookId, title: '笔记' });
+  return host.dialogs.at(-1)!;
+}
+
+/** 已有链接支持自动更新，用于验证后台状态只在属于本机时才显示。 */
+function seedAutoShare() {
+  documentShares = [{ revisionId: '00000000-0000-4000-8000-000000000034', shareUrl: sharedUrl,
+    publicationId: '00000000-0000-4000-8000-000000000044',
+    hasDirectory: false, automaticShare: true, membersComplete: true,
+    members: [{ documentId: target.id, title: '笔记', treePath: null, position: 0 }] }];
   plugin.open({ id: target.id, notebookId: target.notebookId, title: '笔记' });
   return host.dialogs.at(-1)!;
 }
@@ -983,6 +998,39 @@ it.each(['unsupported', 'different-link', 'failed'] as const)('新建分享 %s �
     expect(panel.element.querySelector('[data-result-auto]').textContent).toContain('未能开启');
   }
   expect(host.petal.get(autoSharesFile)).toBeUndefined();
+});
+
+it.each<[string, unknown, keyof typeof zh_CN]>([
+  ['其他设备', { origin: 'https://other.example.test', deviceId: '00000000-0000-4000-8000-000000000099', failures: {} }, 'shareAutoStateOtherDevice'],
+  ['本机就绪', { origin: 'https://share.example.test', deviceId: device.deviceId, failures: {} }, 'shareAutoStateReady'],
+  ['密钥损坏', { broken: true }, 'shareAutoStateUnconfigured'],
+])('新建分享的后台状态按当前设备判定：%s', async (_name, status, key) => {
+  const panel = newSharePanel();
+  host.petal.set(autoShareStatusFile, status);
+  // 状态文件在面板打开后才写入，触发一次切换刷新重新读取。
+  panel.element.querySelector('#syp-share-target').dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-share-auto-status]').textContent)
+    .toBe(zh_CN[key]));
+});
+
+it('已有分享缺少本机后台状态时显示无法确认，不显示就绪', async () => {
+  const panel = seedAutoShare();
+  const select = panel.element.querySelector('#syp-share-target');
+  await vi.waitFor(() => expect(select.value).not.toBe(''));
+  select.dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-share-auto-status]').textContent)
+    .toBe(zh_CN.shareAutoStateUnknown));
+});
+
+it('已有分享的后台状态属于其他设备时提示重新复制配置', async () => {
+  host.petal.set(autoShareStatusFile, { origin: 'https://other.example.test',
+    deviceId: '00000000-0000-4000-8000-000000000099', failures: {} });
+  const panel = seedAutoShare();
+  const select = panel.element.querySelector('#syp-share-target');
+  await vi.waitFor(() => expect(select.value).not.toBe(''));
+  select.dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-share-auto-status]').textContent)
+    .toBe(zh_CN.shareAutoStateOtherDevice));
 });
 
 it('另建链接的勾选不会沿用已有分享的开启状态', async () => {

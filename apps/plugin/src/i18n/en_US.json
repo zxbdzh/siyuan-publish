@@ -337,5 +337,7 @@
   "shareAutoStateOff": "Auto-update is off",
   "shareAutoStateOn": "On: saves update this share automatically",
   "shareAutoStateReady": "Ready: starts after this share is published",
-  "configHelpSummaryDone": "View setup steps"
+  "configHelpSummaryDone": "View setup steps",
+  "shareAutoStateOtherDevice": "The background secret belongs to another device. Copy the config for this device again.",
+  "shareAutoStateUnknown": "Background update status cannot be confirmed"
 }

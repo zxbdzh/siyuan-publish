@@ -337,5 +337,7 @@
   "shareAutoStateOff": "未开启自动更新",
   "shareAutoStateOn": "已开启，保存后自动更新",
   "shareAutoStateReady": "后台配置就绪，发布成功后生效",
-  "configHelpSummaryDone": "查看配置步骤"
+  "configHelpSummaryDone": "查看配置步骤",
+  "shareAutoStateOtherDevice": "后台配置属于其他设备，请重新复制当前设备的配置",
+  "shareAutoStateUnknown": "无法确认后台更新状态"
 }

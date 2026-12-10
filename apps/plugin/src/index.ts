@@ -6,6 +6,7 @@ import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, fetchDrafts, scanBlogTree } from './blog-tree.js';
 import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
+import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { PublishSite, SiteError, type Device, type DocumentShare, type Pairing, type PublishRecord } from './site.js';
 import { exportDocument, exportSelectedShareDocuments, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
@@ -371,8 +372,10 @@ export default class SiyuanPublish extends Plugin {
       { origin?: unknown; deviceId?: unknown; state?: unknown; code?: unknown;
         documents?: { id: string; notebookId: string; path: string; title: string; code: string }[] } | undefined;
     if (!data || typeof data !== 'object') return undefined;
+    if (data.state === 'no-secret') return this.t('backgroundNoSecret');
     const { origin, device } = this.session.current;
-    if (data.origin !== undefined && (data.origin !== origin || data.deviceId !== device?.deviceId)) return undefined;
+    // 只有完整匹配当前站点与设备的状态才可信；旧格式缺身份不能当成本机结论。
+    if (!origin || !device || data.origin !== origin || data.deviceId !== device.deviceId) return undefined;
     if (Array.isArray(data.documents)) {
       const root = await resolvePublishRoot(target, this.transport);
       const pending = data.documents.filter((entry) => entry.notebookId === target.notebookId &&
@@ -380,7 +383,6 @@ export default class SiyuanPublish extends Plugin {
       if (pending.length) return pending.map((entry) => `${entry.title}：${this.t(entry.code === 'DYNAMIC_UNSUPPORTED'
         ? 'dynamicSnapshotUnsupported' : 'backgroundScopeExpanded')}`).join('\n');
     }
-    if (data.state === 'no-secret') return this.t('backgroundNoSecret');
     if (data.state !== 'error') return undefined;
     // 服务端只回固定分类码，这里逐类翻译成作者可读的原因。
     switch (data.code) {
@@ -1230,11 +1232,13 @@ export default class SiyuanPublish extends Plugin {
       autoGroup.hidden = true;
       autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = true;
       if (!alive()) return;
-      // 内核状态文件是密钥是否可用的唯一依据；从未确认时按未配置处理，便于首次引导。
-      const status = await this.loadData(autoShareStatusFile).catch(() => undefined) as
-        { noSecret?: boolean; origin?: string; deviceId?: string; failures?: Record<string, string> } | undefined;
+      // 内核状态文件是密钥是否可用的唯一依据；只有当前站点+设备的记录才算数。
+      const status = await this.loadData(autoShareStatusFile).catch(() => undefined);
       if (!alive() || request !== shareAutoRequest) return;
-      const secretReady = status !== undefined && status.noSecret !== true;
+      const { origin: currentOrigin, device: currentDevice } = this.session.current;
+      const shareStatus = readShareStatus(status, currentOrigin && currentDevice
+        ? { origin: currentOrigin, deviceId: currentDevice.deviceId } : undefined);
+      const secretReady = shareStatus.kind === 'ready';
       // 分组只在确有开关可操作时出现；按钮和说明只在未配置密钥时展开，避免日常一直占位。
       const showGroup = () => { autoGroup.hidden = false; };
       const setConfigHelp = (needed: boolean) => {
@@ -1248,8 +1252,9 @@ export default class SiyuanPublish extends Plugin {
         copyBackground.hidden = false;
         autoShare.checked = newShareAuto;
         autoShare.disabled = this.busy;
-        // 状态行只留一句结论，配置步骤在 details 里按需展开。
-        autoShareStatus.textContent = this.t(secretReady ? 'shareAutoStateReady' : 'shareAutoStateUnconfigured');
+        // 新建时状态缺失按首次使用引导；只有明确属于本机的 ready 才说“就绪”。
+        autoShareStatus.textContent = this.t(secretReady ? 'shareAutoStateReady' :
+          shareStatus.kind === 'other-device' ? 'shareAutoStateOtherDevice' : 'shareAutoStateUnconfigured');
         setConfigHelp(!secretReady);
         return;
       }
@@ -1268,10 +1273,14 @@ export default class SiyuanPublish extends Plugin {
       autoShare.disabled = this.busy || shareAutoBusy || (!share.membersComplete && !autoShare.checked);
       autoShareStatus.hidden = autoShareRow.hidden;
       copyBackground.hidden = autoShareRow.hidden;
-      // 密钥是否已配置以内核状态为准；已配置时收起配置步骤，只保留一行状态。
-      setConfigHelp(!secretReady);
-      const code = status?.origin === entry.origin && status.deviceId === entry.deviceId ? status.failures?.[entry.publicationId] : undefined;
-      autoShareStatus.textContent = this.t(!secretReady ? 'shareAutoStateUnconfigured' : !autoShare.checked ? 'shareAutoStateOff' : code ?
+      // 已配置只需步骤可查；未配置或身份不符时展开引导。
+      setConfigHelp(shareStatus.kind === 'unconfigured' || shareStatus.kind === 'other-device');
+      const code = shareStatus.kind === 'ready' ? shareStatus.failures[entry.publicationId] : undefined;
+      autoShareStatus.textContent = this.t(
+        shareStatus.kind === 'unconfigured' ? 'shareAutoStateUnconfigured' :
+        shareStatus.kind === 'other-device' ? 'shareAutoStateOtherDevice' :
+        shareStatus.kind === 'unknown' ? 'shareAutoStateUnknown' :
+        !autoShare.checked ? 'shareAutoStateOff' : code ?
         (code === 'DYNAMIC_SCOPE_EXPANDED' ? 'backgroundScopeExpanded' : code === 'DYNAMIC_UNSUPPORTED' ? 'dynamicSnapshotUnsupported' :
         code === 'SHARE_MEMBERS_CHANGED' || code === 'BASE_CONFLICT' ? 'shareAutoReview' :
         code === 'SHARE_INACTIVE' || code === 'NOT_FOUND' ? 'shareUpdateUnavailable' :

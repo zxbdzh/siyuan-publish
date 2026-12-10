@@ -107,18 +107,22 @@ siyuan.plugin.lifecycle.onrunning = () => {
     if (!Array.isArray(stored) || !stored.length) return;
     const value = siyuan.secrets.resolve(secret);
     if (!value || value === secret) {
-      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ noSecret: true })).catch(() => undefined);
+      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ noSecret: true, at: Date.now() })).catch(() => undefined);
       return;
     }
     let config: { origin?: unknown; deviceId?: unknown; deviceToken?: unknown } | null;
     try {
       config = JSON.parse(value);
     } catch {
-      // secret 内容损坏时静默跳过，避免保存事件被后台任务打断。
+      // 密钥内容损坏时无法确认属于哪台设备；写明确状态，前端按未知处理而不是沿用旧的就绪。
+      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ broken: true, at: Date.now() })).catch(() => undefined);
       return;
     }
     if (typeof config?.origin !== 'string' || typeof config.deviceId !== 'string' || !uuidPattern.test(config.deviceId) ||
-        typeof config.deviceToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.deviceToken)) return;
+        typeof config.deviceToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.deviceToken)) {
+      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ broken: true, at: Date.now() })).catch(() => undefined);
+      return;
+    }
     const { origin, deviceId, deviceToken } = config;
     const entries = readAutoShares(stored, origin, deviceId);
     if (!entries.length) return;
