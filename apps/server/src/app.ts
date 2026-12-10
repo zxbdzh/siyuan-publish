@@ -26,6 +26,7 @@ import { registerShareRoutes } from './http/shares.js';
 import { registerStaticRoutes } from './http/static.js';
 import { registerVisitRoutes } from './http/visits.js';
 import { registerShareJobs } from './publish/share-jobs.js';
+import { cleanupExpiredBurns } from './publish/burn.js';
 import { createCommentNotifier } from './notifications/comment-notifier.js';
 import { createEmailCrypto } from './notifications/email.js';
 import { createSmtpMailer, type Mailer } from './notifications/mailer.js';
@@ -44,6 +45,8 @@ export type BuildAppOptions = {
   mailer?: Mailer;
   /** 生产进程启动每日备份检查；测试默认不启动定时器。 */
   startBackupScheduler?: boolean;
+  /** 生产入口开启焚毁内容启动补清与周期清理；测试默认关闭。 */
+  startBurnCleanupScheduler?: boolean;
   logger?: FastifyServerOptions['logger'];
   /** 生产环境传入 pino 实例；Fastify 5 要求实例走 loggerInstance，而不是 logger。 */
   loggerInstance?: FastifyServerOptions['loggerInstance'];
@@ -135,6 +138,31 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     }
   }
   registerBackupRoutes(app, options.db, authorAuth, { services: backupServices });
+  if (options.startBurnCleanupScheduler && !options.config.restoreMode) {
+    let run: Promise<void> = Promise.resolve();
+    let cleaning = false;
+    const sweep = () => {
+      if (cleaning) return run;
+      cleaning = true;
+      run = cleanupExpiredBurns(options.db, options.config.dataDir, Date.now(), (_error, publicationId) =>
+        app.log.error({ publicationId, code: 'BURN_CLEANUP_FAILED' }, '焚毁内容清理失败'))
+        .then(() => undefined)
+        .catch(() => { app.log.error({ code: 'BURN_CLEANUP_FAILED' }, '焚毁内容清理失败'); })
+        .finally(() => { cleaning = false; });
+      return run;
+    };
+    // 启动先补清，之后定期重试；关闭时等待在途清理再关数据库。
+    let timer: ReturnType<typeof setInterval> | undefined;
+    app.addHook('onReady', async () => {
+      await sweep();
+      timer = setInterval(() => { void sweep(); }, 10 * 60 * 1000);
+      timer.unref();
+    });
+    app.addHook('onClose', async () => {
+      if (timer) clearInterval(timer);
+      await run;
+    });
+  }
   if (options.startBackupScheduler && backupServices.local && !options.config.restoreMode) {
     const service = backupServices.local;
     const run = () => { void service.runScheduled(undefined, (error) => app.log.error({ err: error }, '定时备份失败')); };

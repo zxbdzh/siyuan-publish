@@ -6,13 +6,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
 import type { Config } from '../config.js';
-import { BURN_SESSION_MS, cleanupBurnedShare, cleanupExpiredBurns } from '../publish/burn.js';
+import { BURN_SESSION_MS } from '../publish/burn.js';
 import { removeSearchIndex } from '../search/index.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { escapeHtml, renderArticlePage } from '../render/article-page.js';
 import { generatedCover } from '../render/share-image.js';
 import { contentSecurityPolicy } from '../render/page-security.js';
 import type { StaticManifest } from '../static-assets.js';
+import { loadOrCreateBurnSessionKey } from '../share-session-key.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
 import { hashSharePassword, matchesSharePassword } from './publish-upload.js';
 import { createRateLimit } from './rate-limit.js';
@@ -74,8 +75,8 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
     WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
   const signingKey = randomBytes(32);
-  // 上次进程中断时可能留下已过阅读窗口的焚毁内容，启动时补清。
-  cleanupExpiredBurns(db, dataDir);
+  // 焚毁阅读窗口跨服务重启仍有效；与密码会话的进程密钥分开，避免延长密码解锁期限。
+  const burnSigningKey = loadOrCreateBurnSessionKey(dataDir);
   const visitorLimit = createRateLimit(10, 60_000);
   const linkLimit = createRateLimit(60, 60_000);
   let verifying = 0;
@@ -94,6 +95,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     return timingSafeEqual(sign(shortId, share.passwordHash, Number(match[1])), Buffer.from(match[2]!, 'base64url'));
   }
   // 焚毁会话：cookie 绑定这次焚毁的时间戳，窗口内可继续翻多篇目录，窗口结束一律拦下。
+  // 独立持久密钥只签焚毁会话；密码分享仍用每进程签名密钥，不跨重启延长解锁。
+  const burnSign = (shortId: string, burnedAt: number, expiry: number) => createHmac('sha256', burnSigningKey)
+    .update(JSON.stringify([shortId, `burn:${burnedAt}`, expiry])).digest();
   function burnSessionValid(request: FastifyRequest, shortId: string, burnedAt: number): boolean {
     const expiry = burnedAt + BURN_SESSION_MS;
     if (expiry <= Date.now()) return false;
@@ -101,7 +105,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     const cookies = request.headers.cookie?.split(';').map((part) => part.trim()).filter((part) => part.startsWith(prefix));
     const match = cookies?.length === 1 ? /^(\d{10,13})\.([\w-]{43})$/.exec(cookies[0]!.slice(prefix.length)) : null;
     if (!match || Number(match[1]) !== expiry) return false;
-    return timingSafeEqual(sign(shortId, `burn:${burnedAt}`, expiry), Buffer.from(match[2]!, 'base64url'));
+    return timingSafeEqual(burnSign(shortId, burnedAt, expiry), Buffer.from(match[2]!, 'base64url'));
   }
   // 博客文章公开，只要资源仍被某篇在线文章当作当前版本引用就允许匿名读取。
   const findPostAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
@@ -115,8 +119,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
     WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
   const revoke = db.prepare('UPDATE shares SET revoked_at = COALESCE(revoked_at, ?) WHERE publication_id = ?');
-  // 只有第一次确认写入焚毁时间；重复提交不会把计时窗口往后推。
-  const burnShareNow = db.prepare('UPDATE shares SET burned_at = COALESCE(burned_at, ?) WHERE short_id = ?');
+  // 条件更新让同时确认的浏览器只有一个能成为首读者。
+  const burnShareNow = db.prepare(`UPDATE shares SET burned_at = ? WHERE short_id = ? AND burned_at IS NULL
+    AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`);
   const changePassword = db.prepare(`UPDATE shares SET visibility = 'password', password_hash = ?
     WHERE publication_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`);
   const sharePath = (shortId: string) => `/p/${shortId}`;
@@ -154,9 +159,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     const destination = docId.success ? `<input type="hidden" name="doc" value="${docId.data}">` : '';
     privateResponse(reply).type('text/html; charset=utf-8')
       .header('content-security-policy', contentSecurityPolicy(nonce).replace("form-action 'none'", "form-action 'self'"));
-    return reply.send(renderArticlePage({ ...page, title: '这份分享只能看一次', html: null, nonce,
+    return reply.send(renderArticlePage({ ...page, title: '这份分享只能打开一次', html: null, nonce,
       trackVisits: false, homeHref, shareUnlock: `<form method="post" action="${sharePath(shortId)}/burn">
-      <p id="share-burn-message">确认后正文立刻打开，这条链接随即用掉，之后不能再次打开。</p>
+      <p id="share-burn-message">确认后正文立即打开。此后的 12 小时内，你可以在当前浏览器继续阅读、翻页和取附件；其他浏览器无法访问。窗口结束后，本站会清理这条分享的历史正文与附件（整站备份中可能仍有副本）。</p>
       <button type="submit">查看并焚毁</button>${destination}</form>`,
     }));
   }
@@ -166,7 +171,8 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     const nonce = randomBytes(16).toString('base64');
     privateResponse(reply).type('text/html; charset=utf-8').header('content-security-policy', contentSecurityPolicy(nonce));
     return reply.code(410).send(renderArticlePage({ ...page, title: '这份分享已被查看并焚毁', html: null, nonce,
-      trackVisits: false, homeHref, unavailableText: '它只能被打开一次。需要再看，请让分享者重新发送。' }));
+      trackVisits: false, homeHref,
+      unavailableText: '这条分享已被读者打开，阅读窗口已结束或不属于此浏览器。内容已从本站清理；需要再看，请让分享者重新发送。' }));
   }
 
   app.get<{ Params: { shortId: string }; Querystring: { doc?: unknown } }>('/p/:shortId', async (request, reply) => {
@@ -178,7 +184,6 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     if (share?.burnAfterRead === 1 && share.burnedAt === null) return burnConfirmPage(reply, shortId, requested);
     // 已焚毁：只放行发起焚毁的那个浏览器会话；窗口结束后顺手补清正文与附件。
     if (share && share.burnedAt !== null && !burnSessionValid(request, shortId, share.burnedAt)) {
-      if (Date.now() - share.burnedAt >= BURN_SESSION_MS) void cleanupBurnedShare(db, dataDir, share.publicationId);
       return burnedPage(reply);
     }
     const selected = !share || share.revisionId === null ? undefined
@@ -269,13 +274,16 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       if (request.headers['sec-fetch-site'] === 'cross-site') return reply.code(403).send('请从分享页确认');
       const params = typeof request.body === 'string' ? new URLSearchParams(request.body) : new URLSearchParams();
       const docId = documentIdSchema.safeParse(params.get('doc'));
-      burnShareNow.run(Date.now(), shortId);
+      const now = Date.now();
+      if (share.burnedAt !== null && !burnSessionValid(request, shortId, share.burnedAt)) return burnedPage(reply);
+      const claimed = share.burnedAt === null && burnShareNow.run(now, shortId, now).changes === 1;
       const burned = findShare(shortId);
       if (!burned?.burnedAt) return reply.code(404).send('分享不可用');
-      // 搜索索引与焚毁同时失效，不影响读者正在加载的附件。
-      removeSearchIndex(db, burned.publicationId);
+      // 只有原子认领成功的首位浏览器能建立会话；重复提交必须携带已有会话。
+      if (!claimed && !burnSessionValid(request, shortId, burned.burnedAt)) return burnedPage(reply);
+      if (claimed) removeSearchIndex(db, burned.publicationId);
       const expiry = burned.burnedAt + BURN_SESSION_MS;
-      const value = `${expiry}.${sign(shortId, `burn:${burned.burnedAt}`, expiry).toString('base64url')}`;
+      const value = `${expiry}.${burnSign(shortId, burned.burnedAt, expiry).toString('base64url')}`;
       return reply.header('set-cookie', `${burnCookieName(shortId)}=${value}; Path=/; HttpOnly; SameSite=Lax; Secure`)
         .redirect(docId.success ? documentPath(shortId, docId.data) : sharePath(shortId), 303);
     });
@@ -290,8 +298,11 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       if (!sha256HexSchema.safeParse(hash).success) return missing();
       // 带分享凭据的请求只按该分享授权，不能降级为博客公开附件或作者预览。
       const owner = typeof share === 'string' ? findShare(share) : undefined;
+      const burnAllowed = owner?.burnedAt === null || (!!owner && owner.burnedAt !== null &&
+        burnSessionValid(request, share as string, owner.burnedAt));
       const asset = share !== undefined
-        ? typeof share === 'string' && owner && mayRead(request, share, owner) ? findAsset.get(owner.revisionId, hash) : undefined
+        ? typeof share === 'string' && owner && mayRead(request, share, owner) && burnAllowed
+          ? findAsset.get(owner.revisionId, hash) : undefined
         : preview !== undefined
           ? typeof preview === 'string' && /^[0-9a-f-]{36}$/.test(preview) && authorAuth.getAuthor(request)
             ? findRevisionAsset.get(preview, hash) : undefined

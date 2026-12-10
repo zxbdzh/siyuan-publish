@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { createBackupKey } from '../src/backup/crypto.js';
+import { createBackupKey, decryptBlock } from '../src/backup/crypto.js';
 import { createBackupService } from '../src/backup/snapshot.js';
 import { createLocalTarget } from '../src/backup/targets.js';
 import type { Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
 import { hashToken, randomToken } from '../src/http/auth-tokens.js';
+import { burnSessionKeyFile } from '../src/share-session-key.js';
 
 const origin = 'https://publish.example.test';
 const backupKey = 'test-backup-key-0123456789';
@@ -97,6 +98,29 @@ it('创建加密备份，清单和块都写入本地目录', async () => {
     .not.toContain('version');
 });
 
+it('备份加密携带焚毁签名密钥，恢复后仍是同一份', async () => {
+  const snapshot = (await asAuthor('/api/backups', 'POST', { target: 'local' })).json().data;
+  const key = await readFile(join(dataDir, burnSessionKeyFile));
+  expect(key).toHaveLength(32);
+  // 清单只记录密钥块的哈希，密钥本体和其他块一样加密存放。
+  const manifest = JSON.parse(decryptBlock(createBackupKey(backupKey),
+    await readFile(join(dataDir, 'backups', 'snapshots', `${snapshot.id}.json`))).toString('utf8'));
+  expect(manifest.burnSessionKey).toMatch(/^[0-9a-f]{64}$/);
+  expect(decryptBlock(createBackupKey(backupKey),
+    await readFile(join(dataDir, 'backups', 'blocks', manifest.burnSessionKey)))).toEqual(key);
+
+  const restoreDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-restore-key-'));
+  try {
+    await localService().restore(snapshot.id, restoreDir);
+    expect(await readFile(join(restoreDir, burnSessionKeyFile))).toEqual(key);
+    if (process.platform !== 'win32') {
+      expect((await stat(join(restoreDir, burnSessionKeyFile))).mode & 0o777).toBe(0o600);
+    }
+  } finally {
+    await rm(restoreDir, { recursive: true, force: true });
+  }
+});
+
 it('内容寻址去重：没有变化时再次备份只新增少量块', async () => {
   await asAuthor('/api/backups', 'POST', { target: 'local' });
   const before = (await readdir(join(dataDir, 'backups', 'blocks'))).length;
@@ -141,6 +165,8 @@ it('按保留份数清理最早的恢复点，剩余恢复点仍可恢复', asyn
   const restoreDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-restore-'));
   try {
     await localService().restore(ids[2]!, restoreDir);
+    // 最新恢复点仍能拿回焚毁签名密钥，说明清理孤儿块时保留了清单引用的密钥块。
+    expect(await readFile(join(restoreDir, burnSessionKeyFile))).toEqual(await readFile(join(dataDir, burnSessionKeyFile)));
     const restored = await openDatabase(restoreDir);
     try {
       expect(restored.prepare('SELECT COUNT(*) FROM comments').pluck().get()).toBe(0);

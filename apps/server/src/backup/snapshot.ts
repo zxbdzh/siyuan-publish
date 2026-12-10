@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AppDatabase } from '../db.js';
+import { burnSessionKeyFile, loadOrCreateBurnSessionKey } from '../share-session-key.js';
 import { blockHash, decryptBlock, encryptBlock } from './crypto.js';
 import type { BackupTarget } from './targets.js';
 
@@ -30,6 +31,8 @@ type BackupManifest = {
   database: string[];
   assets: Array<{ hash: string; storageKey: string }>;
   staticManifest: string | null;
+  /** 焚毁签名密钥块的哈希；旧备份没有该字段，恢复时保持缺失。 */
+  burnSessionKey?: string | null;
 };
 
 export class BackupBusyError extends Error {}
@@ -101,6 +104,8 @@ export function createBackupService(options: BackupServiceOptions) {
         for (const hash of manifest.database) referenced.add(hash);
         for (const asset of manifest.assets) referenced.add(asset.hash);
         if (manifest.staticManifest) referenced.add(manifest.staticManifest);
+        // 恢复点引用的签名密钥块也必须保留，否则恢复后旧焚毁会话无法校验。
+        if (manifest.burnSessionKey) referenced.add(manifest.burnSessionKey);
       }
       for (const stored of await target.list('blocks/')) {
         if (!referenced.has(stored.slice('blocks/'.length))) await target.delete(stored);
@@ -138,7 +143,10 @@ export function createBackupService(options: BackupServiceOptions) {
       let staticManifest: string | null = null;
       const staticPath = join(dataDir, 'static', 'manifest.json');
       if (existsSync(staticPath)) staticManifest = await writeBlock(await readFile(staticPath), written, sizes);
-      const manifest: BackupManifest = { version: 1, id, createdAt, database: blocks, assets, staticManifest };
+      // 密钥按原始 32 字节入块，和其他内容一样加密；跨重启的焚毁会话靠它恢复。
+      const burnSessionKey = await writeBlock(loadOrCreateBurnSessionKey(dataDir), written, sizes);
+      const manifest: BackupManifest = { version: 1, id, createdAt, database: blocks, assets, staticManifest,
+        burnSessionKey };
       await target.put(manifestKey(id), encryptBlock(key, Buffer.from(JSON.stringify(manifest), 'utf8')));
       const size = [...sizes.values()].reduce((total, length) => total + length, 0);
       complete.run(size, written.size, id);
@@ -215,6 +223,16 @@ export async function restoreSnapshot(options: { target: BackupTarget; key: Buff
     const destination = join(restoreDir, 'static', 'manifest.json');
     await mkdir(join(restoreDir, 'static'), { recursive: true });
     await writeFile(destination, data);
+  }
+  // 旧备份没有密钥字段：静默跳过，恢复出的实例首次启动时会生成新密钥，旧焚毁 cookie 随之失效。
+  if (manifest.burnSessionKey) {
+    const data = decryptBlock(key, await target.get(blockKey(manifest.burnSessionKey)));
+    if (blockHash(data) !== manifest.burnSessionKey) throw new Error(`备份块校验失败：${manifest.burnSessionKey}`);
+    if (data.length !== 32) throw new Error('备份中的焚毁签名密钥无效。');
+    // 目标文件名固定为白名单项，不采用清单里的路径；密钥只给当前用户读写。
+    const destination = join(restoreDir, burnSessionKeyFile);
+    await writeFile(destination, data, { mode: 0o600 });
+    if (process.platform !== 'win32') await chmod(destination, 0o600);
   }
   return { id: snapshotId, createdAt: manifest.createdAt, databaseSize: databaseSize(parts), assets: manifest.assets.length };
 }

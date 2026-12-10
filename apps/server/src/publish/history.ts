@@ -77,6 +77,10 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
   function restoreOne(revisionId: string) {
     const target = getRevision.get(revisionId) as RevisionRow | undefined;
     if (!target) return { status: 'missing' as const };
+    // 焚毁是永久停用该分享，检查必须先于“当前版本”短路。
+    if (target.kind === 'share' && db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(target.publicationId) !== null) {
+      return { status: 'burned' as const, publicationId: target.publicationId };
+    }
     if (target.currentRevisionId === revisionId) return { status: 'current' as const, publicationId: target.publicationId };
     const now = Date.now();
     const newId = randomUUID();
@@ -128,6 +132,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     if (result.status === 'current') {
       return fail(request, reply, 409, 'ALREADY_CURRENT', '这个版本已经是当前版本。');
     }
+    if (result.status === 'burned') return fail(request, reply, 409, 'SHARE_BURNED', '焚毁后的分享不能恢复。');
     return { code: 0, message: '', data: { publicationId: result.publicationId, revisionId: result.revisionId },
       requestId: request.id };
   });
@@ -154,6 +159,14 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     if (!authorAuth.getAuthor(request)) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录后预览。');
     const target = getRevision.get(request.params.revisionId) as RevisionRow | undefined;
     if (!target) return fail(request, reply, 404, 'NOT_FOUND', '找不到该历史版本。');
+    if (target.kind === 'share' && db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(target.publicationId) !== null) {
+      const burnedNonce = randomBytes(16).toString('base64');
+      return reply.code(410).type('text/html; charset=utf-8')
+        .header('content-security-policy', contentSecurityPolicy(burnedNonce)).send(renderArticlePage({
+          ...page, nonce: burnedNonce, title: '这份分享已焚毁', html: null, showSiteName: true, trackVisits: false,
+          unavailableText: '此分享的历史内容已按阅读后即焚设置清理。整站备份中可能仍保留备份副本。',
+        }));
+    }
     const nonce = randomBytes(16).toString('base64');
     const body = prepareArticleHtml(withPreviewAssets(target.html, target.id));
     return reply.header('content-security-policy', contentSecurityPolicy(nonce)).type('text/html; charset=utf-8')

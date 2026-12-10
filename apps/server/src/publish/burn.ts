@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { AppDatabase } from '../db.js';
 import { removeSearchIndex } from '../search/index.js';
 
+const MAX_BURN_CLEANUPS_PER_RUN = 100;
+
 /**
  * 焚毁后的阅读窗口：读者可在同一个浏览器会话里把多篇目录翻完，
  * 窗口结束后才真正清掉正文与附件，避免正在读的页面变成破图。
@@ -27,7 +29,10 @@ export async function cleanupBurnedShare(db: AppDatabase, dataDir: string, publi
     db.prepare(`UPDATE publish_jobs SET revision_id = NULL WHERE revision_id IN (${marks})`).run(...ids);
     // 版本行保留：publications.current_revision_id 有外键。状态改成 withdrawn 让阅读、更新、
     // 历史预览一并失效，正文和摘要清空后站内不再有可读内容。
-    db.prepare("UPDATE revisions SET html = '', summary = NULL, state = 'withdrawn' WHERE publication_id = ?")
+    db.prepare(`DELETE FROM share_revision_dynamic_scopes WHERE revision_id IN (${marks})`).run(...ids);
+    // 可读正文派生列全清，保留标题以便作者的已发布列表识别焚毁记录。
+    db.prepare(`UPDATE revisions SET html = '', summary = NULL, plain_text = NULL, auto_summary = NULL,
+      title_image = NULL, dynamic_scope_json = NULL, state = 'withdrawn' WHERE publication_id = ?`)
       .run(publicationId);
     removeSearchIndex(db, publicationId);
   })();
@@ -43,8 +48,20 @@ export async function cleanupBurnedShare(db: AppDatabase, dataDir: string, publi
 }
 
 /** 启动时补清上次中断遗留的焚毁内容；仍在阅读窗口内的分享不动。 */
-export function cleanupExpiredBurns(db: AppDatabase, dataDir: string, now = Date.now()) {
+export async function cleanupExpiredBurns(db: AppDatabase, dataDir: string, now = Date.now(),
+  onError: (error: unknown, publicationId: string) => void = () => undefined): Promise<number> {
   const rows = db.prepare(`SELECT p.id AS publicationId FROM publications p JOIN shares s ON s.publication_id = p.id
-    WHERE s.burned_at IS NOT NULL AND s.burned_at <= ?`).all(now - BURN_SESSION_MS) as Array<{ publicationId: string }>;
-  for (const row of rows) void cleanupBurnedShare(db, dataDir, row.publicationId);
+    WHERE s.burned_at IS NOT NULL AND s.burned_at <= ? ORDER BY s.burned_at LIMIT ?`)
+    .all(now - BURN_SESSION_MS, MAX_BURN_CLEANUPS_PER_RUN) as Array<{ publicationId: string }>;
+  let cleaned = 0;
+  for (const row of rows) {
+    try {
+      await cleanupBurnedShare(db, dataDir, row.publicationId);
+      cleaned++;
+    } catch (error) {
+      // 单条附件清理失败不阻塞其他分享，下轮周期会重试；只记录对象 ID 和错误。
+      onError(error, row.publicationId);
+    }
+  }
+  return cleaned;
 }

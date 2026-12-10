@@ -27,7 +27,9 @@ const bodies: Record<string, Buffer> = {
 let dataDir: string;
 let app: ReturnType<typeof buildApp>;
 let db: AppDatabase;
+let config: Config;
 let authorDevice: ReturnType<typeof addDevice>;
+let authorCookie: string;
 
 function addDevice() {
   const id = randomUUID();
@@ -117,7 +119,7 @@ async function confirmBurn(path: string, doc?: string) {
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-burn-'));
   db = await openDatabase(dataDir);
-  const config: Config = {
+  config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
     siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
   };
@@ -125,6 +127,12 @@ beforeEach(async () => {
   expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
     setupToken: 'fixture-setup', githubLogin: 'author',
   } })).statusCode).toBe(303);
+  db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '42', 'author', ?)")
+    .run(Date.now());
+  const authorToken = randomToken();
+  db.prepare('INSERT INTO admin_sessions (id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
+    .run(randomUUID(), hashToken(authorToken), Date.now(), Date.now() + 60_000, Date.now());
+  authorCookie = `__Host-siyuan-session=${authorToken}`;
   authorDevice = addDevice();
 });
 
@@ -147,8 +155,29 @@ it('确认之前只给说明页，点过之后才看到正文', async () => {
   const page = await app.inject({ url: path, headers: { cookie } });
   expect(page.statusCode).toBe(200);
   expect(page.body).toContain('只能看一次的合成正文');
+  const assetHash = digest(png);
+  const assetUrl = `/assets/${assetHash}/pixel.png?share=${encodeURIComponent(path.split('/').at(-1)!)}`;
+  expect((await app.inject({ url: assetUrl, headers: { cookie } })).statusCode).toBe(200);
+  expect((await app.inject(assetUrl)).statusCode).toBe(404);
   expect(db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(publicationId))
     .toEqual(expect.any(Number));
+});
+
+it('首次确认后，同链接的第二个浏览器不能再次领取焚毁会话', async () => {
+  const { path, publicationId } = await publishShare({ visibility: 'link', burnAfterRead: true });
+  const firstCookie = await confirmBurn(path);
+  const burnedAt = db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(publicationId);
+
+  // 第二个浏览器只拿到原链接；再次提交确认不能领取同一窗口的 cookie。
+  const repeated = await app.inject({ method: 'POST', url: `${path}/burn`,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: '' });
+  expect(repeated.statusCode).toBe(410);
+  expect(repeated.headers['set-cookie']).toBeUndefined();
+  expect(db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(publicationId)).toBe(burnedAt);
+
+  const firstReader = await app.inject({ url: path, headers: { cookie: firstCookie } });
+  expect(firstReader.statusCode).toBe(200);
+  expect(firstReader.body).toContain('只能看一次的合成正文');
 });
 
 it('换个浏览器再点旧链接，看到的是已焚毁页而不是通用失效页', async () => {
@@ -187,6 +216,51 @@ it('子子文档也在同一会话里可读，目录深度按层级累加', asyn
   const stranger = await app.inject(`${path}?doc=${grandId}`);
   expect(stranger.statusCode).toBe(410);
   expect(stranger.body).not.toContain('目录里的第三篇');
+});
+
+it('清理后分享历史不可预览或恢复，正文派生数据与动态范围一并清除', async () => {
+  const { path, publicationId, revisionId } = await publishShare({ visibility: 'link', burnAfterRead: true });
+  await confirmBurn(path);
+  const share = db.prepare('SELECT short_id AS shortId FROM shares WHERE publication_id = ?').get(publicationId) as
+    { shortId: string };
+  const scope = JSON.stringify([{ documentId, scope: 'doc' }]);
+  db.prepare('UPDATE revisions SET plain_text = ?, auto_summary = ?, dynamic_scope_json = ?, title_image = ? WHERE id = ?')
+    .run('纯文本副本', '自动摘要副本', scope, 'title-image-secret', revisionId);
+  db.prepare('INSERT INTO share_revision_dynamic_scopes (revision_id, document_id, scope_json) VALUES (?, ?, ?)')
+    .run(revisionId, documentId, scope);
+
+  const restoreBeforeCleanup = await app.inject({ method: 'POST', url: `/api/history/${revisionId}/restore`,
+    headers: { cookie: authorCookie, origin: 'https://publish.example.test', 'content-type': 'application/json' }, payload: {} });
+  expect(restoreBeforeCleanup.statusCode).toBe(409);
+  expect(restoreBeforeCleanup.json().code).toBe('SHARE_BURNED');
+
+  db.prepare('UPDATE shares SET burned_at = ? WHERE publication_id = ?')
+    .run(Date.now() - BURN_SESSION_MS - 1_000, publicationId);
+  await cleanupExpiredBurns(db, dataDir);
+
+  const row = db.prepare(`SELECT title, html, summary, plain_text AS plainText, auto_summary AS autoSummary,
+      dynamic_scope_json AS dynamicScope, title_image AS titleImage, state FROM revisions WHERE id = ?`).get(revisionId) as
+    { title: string; html: string; summary: string | null; plainText: string | null; autoSummary: string | null;
+      dynamicScope: string | null; titleImage: string | null; state: string };
+  expect(row).toMatchObject({ title: '合成文档', html: '', summary: null, plainText: null, autoSummary: null,
+    dynamicScope: null, titleImage: null, state: 'withdrawn' });
+  expect(db.prepare('SELECT COUNT(*) FROM share_revision_dynamic_scopes WHERE revision_id = ?').pluck().get(revisionId)).toBe(0);
+  const preview = await app.inject({ url: `/admin/history/${revisionId}/preview`, headers: { cookie: authorCookie } });
+  expect(preview.statusCode).toBe(410);
+  expect(preview.body).toContain('历史内容已按阅读后即焚设置清理');
+  const revisions = await app.inject({ url: `/api/history/${publicationId}`, headers: { cookie: authorCookie } });
+  expect(revisions.statusCode).toBe(200);
+  expect(revisions.json().data.revisions).toContainEqual(expect.objectContaining({ id: revisionId, title: '合成文档' }));
+  const restore = await app.inject({ method: 'POST', url: `/api/device/shares/${publicationId}/restore`,
+    headers: { authorization: authorDevice.authorization } });
+  expect(restore.statusCode).toBe(409);
+  expect(restore.json().code).toBe('SHARE_BURNED');
+  const stranger = await app.inject(path);
+  expect(stranger.statusCode).toBe(410);
+  expect(stranger.body).not.toContain('纯文本副本');
+  expect(db.prepare('SELECT burned_at FROM shares WHERE short_id = ?').get(share.shortId))
+    .toMatchObject({ burned_at: expect.any(Number) });
+  expect(db.prepare('SELECT title FROM revisions WHERE id = ?').pluck().get(revisionId)).toBe('合成文档');
 });
 
 it('已焚毁的分享不能再改设置或恢复', async () => {
@@ -235,14 +309,19 @@ it('单篇分享也给本文目录，标题不足两节时不占栏', async () =
 it('阅读窗口结束后清掉正文与附件，旧链接仍显示已焚毁', async () => {
   const { path, publicationId } = await publishShare({ visibility: 'link', burnAfterRead: true });
   const cookie = await confirmBurn(path);
+  // 从公开阅读接口验证重启后仍可继续，不读取或输出会话密钥。
+  await app.close();
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  const beforeExpiry = await app.inject({ url: path, headers: { cookie } });
+  expect(beforeExpiry.statusCode).toBe(200);
+  expect(beforeExpiry.body).toContain('只能看一次的合成正文');
   const assetHash = digest(png);
   const storageKey = db.prepare('SELECT storage_key FROM assets WHERE hash = ?').pluck().get(assetHash) as string;
   expect((await stat(join(dataDir, storageKey))).isFile()).toBe(true);
   // 把焚毁时间推到窗口之外，模拟会话结束后再次访问。
   db.prepare('UPDATE shares SET burned_at = ? WHERE publication_id = ?')
     .run(Date.now() - BURN_SESSION_MS - 1_000, publicationId);
-  cleanupExpiredBurns(db, dataDir);
-  await delay(50);
+  await cleanupExpiredBurns(db, dataDir);
   expect(db.prepare('SELECT html FROM revisions WHERE publication_id = ?').pluck().get(publicationId)).toBe('');
   await expect(stat(join(dataDir, storageKey))).rejects.toThrow();
   // 内容清掉后，已焚毁页仍然保留，而不是退化成「分享不可用」。

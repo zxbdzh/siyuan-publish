@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { createBackupKey } from '../src/backup/crypto.js';
+import { createBackupKey, blockHash, decryptBlock, encryptBlock } from '../src/backup/crypto.js';
 import { createBackupService, restoreSnapshot } from '../src/backup/snapshot.js';
 import { createLocalTarget } from '../src/backup/targets.js';
 import { assertRestoreDestination, verifyRestoredDataDir } from '../src/backup/verify.js';
 import { loadConfig, type Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
+import { burnSessionKeyFile } from '../src/share-session-key.js';
 
 const origin = 'https://publish.example.test';
 const backupKey = 'test-backup-key-0123456789';
@@ -85,6 +86,42 @@ it('篡改的备份块无法恢复', async () => {
   const restoreDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-restore-bad-'));
   try {
     await expect(restoreSnapshot({ target, key: createBackupKey(backupKey), snapshotId, restoreDir })).rejects.toThrow();
+  } finally {
+    await rm(restoreDir, { recursive: true, force: true });
+  }
+});
+
+it('篡改的焚毁签名密钥块无法恢复', async () => {
+  const key = await readFile(join(dataDir, burnSessionKeyFile));
+  await writeFile(join(dataDir, 'backups', 'blocks', blockHash(key)), Buffer.from('tampered-key'));
+  const restoreDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-restore-key-bad-'));
+  try {
+    await expect(restoreSnapshot({ target, key: createBackupKey(backupKey), snapshotId, restoreDir })).rejects.toThrow();
+    // 校验失败时不能留下半份密钥文件。
+    await expect(readFile(join(restoreDir, burnSessionKeyFile))).rejects.toThrow();
+  } finally {
+    await rm(restoreDir, { recursive: true, force: true });
+  }
+});
+
+it('旧备份没有焚毁签名密钥也能恢复，只是不会生成密钥文件', async () => {
+  const key = createBackupKey(backupKey);
+  const manifestKey = `snapshots/${snapshotId}.json`;
+  // 模拟升级前的清单：没有 burnSessionKey 字段，恢复必须保持兼容。
+  const manifest = JSON.parse(decryptBlock(key, await target.get(manifestKey)).toString('utf8'));
+  delete manifest.burnSessionKey;
+  await target.put(manifestKey, encryptBlock(key, Buffer.from(JSON.stringify(manifest))));
+
+  const restoreDir = await mkdtemp(join(tmpdir(), 'siyuan-publish-restore-legacy-'));
+  try {
+    await restoreSnapshot({ target, key, snapshotId, restoreDir });
+    expect(await readdir(restoreDir)).not.toContain(burnSessionKeyFile);
+    const restored = await openDatabase(restoreDir);
+    try {
+      expect(restored.prepare('SELECT COUNT(*) FROM publications').pluck().get()).toBe(1);
+    } finally {
+      restored.close();
+    }
   } finally {
     await rm(restoreDir, { recursive: true, force: true });
   }
