@@ -135,6 +135,24 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
   .syp-dialog [data-device] { grid-column: 1; }
 }
 
+.syp-home, .syp-workflow-settings { max-height: min(78dvh, 760px); overflow: auto; box-sizing: border-box; }
+.syp-home-section { display: grid; gap: 7px; min-width: 0; }
+.syp-home-section + .syp-home-section, .syp-home-nav { border-block-start: 1px solid var(--b3-border-color); padding-block-start: 12px; }
+.syp-home h3 { font-size: 14px; margin: 0; }
+.syp-home-heading, .syp-home-nav, .syp-home-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.syp-home-heading { justify-content: space-between; }
+.syp-home-links { list-style: none; margin: 0; padding: 0; }
+.syp-home-link { display: grid; gap: 5px; padding-block: 7px; min-width: 0; }
+.syp-home-link + .syp-home-link { border-block-start: 1px solid var(--b3-border-color); }
+.syp-home .syp-record-actions { margin-block-start: 3px; }
+.syp-home p:empty, .syp-home ul:empty, .syp-home div:empty { display: none; }
+.syp-home-feedback { white-space: pre-line; color: var(--b3-theme-on-surface); }
+.syp-workflow-settings [data-workflow-branches], .syp-workflow-settings [data-workflow-impact] ul { max-height: 26vh; overflow: auto; }
+.syp-workflow-settings label.syp-check-row { min-height: 30px; }
+.syp-workflow-settings input[type=checkbox] { appearance: auto; -webkit-appearance: auto; inline-size: 16px; block-size: 16px; flex: none; accent-color: var(--b3-theme-primary); }
+.syp-workflow-settings summary { cursor: pointer; }
+.syp-workflow-settings label:has([data-workflow-remark]) { display: grid; gap: 4px; }
+
 /* W6 已发布列表：状态与单条动作同屏，失效项只在历史筛选出现。 */
 .syp-records {
   list-style: none;
@@ -165,3 +183,61 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-status-center .syp-status-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 13px; }
 .syp-status-center .syp-status-line > span:first-child { flex: none; color: var(--b3-theme-on-surface); }
 .syp-status-center .syp-status-line > span:last-child { text-align: end; overflow-wrap: anywhere; }
+
+/* 管理分享内容：整窗选择器。宿主标题栏已有分隔线，这里不再重复画顶部边线。 */
+.syp-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: min(70vh, 560px);
+  border-top: 0;
+  padding-top: 0;
+}
+.syp-picker-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.syp-picker-heading { display: grid; gap: 2px; min-width: 0; }
+.syp-picker-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.syp-picker-search { display: grid; flex: 1 1 220px; gap: 4px; min-width: 0; font-size: 12px; }
+.syp-picker-search > input { min-height: 32px; }
+.syp-picker-tree { flex: 1; min-height: 140px; max-height: 46vh; margin: 0; }
+/* 行内复选框由勾选区域承担，整支按钮单独可点，触屏和键盘都能操作。 */
+.syp-picker-tree li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syp-picker-tree li > label { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; min-height: 34px; }
+.syp-picker-tree li[data-current=true] > label { color: var(--b3-theme-primary); font-weight: 600; }
+.syp-picker-title { overflow-wrap: anywhere; }
+.syp-picker-badge { flex: none; font-size: 11px; color: var(--b3-theme-on-surface); white-space: nowrap; }
+.syp-picker-badge[data-badge=shared] { color: var(--b3-theme-on-surface); }
+.syp-picker-badge[data-badge=available] { color: var(--b3-theme-primary); }
+.syp-picker-badge[data-badge=added] { color: var(--b3-theme-primary); }
+.syp-picker-badge[data-badge=removed] { color: var(--b3-theme-error, #c0392b); }
+.syp-picker-badge[data-badge=excluded] { color: var(--b3-theme-warning, #b45309); }
+.syp-picker-badge[data-badge=outside] { color: var(--b3-theme-on-surface); }
+/* 主题可能把勾选框画成不可见；显式给尺寸，触屏和键盘都能命中。 */
+.syp-picker input[type=checkbox] { appearance: auto; -webkit-appearance: auto; display: inline-block;
+  inline-size: 14px; block-size: 14px; min-inline-size: 14px; min-block-size: 14px; margin: 0; flex: none;
+  accent-color: var(--b3-theme-primary); }
+/* 核对页先展示新增/移除，保留项折叠；祖先层级仍由缩进和路径提示。 */
+.syp-picker-tree .syp-picker-kept { display: block; }
+.syp-picker-kept-list { list-style: none; margin: 4px 0 0; padding-inline-start: 12px; }
+.syp-picker [data-picker-dynamic] { max-height: 24vh; overflow: auto; }
+.syp-picker [data-picker-dynamic]:empty { display: none; }
+.syp-picker-branch { flex: none; min-height: 28px; padding: 0 8px; font-size: 12px; }
+.syp-picker-footer {
+  display: grid;
+  gap: 6px;
+  /* 小窗口里底栏固定在可视区，文档树单独滚动。 */
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-top: 8px;
+  border-top: 1px solid var(--b3-border-color);
+  background: var(--b3-theme-background);
+}
+.syp-picker-count { font-weight: 600; }
+.syp-picker-conflict { color: var(--b3-theme-error, #c0392b); }
+/* 手机单列：工具和底部操作纵向排列，主按钮占满一行便于触屏。 */
+@media (max-width: 580px) {
+  .syp-picker { min-height: min(76vh, 640px); }
+  .syp-picker-tools { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .syp-picker-footer .syp-actions { flex-direction: column-reverse; }
+  .syp-picker-footer .syp-actions > button { width: 100%; }
+}

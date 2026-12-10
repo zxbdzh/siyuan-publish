@@ -74,15 +74,17 @@ const siteMessages: Record<string, { key?: MessageKey; fallback: string }> = {
   SHARE_INACTIVE: { key: 'shareUpdateUnavailable', fallback: '这条分享已不可更新，请重新选择链接。' },
   SHARE_AUTO_UNAVAILABLE: { key: 'shareAutoUnavailable', fallback: '此站点还不支持固定链接自动更新，仍可手动更新这条链接。' },
   SHARE_MEMBERS_CHANGED: { key: 'shareAutoReview', fallback: '分享内容或版本已变化，请手动预览并确认更新。网站保留上一版。' },
-  SHARE_METADATA_INCOMPLETE: { fallback: '这条链接的成员信息不完整，请先更新一次链接。' },
-  SHARE_WORKFLOW_VERSION_CONFLICT: { fallback: '链接设置已在其他设备更新，请刷新后重试。' },
+  EXCLUDED: { key: 'sharePolicyExcluded', fallback: '文档位于已排除的分支。请核对链接设置。' },
+  POLICY_VERSION_MISMATCH: { key: 'sharePolicyChanged', fallback: '跟随设置已变化，请重新核对。' },
+  SHARE_METADATA_INCOMPLETE: { key: 'shareMembersIncomplete', fallback: '这条链接的成员信息不完整，请先核对。' },
+  SHARE_WORKFLOW_VERSION_CONFLICT: { key: 'sharePolicyChanged', fallback: '链接设置已在其他设备更新，请刷新后重试。' },
   WORKFLOW_SCOPE_REQUIRED: { fallback: '请先选择跟随范围（目录或整个笔记本）。' },
   WORKFLOW_ROOT_REQUIRED: { fallback: '请选择要跟随的目录。' },
   WORKFLOW_ROOT_MISMATCH: { fallback: '所选目录与链接的最新内容不一致，请重新选择。' },
   WORKFLOW_ROOT_INVALID: { fallback: '跟随目录无效，请重新选择。' },
   WORKFLOW_ROOT_EXCLUDED: { fallback: '根文档不能排除。' },
   WORKFLOW_BASELINE_REQUIRED: { fallback: '首次开启或扩大范围时需要确认目录内的全部文档。' },
-  WORKFLOW_BASELINE_INCOMPLETE: { fallback: '目录清单不完整，请重新读取目录后再试。' },
+  WORKFLOW_BASELINE_INCOMPLETE: { key: 'sharePolicyReadTree', fallback: '目录清单不完整，请重新读取目录后再试。' },
 };
 
 export class SiteError extends PluginMessageError {
@@ -614,7 +616,7 @@ export class PublishSite {
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
     const { state, shareUrl, shareOrigin, posts, errorCode, documentCount } = await this.readJob(device, jobId);
     if (state === 'queued' || state === 'running') return { state };
-    if (state === 'failed') return { state, errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' };
+    if (state === 'failed' || state === 'interrupted') return { state: 'failed', errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' };
     if (state === 'done' && Array.isArray(posts)) {
       // 地址必须是本站 /blog/<alias>，避免把设备凭据之外的数据当成结果。
       const parsed = posts.map((entry: unknown) => {

@@ -1,17 +1,25 @@
 import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
 import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, postAliasSchema, shareAccessInputSchema, type ShareAccessInput, type PublishManifest } from '@siyuan-publish/shared';
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
-import { autoSharesFile, autoShareStatusFile, readAutoShares, type AutoShareEntry } from './auto-share.js';
+import { autoShareFlags, autoSharesFile, autoShareStatusFile, readAutoShares, setAutoShareFlags, type AutoShareEntry } from './auto-share.js';
 import { readDraft, setDraft } from './blog-draft.js';
 import { fetchBlogSiblingOrder, fetchBlogTree, fetchDrafts, scanBlogTree } from './blog-tree.js';
 import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources, type PreparedShare } from './publish.js';
 import { DeviceSession } from './session.js';
 import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
-import { PublishSite, SiteError, type Device, type DocumentShare, type Pairing, type PublishRecord } from './site.js';
+import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
+import { updateHomeShare } from './home-share-update.js';
+import { createWorkflowSettings } from './share-workflow-settings.js';
+import { verifyLocalBackground } from './background-verify.js';
+import { PublishSite, SiteError, type Device, type DocumentShare, type Pairing, type PublishRecord,
+  type WorkflowShare } from './site.js';
 import { exportDocument, exportSelectedShareDocuments, exportShareDocuments, previewShareDocuments } from './siyuan-document.js';
 import { appendDynamicPreview } from './dynamic-preview.js';
 import type { SourceDocument } from './siyuan-document.js';
+import { buildSharePickerRows, filterSharePickerRows, reconcileSharePicker, setSharePickerBranch,
+  setSharePickerDocument, sharePickerCounts, sharePickerExcludedIds, sharePickerRowState,
+  type SharePickerConflict, type SharePickerMember, type SharePickerRow } from './share-picker.js';
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
 import { formatMessage, type MessageKey } from './i18n.js';
@@ -49,21 +57,6 @@ const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${
 // 旧版本把开关存在浏览器本机，升级时按同一前缀迁移一次。
 const autoRootsFile = 'background-roots.json';
 const legacyAutoUpdatePrefix = 'siyuan-publish:auto-update:v1:';
-// 首页只做入口目录，和发布设置面板分开渲染，避免两套界面互相遮挡。
-const homeMarkup = (t: (key: MessageKey) => string) => `<div class="syp-dialog">
-  <section class="syp-section" data-home aria-label="${t('publishHome')}">
-    <p class="syp-document" data-home-document></p>
-    <nav class="syp-actions" aria-label="${t('publishHome')}">
-      <button class="b3-button" data-home-action="share" type="button">${t('shareLink')}</button>
-      <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${t('publishBlogCurrent')}</button>
-      <button class="b3-button b3-button--outline" data-home-action="published" type="button">${t('published')}</button>
-      <button class="b3-button b3-button--outline" data-home-action="status" type="button">${t('publishStatus')}</button>
-      <button class="b3-button b3-button--outline" data-home-changelog type="button">${t('whatsNew')}</button>
-    </nav>
-    <p class="syp-status" data-home-status role="status"></p>
-    <button class="b3-button b3-button--text" data-home-settings type="button">${t('publishSettings')}</button>
-  </section>
-</div>`;
 const markup = (t: (key: MessageKey, params?: Record<string, string | number>) => string) => `<div class="syp-dialog" style="grid-template-columns:minmax(0,1fr);max-height:calc(85vh - 48px);overflow:auto;overflow-wrap:anywhere;box-sizing:border-box">
   <section class="syp-connection" data-connection aria-label="${t('publishSettings')}">
     <form class="syp-row" data-field="settings">
@@ -83,6 +76,39 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
       <div>${t('pairingCode')} <code data-code></code></div>
       <div>${t('pairingInstructions')}</div>
       <a data-verify target="_blank" rel="noopener noreferrer">${t('openConfirmation')}</a>
+    </div>
+  </section>
+  <section class="syp-picker" data-picker hidden aria-label="${t('shareAddMembers')}">
+    <div class="syp-picker-head">
+      <div class="syp-picker-heading">
+        <p class="syp-document" data-picker-title>${t('sharePickerTitle')}</p>
+        <p class="syp-share-hint" data-picker-link></p>
+      </div>
+      <button class="b3-button b3-button--text" data-picker-back type="button">${t('sharePickerExit')}</button>
+    </div>
+    <div class="syp-picker-tools" data-picker-tools>
+      <label class="syp-picker-search" for="syp-picker-search">${t('sharePickerSearch')}
+        <input id="syp-picker-search" class="b3-text-field" type="search" data-picker-search
+          placeholder="${t('sharePickerSearchPlaceholder')}" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="syp-check-row" for="syp-picker-changes">
+        <input id="syp-picker-changes" type="checkbox" data-picker-changes style="${checkboxStyle}">
+        ${t('sharePickerChangesOnly')}
+      </label>
+      <button class="b3-button b3-button--outline" data-picker-reload type="button" hidden>${t('sharePickerRetry')}</button>
+    </div>
+    <p class="syp-share-hint" data-picker-status role="status" aria-live="polite"></p>
+    <p class="syp-share-hint syp-picker-policy" data-picker-policy hidden></p>
+    <ul class="syp-share-tree syp-picker-tree" data-picker-list aria-label="${t('sharePickerTitle')}"
+      tabindex="0" aria-multiselectable="true"></ul>
+    <div class="syp-preview" data-picker-dynamic></div>
+    <div class="syp-picker-footer">
+      <p class="syp-share-hint" data-picker-summary></p>
+      <p class="syp-picker-count" data-picker-count role="status" aria-live="polite"></p>
+      <div class="syp-actions">
+        <button class="b3-button b3-button--outline" data-picker-cancel type="button">${t('cancel')}</button>
+        <button class="b3-button" data-picker-action type="button">${t('sharePickerReviewChanges')}</button>
+      </div>
     </div>
   </section>
   <div class="syp-section" data-publish-form>
@@ -110,6 +136,8 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
             <summary data-config-summary>${t('configHelpTitle')}</summary>
             <p>${t('configHelpSteps')}</p>
             <button class="b3-button b3-button--outline" data-copy-background type="button" hidden>${t('copyBackgroundConfig')}</button>
+            <button class="b3-button b3-button--outline" data-verify-background type="button">${t('homeVerify')}</button>
+            <p data-verify-result role="status"></p>
           </details>
         </fieldset>
         <fieldset class="syp-share-group" data-share-access-group>
@@ -199,6 +227,8 @@ export default class SiyuanPublish extends Plugin {
   private dialog: Dialog | undefined;
   private takeoverDialog: Dialog | undefined;
   private draftDialog: Dialog | undefined;
+  private workflowDialog: Dialog | undefined;
+  private backgroundCheck: { origin: string; deviceId: string; result: Awaited<ReturnType<typeof verifyLocalBackground>> } | undefined;
   // 浏览器本机存储不走思源工作区同步，每台设备仍需独立授权；Cookie 兜底应对桌面端端口变化。
   private readonly session = new DeviceSession({
     getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
@@ -222,10 +252,10 @@ export default class SiyuanPublish extends Plugin {
 
   onload() {
     this.addTopBar({ id: 'siyuan-publish', title: this.t(labelKey), icon: 'iconPublish', callback: () => this.openForCurrentDocument(), position: 'right' });
-    // 首页聚合日常入口，设置仍可通过命令面板的「发布当前文档」打开。
+    // 顶栏和命令面板都带入当前文档，设置面板从首页另行进入。
     // 显式使用当前语言的命令名称，让宿主菜单与命令面板共用同一份文案。
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
-      this.open(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
+      this.openHome(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
     } });
     // 旧版本的自动更新开关存在浏览器本机，升级后搬到内核读取的目录清单。
     void this.migrateAutoUpdate();
@@ -289,6 +319,7 @@ export default class SiyuanPublish extends Plugin {
     this.dialog?.destroy();
     this.takeoverDialog?.destroy();
     this.draftDialog?.destroy();
+    this.workflowDialog?.destroy();
   }
 
   openSetting() { this.open(); }
@@ -438,7 +469,7 @@ export default class SiyuanPublish extends Plugin {
 
   private openHome(target?: DocumentTarget) {
     if (this.dialog) return;
-    const dialog = new Dialog({ title: this.t('publishHome'), content: homeMarkup((key) => this.t(key)), width: 'min(540px, 94vw)',
+    const dialog = new Dialog({ title: this.t('publishHome'), content: documentHomeMarkup((key, params) => this.t(key, params)), width: 'min(740px, 94vw)',
       // 思源可能延后回调；旧首页关闭不能清除刚打开的分享面板。
       destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
@@ -452,6 +483,115 @@ export default class SiyuanPublish extends Plugin {
     root.querySelector<HTMLButtonElement>('[data-home-settings]')!.onclick = () => this.switchDialog(() => this.open());
     root.querySelector<HTMLButtonElement>('[data-home-changelog]')!.onclick =
       () => this.switchDialog(() => this.openChangelog(changelog));
+    const { origin, device } = this.session.current;
+    if (!target || !device || !origin) {
+      if (target) root.querySelector<HTMLElement>('[data-home-status]')!.textContent = this.t('bindDeviceFirst');
+      return;
+    }
+    const site = new PublishSite(origin, this.transport);
+    const alive = () => this.dialog === dialog && this.session.current.origin === origin && this.session.current.device === device;
+    const background = this.loadData(autoShareStatusFile).catch(() => undefined);
+    loadDocumentHome(root, target, site, device, (key, params) => this.t(key, params), {
+      alive, manage: (share) => this.switchDialog(() => this.open({ id: share.rootDocumentId,
+        notebookId: share.notebookId, title: share.rootTitle }, share.shareUrl, 'manage', share)),
+      settings: (share) => this.openWorkflowSettings(target, share, site, device),
+      issue: async (share) => {
+        const state = readShareStatus(await background, { origin, deviceId: device.deviceId });
+        if (state.kind !== 'ready') return '';
+        const notices = state.documents.filter((d) => d.publicationId === share.publicationId).map((d) => {
+          const title = share.members.find((m) => m.documentId === d.documentId)?.title || d.documentId;
+          return this.t(title ? 'homeDocumentFailure' : 'homeLinkFailure', { title: title ?? '', reason: this.errorText(new SiteError(d.code)) });
+        });
+        const code = state.failures[share.publicationId];
+        if (!notices.length && code) notices.push(this.t('homeLinkFailure', { reason: this.errorText(new SiteError(code)) }));
+        const pending = state.pending.filter((d) => d.publicationId === share.publicationId && !share.members.some((m) => m.documentId === d.documentId));
+        if (pending.length) notices.push(this.t('homePendingDocuments', { titles: pending.map((d) => d.title || d.documentId).join('、') }));
+        return notices.join('\n');
+      },
+      error: (error) => this.errorText(error),
+      update: async (share, whole, tell) => {
+        if (this.busy || this.session.current.jobId) { tell(this.t('homeJobPending')); return false; }
+        this.busy = true;
+        tell(this.t('checkingPublishResult'));
+        try {
+          return await updateHomeShare({ site, device, share, target, whole, active: alive, transport: this.transport,
+            untitled: this.t('untitledDocument'), track: (id) => { if (this.session.current.device === device) this.session.track(id); },
+            documentError: (title, error) => this.t('shareMemberUnreadable', { title, error: this.errorText(error) }),
+            confirmScope: (sources) => this.confirmBlogPublish(this.t('dynamicSnapshotReview'), [], 0, sources) });
+        } finally { this.busy = false; }
+      }, blogSettings: () => this.openDocumentBlogSettings(target, site, device),
+      updateBlog: () => this.switchDialog(() => void this.publishTree({ kind: 'doc', id: target.id, notebookId: target.notebookId }, 'update', true)),
+    });
+  }
+
+  private openWorkflowSettings(target: DocumentTarget, share: WorkflowShare, site: PublishSite, device: Device) {
+    const identity = { origin: site.origin, deviceId: device.deviceId };
+    const entry: AutoShareEntry = { ...identity, publicationId: share.publicationId, documentId: share.rootDocumentId, notebookId: share.notebookId };
+    const home = this.dialog;
+    const alive = () => this.dialog === home && this.session.current.device === device && this.session.current.origin === site.origin;
+    const settings = createWorkflowSettings(share, { site, device, transport: this.transport, active: alive,
+      t: (key, params) => this.t(key, params), error: (error) => this.errorText(error),
+      readFlags: async () => {
+        const flags = readAutoShares(await this.loadData(autoSharesFile), identity.origin, identity.deviceId)
+          .find((item) => item.publicationId === entry.publicationId);
+        return flags ? autoShareFlags(flags) : { body: false, follow: false };
+      }, writeFlags: async (body, follow) => {
+        const stored = await this.loadData(autoSharesFile);
+        if (!alive()) throw new SiteError('AUTH_REQUIRED');
+        await this.saveData(autoSharesFile, setAutoShareFlags(stored, entry, { body, follow }));
+      }, setup: (root) => this.bindBackgroundVerification(root, device, site.origin),
+      close: () => { if (this.workflowDialog === settings) this.workflowDialog = undefined; },
+      done: (updated, additions) => {
+        settings.destroy();
+        this.switchDialog(() => additions.length ? this.open({ id: updated.rootDocumentId, notebookId: updated.notebookId,
+          title: updated.rootTitle }, updated.shareUrl, 'manage', updated, additions) : this.openHome(target));
+      } });
+    this.workflowDialog = settings;
+  }
+
+  private bindBackgroundVerification(root: HTMLElement, device: Device, origin: string, refresh?: () => void) {
+    const verify = root.querySelector<HTMLButtonElement>('[data-verify-background]')!;
+    const output = root.querySelector<HTMLElement>('[data-verify-result]')!;
+    const copy = root.querySelector<HTMLButtonElement>('[data-copy-background]')!;
+    copy.onclick = () => void this.copyBackgroundConfig();
+    verify.onclick = async () => {
+      if (verify.disabled) return;
+      verify.disabled = true; output.textContent = this.t('homeVerifyWaiting');
+      try {
+        const result = await verifyLocalBackground({ origin, deviceId: device.deviceId, deviceToken: device.deviceToken });
+        if (this.session.current.origin !== origin || this.session.current.device !== device) return;
+        this.backgroundCheck = { origin, deviceId: device.deviceId, result };
+        output.textContent = this.t(result === 'ready' ? 'homeVerifyReady' : result === 'unconfigured' ? 'statusAutoUnconfigured' :
+          result === 'other-device' ? 'statusAutoOtherDevice' : result === 'invalid' ? 'homeVerifyInvalid' :
+          result === 'unreachable' ? 'backgroundUnreachable' : 'homeVerifyTimeout');
+        refresh?.();
+      } catch { output.textContent = this.t('homeVerifyTimeout'); }
+      finally { verify.disabled = false; }
+    };
+  }
+
+  private openDocumentBlogSettings(target: DocumentTarget, site: PublishSite, device: Device) {
+    const dialog = new Dialog({ title: this.t('blogDocumentSettings'), width: 'min(480px, 94vw)', content: `<div class="syp-dialog">
+      <p class="syp-document" data-blog-options-title></p><label>${this.t('articleAddress')}
+      <input class="b3-text-field" data-blog-options-alias maxlength="128" spellcheck="false"></label>
+      <p class="syp-record-meta">${this.t('articleAddressHint')}</p><p data-blog-options-feedback role="status"></p>
+      <div class="syp-actions"><button class="b3-button b3-button--outline" data-blog-navigation>${this.t('manageBlogNavigation')}</button>
+      <button class="b3-button" data-blog-options-save>${this.t('homeSaveSettings')}</button></div></div>`,
+      destroyCallback: () => { if (this.workflowDialog === dialog) this.workflowDialog = undefined; } });
+    this.workflowDialog = dialog;
+    dialog.element.querySelector<HTMLElement>('[data-blog-options-title]')!.textContent = target.title;
+    const alias = dialog.element.querySelector<HTMLInputElement>('[data-blog-options-alias]')!;
+    alias.value = localStorage.getItem(aliasStorageKey(target.id)) ?? '';
+    dialog.element.querySelector<HTMLButtonElement>('[data-blog-navigation]')!.onclick = () => this.openBlogNavigation();
+    dialog.element.querySelector<HTMLButtonElement>('[data-blog-options-save]')!.onclick = () => {
+      if (this.session.current.origin !== site.origin || this.session.current.device !== device) return;
+      const value = alias.value.trim();
+      if (value && !postAliasSchema.safeParse(value).success) {
+        dialog.element.querySelector<HTMLElement>('[data-blog-options-feedback]')!.textContent = this.t('articleAddressHint'); return;
+      }
+      if (value) localStorage.setItem(aliasStorageKey(target.id), value); else localStorage.removeItem(aliasStorageKey(target.id));
+      dialog.destroy();
+    };
   }
 
   /** 升级后第一次打开时提示本次更新；首次安装只记下版本，不打扰。 */
@@ -520,6 +660,8 @@ export default class SiyuanPublish extends Plugin {
         const job = await new PublishSite(origin, this.transport).getJob(device, jobId);
         set('[data-status-job]', job.state === 'done' ? this.t('statusJobDone') :
           job.state === 'failed' ? this.t('statusJobFailed', { code: job.errorCode }) : this.t('statusJobRunning'));
+        if (alive() && job.state === 'done' && !this.pending && !this.pendingShareAuto &&
+          this.session.current.device === device && this.session.current.jobId === jobId) this.session.track(null);
       } catch { set('[data-status-job]', this.t('statusJobUnknown')); }
     } else set('[data-status-job]', this.t('statusNoJob'));
 
@@ -583,7 +725,7 @@ export default class SiyuanPublish extends Plugin {
       showMessage(this.t('bindDeviceFirst'));
       return;
     }
-    if (action === 'share') this.switchDialog(() => this.open(target));
+    if (action === 'share') this.switchDialog(() => this.open(target, undefined, 'new'));
     else this.switchDialog(() => this.openBlogFromTree({ kind: 'doc', id: target.id, notebookId: target.notebookId }, target.title));
   }
 
@@ -604,7 +746,7 @@ export default class SiyuanPublish extends Plugin {
       } catch {
         // 标题读取失败不影响分享：面板仍用文档 ID 发布，标题只用于显示。
       }
-      this.switchDialog(() => this.open({ id: target.id, notebookId: target.notebookId, title }));
+      this.switchDialog(() => this.openHome({ id: target.id, notebookId: target.notebookId, title }));
     })();
   }
 
@@ -790,8 +932,9 @@ export default class SiyuanPublish extends Plugin {
     if (!origin || !device) return;
     const value = JSON.stringify({ origin, deviceId: device.deviceId, deviceToken: device.deviceToken });
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(value);
-      else if (!document.execCommand('copy')) throw new Error();
+      // 系统剪贴板不可用时直接提示失败，不能把当前偶然选中的文字当作已复制的配置。
+      if (!navigator.clipboard?.writeText) throw new Error();
+      await navigator.clipboard.writeText(value);
       showMessage(this.t('copyBackgroundDone'), 8_000);
     } catch { showMessage(this.t('copyBackgroundFailed'), 4_000, 'error'); }
   }
@@ -1204,7 +1347,14 @@ export default class SiyuanPublish extends Plugin {
     }
   }
 
-  private open(target?: DocumentTarget, preferredShareUrl?: string) {
+  /**
+   * 分享面板。startMode 供首页快捷入口指定意图：
+   * manage 直接打开「管理分享内容」，目标链接失效时只提示；new 明确另建链接，避免误更新已有分享。
+   * workflowShare 由首页按相关链接接口精确传入，选择器据此标明跟随策略排除的分支。
+   * proposedAdditions 是首页解除排除前已展示过的候选，只在本次确实读到且未排除时预勾选。
+   */
+  private open(target?: DocumentTarget, preferredShareUrl?: string, startMode?: 'manage' | 'new',
+    initialWorkflow?: WorkflowShare, proposedAdditions: readonly string[] = []) {
     if (this.dialog) return;
     let discardReview = () => {};
     const dialog = new Dialog({ title: this.t('pluginTitle'), content: markup((key, params) => this.t(key, params)), width: target ? 'min(760px, 94vw)' : 'min(540px, 94vw)',
@@ -1297,9 +1447,7 @@ export default class SiyuanPublish extends Plugin {
         throw new SiteError('AUTH_REQUIRED');
       }
       // 写入只替换这条开关，保留同一文档的其他链接以及别的设备配置。
-      const entries = Array.isArray(stored) ? stored.filter((item) => item?.origin !== entry.origin ||
-        item.deviceId !== entry.deviceId || item.publicationId !== entry.publicationId) : [];
-      await this.saveData(autoSharesFile, enabled ? [...entries, entry] : entries);
+      await this.saveData(autoSharesFile, setAutoShareFlags(stored, entry, { body: enabled }));
     };
     const shareAutoEntry = (): AutoShareEntry | undefined => {
       const { origin, device } = this.session.current;
@@ -1319,9 +1467,13 @@ export default class SiyuanPublish extends Plugin {
       const status = await this.loadData(autoShareStatusFile).catch(() => undefined);
       if (!alive() || request !== shareAutoRequest) return;
       const { origin: currentOrigin, device: currentDevice } = this.session.current;
+      if (currentOrigin && currentDevice) this.bindBackgroundVerification(root, currentDevice, currentOrigin, refreshShareAuto);
       const shareStatus = readShareStatus(status, currentOrigin && currentDevice
         ? { origin: currentOrigin, deviceId: currentDevice.deviceId } : undefined);
-      const secretReady = shareStatus.kind === 'ready';
+      const checked = this.backgroundCheck;
+      const localResult = checked && checked.origin === currentOrigin && checked.deviceId === currentDevice?.deviceId ? checked.result : undefined;
+      // 同步来的运行记录用于展示错误，只有本次客户端与本机内核的握手能确认配置。
+      const secretReady = localResult === 'ready';
       // 分组只在确有开关可操作时出现；按钮和说明只在未配置密钥时展开，避免日常一直占位。
       const showGroup = () => { autoGroup.hidden = false; };
       const setConfigHelp = (needed: boolean) => {
@@ -1337,7 +1489,8 @@ export default class SiyuanPublish extends Plugin {
         autoShare.disabled = this.busy;
         // 新建时状态缺失按首次使用引导；只有明确属于本机的 ready 才说“就绪”。
         autoShareStatus.textContent = this.t(secretReady ? 'shareAutoStateReady' :
-          shareStatus.kind === 'other-device' ? 'shareAutoStateOtherDevice' : 'shareAutoStateUnconfigured');
+          localResult === 'other-device' || shareStatus.kind === 'other-device' ? 'shareAutoStateOtherDevice' :
+          localResult === 'unconfigured' ? 'shareAutoStateUnconfigured' : 'shareAutoStateUnknown');
         setConfigHelp(!secretReady);
         return;
       }
@@ -1350,20 +1503,20 @@ export default class SiyuanPublish extends Plugin {
       }
       const stored = await this.loadData(autoSharesFile);
       if (!alive() || request !== shareAutoRequest) return;
-      autoShare.checked = readAutoShares(stored, entry.origin, entry.deviceId).some((item) => item.publicationId === entry.publicationId);
+      autoShare.checked = readAutoShares(stored, entry.origin, entry.deviceId).some((item) => item.publicationId === entry.publicationId && autoShareFlags(item).body);
       showGroup();
       autoShareRow.hidden = !share.membersComplete && !autoShare.checked;
       autoShare.disabled = this.busy || shareAutoBusy || (!share.membersComplete && !autoShare.checked);
       autoShareStatus.hidden = autoShareRow.hidden;
       copyBackground.hidden = autoShareRow.hidden;
       // 已配置只需步骤可查；未配置或身份不符时展开引导。
-      setConfigHelp(shareStatus.kind === 'unconfigured' || shareStatus.kind === 'other-device');
+      setConfigHelp(autoShare.checked && !secretReady);
       const code = shareStatus.kind === 'ready' ? shareStatus.failures[entry.publicationId] : undefined;
       autoShareStatus.textContent = this.t(
-        shareStatus.kind === 'unconfigured' ? 'shareAutoStateUnconfigured' :
-        shareStatus.kind === 'other-device' ? 'shareAutoStateOtherDevice' :
-        shareStatus.kind === 'unknown' ? 'shareAutoStateUnknown' :
-        !autoShare.checked ? 'shareAutoStateOff' : code ?
+        localResult === 'unconfigured' ? 'shareAutoStateUnconfigured' : localResult === 'invalid' ? 'homeVerifyInvalid' :
+        localResult === 'timeout' ? 'homeVerifyTimeout' : localResult === 'unreachable' ? 'backgroundUnreachable' :
+        !secretReady && (localResult === 'other-device' || shareStatus.kind === 'other-device') ? 'shareAutoStateOtherDevice' :
+        !secretReady && !code ? 'shareAutoStateUnknown' : !autoShare.checked ? 'shareAutoStateOff' : code ?
         (code === 'DYNAMIC_SCOPE_EXPANDED' ? 'backgroundScopeExpanded' : code === 'DYNAMIC_UNSUPPORTED' ? 'dynamicSnapshotUnsupported' :
         code === 'SHARE_MEMBERS_CHANGED' || code === 'BASE_CONFLICT' ? 'shareAutoReview' :
         code === 'SHARE_INACTIVE' || code === 'NOT_FOUND' ? 'shareUpdateUnavailable' :
@@ -1377,6 +1530,7 @@ export default class SiyuanPublish extends Plugin {
       if (creatingShare()) {
         // 新建时只记意愿，发布成功并核对返回的链接后才写入授权。
         newShareAuto = autoShare.checked;
+        if (newShareAuto) configHelp.open = true;
         return;
       }
       const entry = shareAutoEntry();
@@ -1398,6 +1552,56 @@ export default class SiyuanPublish extends Plugin {
     const selectedMembers = new Set<string>();
     let memberErrors: string[] = [];
     let draftMembers = new Set<string>();
+    // 「管理分享内容」整窗选择器的草稿；勾选只改本地状态，核对并确认后才提交。
+    const pickerElement = get('[data-picker]');
+    const pickerTools = get('[data-picker-tools]');
+    const pickerTitle = get('[data-picker-title]');
+    const pickerLink = get('[data-picker-link]');
+    const pickerSearch = get<HTMLInputElement>('[data-picker-search]');
+    const pickerChanges = get<HTMLInputElement>('[data-picker-changes]');
+    const pickerReload = get<HTMLButtonElement>('[data-picker-reload]');
+    const pickerStatus = get('[data-picker-status]');
+    const pickerPolicy = get('[data-picker-policy]');
+    const pickerList = get('[data-picker-list]');
+    const pickerDynamic = get('[data-picker-dynamic]');
+    const pickerSummary = get('[data-picker-summary]');
+    const pickerCount = get('[data-picker-count]');
+    const pickerAction = get<HTMLButtonElement>('[data-picker-action]');
+    const pickerBack = get<HTMLButtonElement>('[data-picker-back]');
+    const pickerCancel = get<HTMLButtonElement>('[data-picker-cancel]');
+    let pickerOpen = false;
+    let pickerState: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
+    let pickerMessage = '';
+    let pickerRows: SharePickerRow[] = [];
+    // 线上新增但本地树暂时没有的成员：重算后仍要能随草稿提交，不能因不在树上被丢掉。
+    const pickerExtras = new Map<string, SharePickerMember>();
+    let pickerConflicts: SharePickerConflict[] = [];
+    let pickerRequest = 0;
+    let reviewedShareUrl = '';
+    // 上传被明确拒绝或响应不确定时保留核对页，原地显示错误并允许重试。
+    let uploadFailed = false;
+    // 首页解除排除后带入的候选只预勾一次；作者之后的勾选和核对仍然有效。
+    let pickerSeeded = false;
+    // 首页传入选中文档的相关链接；跟进策略只影响标记和整支勾选，不改变旧站行为。
+    let workflow = initialWorkflow;
+    const baselineIds = () => new Set(originalMembers.map(({ documentId }) => documentId));
+    // 提交用的成员顺序沿用 picker 的思源真实层级；未打开过选择器时仍是原清单。
+    const selectedMemberList = (ids: ReadonlySet<string>) => {
+      const base: readonly SharePickerMember[] = pickerRows.length ? pickerRows : [...originalMembers, ...candidates];
+      const known = new Set(base.map(({ documentId }) => documentId));
+      const merged = [...base, ...[...pickerExtras.values()].filter(({ documentId }) => !known.has(documentId))];
+      return merged.filter(({ documentId }) => ids.has(documentId))
+        .map(({ documentId, title, treePath }) => ({ documentId, title, ...(treePath ? { treePath } : {}) }));
+    };
+    const readReviewDrafts = async (sources: readonly SourceDocument[], transport: typeof fetch) => {
+      // 单篇导出可能没有携带内部路径，读回路径才能标出继承自上级的博客草稿。
+      const paths = await Promise.all(sources.map(async (source) => source.treePath?.slice(1).split('/') ??
+        (await resolvePublishRoot({ kind: 'doc', id: source.documentId, notebookId: source.notebookId }, transport))
+          .path.slice(1).split('/')));
+      const drafts = await fetchDrafts([...new Set(paths.flat())], transport);
+      return new Set(sources.filter((_, index) => paths[index]!.some((id) => drafts.has(id)))
+        .map(({ documentId }) => documentId));
+    };
     for (const days of [1, 7, 30]) {
       expiry.querySelector<HTMLOptionElement>(`option[value="${days}"]`)!.textContent = this.t('shareExpiryDays', { count: days });
     }
@@ -1515,6 +1719,9 @@ export default class SiyuanPublish extends Plugin {
       reviewed = undefined;
       reviewedSources = [];
       reviewedExpiry = undefined;
+      reviewedShareUrl = '';
+      pickerConflicts = [];
+      uploadFailed = false;
       if (alive() && target) paintPreview();
     };
     discardReview = () => {
@@ -1522,6 +1729,268 @@ export default class SiyuanPublish extends Plugin {
       clearReview();
       password.value = '';
     };
+    const pickerRowElement = (row: SharePickerRow, disabled: boolean, excluded: ReadonlySet<string>, selectable: readonly SharePickerRow[]) => {
+      const item = document.createElement('li');
+      item.dataset.member = row.documentId;
+      item.dataset.current = String(row.documentId === target?.id);
+      item.dataset.status = row.online ? 'shared' : 'candidate';
+      item.setAttribute('style', `padding-inline-start:${12 + Math.min(row.depth, 6) * 14}px`);
+      item.title = row.hpath || row.title;
+      const label = document.createElement('label');
+      const choice = document.createElement('input');
+      choice.type = 'checkbox';
+      // 主题可能把勾选框画成不可见；显式给尺寸，触屏和键盘都能命中。
+      choice.setAttribute('style', checkboxStyle);
+      choice.dataset.member = row.documentId;
+      choice.checked = selectedMembers.has(row.documentId);
+      const isExcluded = excluded.has(row.documentId);
+      // 根文档是链接本身；未在线的排除分支不能在这里重新纳入，已在线成员仍可手动移除。
+      choice.disabled = disabled || row.documentId === target?.id || (isExcluded && !row.online);
+      if (row.documentId === target?.id) choice.title = this.t('sharePickerRootLocked');
+      else if (isExcluded && !row.online) choice.title = this.t('sharePickerExcludedBranch');
+      choice.addEventListener('change', () => {
+        if (!target || choice.disabled) return;
+        setSharePickerDocument(selectedMembers, target.id, row.documentId, choice.checked);
+        pickerConflicts = [];
+        pickerMessage = '';
+        memberErrors = [];
+        paintPreview();
+        render();
+      });
+      const title = document.createElement('span');
+      title.className = 'syp-picker-title';
+      title.textContent = row.title || this.t('untitledDocument');
+      label.append(choice, title);
+      const selected = selectedMembers.has(row.documentId);
+      // 排除行单独写「已排除」；其余行逐行标明已分享/待加入/待移除/可加入。
+      const badge = isExcluded && !(row.online && !selected) ? { key: 'sharePickerBadgeExcluded' as const, value: 'excluded' }
+        : selected ? (row.online ? { key: 'sharePickerBadgeShared' as const, value: 'shared' }
+          : { key: 'sharePickerBadgeAdded' as const, value: 'added' })
+        : row.online ? { key: 'sharePickerBadgeRemoved' as const, value: 'removed' }
+        : { key: 'sharePickerBadgeAvailable' as const, value: 'available' };
+      const mark = document.createElement('span');
+      mark.className = 'syp-picker-badge';
+      mark.dataset.badge = badge.value;
+      mark.textContent = this.t(badge.key);
+      label.append(mark);
+      // 已移出本地树的线上成员仍要显示，明确它不在当前目录。
+      if (row.online && !row.local) {
+        const outside = document.createElement('span');
+        outside.className = 'syp-picker-badge';
+        outside.dataset.badge = 'outside';
+        outside.textContent = this.t('sharePickerOutsideTree');
+        label.append(outside);
+      }
+      item.append(label);
+      // 整支勾选只对确有后代的目录行出现，叶子行保持单一勾选目标。
+      const descendants = pickerRows.filter((candidate) => !!row.treePath && !!candidate.treePath &&
+        candidate.treePath.startsWith(`${row.treePath}/`));
+      if (row.treePath && descendants.length) {
+        // 排除分支不能通过整支勾选重新纳入；先回首页链接设置解除排除。
+        const branchBlocked = isExcluded || ![row, ...descendants].some((candidate) =>
+          candidate.documentId !== target?.id && !excluded.has(candidate.documentId));
+        const branchSelected = sharePickerRowState(selectable, selectedMembers, row) === 'checked';
+        const branch = document.createElement('button');
+        branch.type = 'button';
+        branch.className = 'b3-button b3-button--text syp-picker-branch';
+        branch.dataset.branch = row.documentId;
+        branch.textContent = this.t(branchSelected ? 'sharePickerClearBranch' : 'sharePickerBranch');
+        branch.disabled = disabled || branchBlocked;
+        branch.title = branchBlocked ? this.t('sharePickerExcludedBranch') : '';
+        branch.setAttribute('aria-label', this.t('sharePickerToggleBranch', { title: row.title }));
+        branch.onclick = () => {
+          if (!target || branch.disabled) return;
+          // 父级仍能整支选择，跳过已排除的子支与未来后代。
+          setSharePickerBranch(selectable, selectedMembers, target.id, row, !branchSelected);
+          pickerConflicts = [];
+          pickerMessage = '';
+          memberErrors = [];
+          paintPreview();
+          render();
+        };
+        item.append(branch);
+      }
+      return item;
+    };
+    const paintPicker = () => {
+      if (!pickerOpen || !target) return;
+      const update = selectedShare();
+      const baseline = baselineIds();
+      const reviewing = !!reviewed;
+      const disabled = this.busy || !update?.membersComplete;
+      const counts = sharePickerCounts(pickerRows, selectedMembers, baseline);
+      const excluded = sharePickerExcludedIds(pickerRows,
+        workflow && workflow.workflow.enabled ? workflow.workflow.excludedIds : []);
+      const selectable = pickerRows.filter((row) => !excluded.has(row.documentId));
+      const available = selectable.filter((row) => row.local && !row.online && !selectedMembers.has(row.documentId)).length;
+      pickerTitle.textContent = this.t(reviewed ? 'sharePickerReviewChanges' : 'sharePickerTitle');
+      // 优先显示作者可见的链接备注名；旧站没有备注时退回完整地址。
+      pickerLink.textContent = workflow && update && workflow.shareUrl === update.shareUrl && workflow.remark
+        ? workflow.remark : update?.shareUrl ?? '';
+      pickerLink.title = update?.shareUrl ?? '';
+      pickerTools.hidden = reviewing;
+      pickerReload.hidden = pickerState !== 'failed';
+      pickerPolicy.hidden = !excluded.size;
+      pickerPolicy.textContent = excluded.size ? this.t('sharePickerExcludedHint') : '';
+      pickerSummary.hidden = reviewing || counts.added > 0 || counts.removed > 0;
+      pickerSummary.textContent = this.t('sharePickerSummary', { shared: baseline.size, available });
+      pickerCount.textContent = this.t('sharePickerCount', {
+        original: counts.original, added: counts.added, removed: counts.removed, total: counts.total,
+      });
+      pickerStatus.textContent = pickerMessage || (pickerState === 'loading' ? this.t('sharePickerLoading') : '');
+      pickerList.textContent = '';
+      pickerDynamic.textContent = '';
+      pickerList.hidden = pickerState !== 'ready' && !reviewed;
+      if (reviewed) {
+        // 动态快照跟随本次核对结果展示，不能只留在被整窗遮住的旧面板里。
+        appendDynamicPreview(pickerDynamic, reviewedSources, this.t('dynamicSnapshotReview'));
+        if (pickerConflicts.length) {
+          // 实质冲突只列真正变化的文档，作者核对一次后即可确认。
+          for (const conflict of pickerConflicts) {
+            const item = document.createElement('li');
+            item.className = 'syp-picker-conflict';
+            item.textContent = this.t(conflict.change === 'added' ? 'sharePickerConflictAdded' : 'sharePickerConflictRemoved',
+              { title: conflict.title || this.t('untitledDocument') });
+            pickerList.append(item);
+          }
+        } else {
+          const currentIds = new Set(reviewed.manifest.documents.map(({ documentId }) => documentId));
+          const added = reviewed.manifest.documents.filter((doc) => !baseline.has(doc.documentId));
+          const kept = reviewed.manifest.documents.filter((doc) => baseline.has(doc.documentId));
+          const removed = originalMembers.filter((member) => !currentIds.has(member.documentId));
+          // 新增/移除优先占位；保留项折叠，避免长清单淹没本次变化。
+          for (const doc of added) {
+            const item = document.createElement('li');
+            item.textContent = this.t('shareMemberAdded', { title: doc.title }) +
+              (draftMembers.has(doc.documentId) ? this.t('shareDraftBadge') : '');
+            pickerList.append(item);
+          }
+          for (const member of removed) {
+            const item = document.createElement('li');
+            item.textContent = this.t('shareMemberRemoved', { title: member.title });
+            pickerList.append(item);
+          }
+          if (kept.length) {
+            const item = document.createElement('li');
+            item.className = 'syp-picker-kept';
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = this.t('sharePickerKeptSummary', { count: kept.length });
+            const list = document.createElement('ul');
+            list.className = 'syp-picker-kept-list';
+            for (const doc of kept) {
+              const row = document.createElement('li');
+              row.textContent = this.t('shareMemberKept', { title: doc.title }) +
+                (draftMembers.has(doc.documentId) ? this.t('shareDraftBadge') : '');
+              list.append(row);
+            }
+            details.append(summary, list);
+            item.append(details);
+            pickerList.append(item);
+          }
+        }
+      } else if (pickerState === 'ready') {
+        const rows = filterSharePickerRows(pickerRows, pickerSearch.value, pickerChanges.checked, selectedMembers, baseline);
+        // 没有可加入的文档和搜索无结果分别说明，避免空白树让人以为加载失败。
+        if (!pickerMessage && !pickerSearch.value.trim() && !pickerChanges.checked && !counts.added && !available) {
+          pickerStatus.textContent = this.t('sharePickerNoCandidates');
+        } else if (!rows.length) {
+          pickerStatus.textContent = this.t('sharePickerNoMatches');
+        }
+        for (const row of rows) pickerList.append(pickerRowElement(row, disabled, excluded, selectable));
+      }
+      pickerSearch.disabled = disabled;
+      pickerChanges.disabled = disabled;
+      pickerReload.disabled = disabled;
+      pickerBack.textContent = reviewing ? this.t('sharePickerBack') : this.t('sharePickerExit');
+      // 任务失败或响应不确定时，同一核对页直接提供重试入口。
+      const currentJob = this.session.current.jobId;
+      const retryPending = !!currentJob && (terminal || missing || uploadFailed) &&
+        !!reviewed && reviewed.jobId === currentJob;
+      pickerAction.textContent = this.t(retryPending ? 'retryUpload' : reviewing ? 'shareConfirmUpdate' : 'sharePickerReviewChanges');
+      pickerAction.disabled = disabled || (!reviewing && (pickerState !== 'ready' || counts.added + counts.removed === 0));
+      pickerCancel.disabled = this.busy;
+    };
+    const openPicker = async () => {
+      const update = selectedShare();
+      if (!target || !update?.membersComplete || pickerState === 'loading') return;
+      pickerOpen = true;
+      pickerConflicts = [];
+      pickerMessage = '';
+      const request = ++pickerRequest;
+      pickerState = 'loading';
+      render();
+      const pickerScope: 'tree' | 'notebook' = workflow && workflow.workflow.scope === 'notebook' ? 'notebook' : 'tree';
+      try {
+        const docs = await previewShareDocuments(target.id, target.notebookId, pickerScope, this.transport, this.t('untitledDocument'));
+        if (!alive() || request !== pickerRequest || !pickerOpen) return;
+        // 同级次序必须来自思源；读取失败时不用标题顺序冒充真实顺序。
+        const order = await fetchBlogSiblingOrder(target.notebookId,
+          docs.map(({ documentId, treePath, hpath, title }) => ({
+            id: documentId, path: `${treePath}.sy`, hpath, title, ownDraft: false,
+          })), this.transport);
+        if (!alive() || request !== pickerRequest || !pickerOpen) return;
+        pickerRows = buildSharePickerRows(docs, originalMembers, target.id, order, pickerScope);
+        // 首页解除排除后带入的候选：仅本次实际读到、在当前范围且未排除的才预勾选。
+        if (!pickerSeeded) {
+          pickerSeeded = true;
+          const excluded = sharePickerExcludedIds(pickerRows,
+            workflow && workflow.workflow.enabled ? workflow.workflow.excludedIds : []);
+          for (const documentId of proposedAdditions) {
+            const row = pickerRows.find((candidate) => candidate.documentId === documentId);
+            if (row?.local && !row.online && !excluded.has(documentId)) selectedMembers.add(documentId);
+          }
+        }
+        // 右栏沿用原清单；候选只包含本地树里尚未分享的文档。
+        candidates = pickerRows.filter((row) => row.local && !row.online)
+          .map(({ documentId, title, treePath }) => ({ documentId, title, ...(treePath ? { treePath } : {}) }));
+        pickerState = 'ready';
+      } catch (error) {
+        if (!alive() || request !== pickerRequest || !pickerOpen) return;
+        pickerState = 'failed';
+        pickerMessage = this.t('sharePickerFailed', { error: this.errorText(error) });
+      }
+      if (!alive() || request !== pickerRequest || !pickerOpen) return;
+      paintPreview();
+      render();
+    };
+    pickerReload.onclick = () => void openPicker();
+    pickerCancel.onclick = () => dialog.destroy();
+    pickerBack.onclick = () => {
+      if (this.busy) return;
+      const { jobId, device, origin } = this.session.current;
+      if (reviewed && device && jobId === reviewed.jobId) {
+        void run(async () => {
+          // 上次响应可能丢了。只有确认任务不存在或已失败，才允许编辑后生成另一份清单。
+          const site = new PublishSite(origin, this.transport);
+          const job = await site.getJob(device, jobId).catch((error: unknown) => {
+            if (error instanceof SiteError && error.code === 'NOT_FOUND') return undefined;
+            throw error;
+          });
+          if (!alive()) return;
+          if (job && job.state !== 'failed') { await follow(site, device, jobId, true, true); return; }
+          this.session.track(null);
+          this.pending = undefined;
+          missing = terminal = false;
+          pickerMessage = '';
+          clearReview();
+        });
+        return;
+      }
+      if (reviewed) {
+        clearReview();
+        pickerMessage = '';
+        paintPreview();
+        render();
+        return;
+      }
+      pickerOpen = false;
+      pickerRequest++;
+      pickerMessage = '';
+      render();
+    };
+    pickerSearch.addEventListener('input', () => paintPicker());
+    pickerChanges.addEventListener('change', () => paintPicker());
     const readAccess = (): ShareAccessInput => {
       const expiresAt = expiry.value === 'never' ? undefined : expiry.value === 'custom'
         ? new Date(expiryDate.value).getTime() : Date.now() + Number(expiry.value) * 86_400_000;
@@ -1569,8 +2038,12 @@ export default class SiyuanPublish extends Plugin {
       const { origin, device, jobId } = this.session.current;
       const dirty = address.value !== origin;
       const pairing = this.pairing;
-      connection.hidden = !!link.value || (!!target && !!device);
-      get('[data-publish-form]').hidden = !!link.value;
+      // 「管理分享内容」是整窗视图：隐藏其余面板，避免两套操作同时可点。
+      const pickerVisible = pickerOpen && !!target && !!selectedShare();
+      pickerElement.hidden = !pickerVisible;
+      status.hidden = pickerVisible;
+      connection.hidden = pickerVisible || !!link.value || (!!target && !!device);
+      get('[data-publish-form]').hidden = pickerVisible || !!link.value;
       address.disabled = this.busy;
       get<HTMLButtonElement>('[data-field] button').disabled = this.busy || !dirty;
       testConnection.disabled = this.busy || !address.value.trim();
@@ -1585,7 +2058,7 @@ export default class SiyuanPublish extends Plugin {
         get('[data-code]').textContent = pairing.userCode;
         get<HTMLAnchorElement>('[data-verify]').href = pairing.verificationUrl;
       }
-      get('[data-result]').hidden = !link.value;
+      get('[data-result]').hidden = pickerVisible || !link.value;
       const unfinished = !!jobId && !terminal;
       const disabled = this.busy || dirty || !device || unfinished;
       autoShare.disabled = disabled || shareAutoBusy || (!creatingShare() && !selectedShare()?.membersComplete && !autoShare.checked);
@@ -1612,9 +2085,11 @@ export default class SiyuanPublish extends Plugin {
       get('[data-share-access-kept]').hidden = !updating;
       get('[data-password-row]').hidden = updating || visibility.value !== 'password';
       get('[data-expiry-row]').hidden = updating || expiry.value !== 'custom';
-      action.textContent = this.t(unfinished ? 'queryPublishResult' : updating || (shares.length > 0 && !hasTarget)
+      // 上传失败或响应不确定时，表单入口也提供同一任务的重试。
+      const retryTask = !!jobId && !!reviewed && reviewed.jobId === jobId && (uploadFailed || terminal || missing);
+      action.textContent = this.t(retryTask ? 'retryUpload' : unfinished ? 'queryPublishResult' : updating || (shares.length > 0 && !hasTarget)
         ? (reviewed ? 'shareConfirmUpdate' : 'shareUpdate') : (reviewed ? 'shareConfirm' : 'shareReview'));
-      action.disabled = this.busy || dirty || !device || (!unfinished &&
+      action.disabled = this.busy || dirty || !device || (!unfinished && !retryTask &&
         (!target || shareLookup === 'loading' || !hasTarget || (updating && !update.membersComplete)));
       // 主按钮禁用时说明原因，不让用户对着灰按钮猜。用独立提示行，不覆盖任务状态。
       const blockedHint = !action.disabled ? '' : unfinished ? ''
@@ -1628,6 +2103,7 @@ export default class SiyuanPublish extends Plugin {
       resumeAutoUpdate.disabled = this.busy;
       resend.hidden = !jobId || !missing || this.pending?.jobId !== jobId;
       resend.disabled = this.busy;
+      if (pickerVisible) paintPicker();
     };
 
     const syncShareMembers = () => {
@@ -1638,6 +2114,19 @@ export default class SiyuanPublish extends Plugin {
       candidates = [];
       selectedMembers.clear();
       for (const { documentId } of originalMembers) selectedMembers.add(documentId);
+      // 换链接或重新读取时清空选择器草稿，避免把上一条链接的勾选带过去。
+      pickerOpen = false;
+      pickerRequest++;
+      pickerState = 'idle';
+      pickerMessage = '';
+      pickerRows = [];
+      pickerExtras.clear();
+      pickerConflicts = [];
+      reviewedShareUrl = '';
+      pickerSeeded = false;
+      uploadFailed = false;
+      // 换链接时只沿用与当前链接完全一致的相关链接策略。
+      workflow = initialWorkflow && initialWorkflow.shareUrl === shareTarget.value ? initialWorkflow : undefined;
       for (const option of scopeOptions) option.checked = option.value === 'doc';
       memberErrors = [];
     };
@@ -1678,13 +2167,21 @@ export default class SiyuanPublish extends Plugin {
         ? preferredShareUrl : undefined;
       const keepTarget = shares.some(({ shareUrl }) => shareUrl === previous);
       // 指定了来源分享时只认那一条：它失效就留空并提示，不能退回自动选中。
-      shareTarget.value = preferredShareUrl ? (preferred ?? '')
+      shareTarget.value = startMode === 'new' ? newLink
+        : preferredShareUrl ? (preferred ?? '')
         : (keepTarget ? previous : shares.length === 1 ? shares[0]!.shareUrl : '');
       if (preferredShareUrl && !preferred && shareLookup === 'ready') say(this.t('shareUpdateUnavailable'));
       syncShareMembers();
       refreshShareAuto();
       void refreshPreview();
       render();
+      // 首页快捷入口：manage 直接进入选择器；目标链接失效时只提示，不打开空面板。
+      if (startMode === 'manage' && preferredShareUrl && shareLookup === 'ready') {
+        const share = shares.find(({ shareUrl }) => shareUrl === preferredShareUrl);
+        if (!share) say(this.t('shareUpdateUnavailable'));
+        else if (!share.membersComplete) say(this.t('shareMembersIncomplete'));
+        else void openPicker();
+      }
     };
     backToMembers.onclick = () => { clearReview(); void refreshPreview(); render(); };
     reloadShares.onclick = () => void refreshShares();
@@ -1703,7 +2200,10 @@ export default class SiyuanPublish extends Plugin {
       this.busy = true;
       render();
       try { await work(); } catch (error) {
-        say(this.errorText(error));
+        const text = this.errorText(error);
+        // 选择器打开时全局状态被隐藏，错误同时写进选择器，草稿保留可重试。
+        if (pickerOpen) pickerMessage = reviewed ? this.t('sharePickerFailedKept', { error: text }) : text;
+        say(text);
         if (error instanceof SiteError && ['DEVICE_REVOKED', 'AUTH_REQUIRED'].includes(error.code)) {
           try { this.session.forgetDevice(); this.pending = undefined; } catch (storageError) { say(this.errorText(storageError)); }
         }
@@ -1715,17 +2215,11 @@ export default class SiyuanPublish extends Plugin {
       }
     };
 
-    addMembers.onclick = () => void run(async () => {
-      const update = selectedShare();
-      if (!target || !update?.membersComplete || reviewed) return;
-      say(this.t('scanningDocumentTree'));
-      const docs = await previewShareDocuments(target.id, target.notebookId, 'tree', this.transport, this.t('untitledDocument'));
-      if (!alive() || selectedShare() !== update) return;
-      const known = new Set(originalMembers.map(({ documentId }) => documentId));
-      candidates = docs.filter(({ documentId }) => !known.has(documentId));
-      await refreshPreview();
-      say(candidates.length ? this.t('shareChooseAdditions') : this.t('shareNoAdditions'));
-    });
+    addMembers.onclick = () => {
+      // 整窗选择器自己处理载入、搜索和重试；草稿保留到核对提交前。
+      if (reviewed) return;
+      void openPicker();
+    };
 
     const follow = async (site: PublishSite, device: NonNullable<typeof this.session.current.device>,
       jobId: string, once = false, update = this.pending?.manifest?.baseRevisionId != null) => {
@@ -1756,6 +2250,15 @@ export default class SiyuanPublish extends Plugin {
             if (!alive()) return;
             terminal = true;
             if ('shareUrl' in result) {
+              // 更新必须回到原链接；站点返回别的地址时不能报成功。
+              if (update && reviewedShareUrl && result.shareUrl !== reviewedShareUrl) {
+                terminal = true;
+                throw new SiteError('INVALID_RESPONSE');
+              }
+              // 结果页接管整窗，选择器不再保持打开。
+              pickerOpen = false;
+              pickerMessage = '';
+              pickerConflicts = [];
               link.value = result.shareUrl;
               get('[data-result-auto]').hidden = !autoResult;
               get('[data-result-auto]').textContent = autoResult;
@@ -1774,7 +2277,8 @@ export default class SiyuanPublish extends Plugin {
           if (!alive()) return;
           if (result.state === 'failed') {
             terminal = true;
-            if (['BASE_CONFLICT', 'NOT_FOUND'].includes(result.errorCode)) void refreshShares();
+            // 更新冲突由提交动作重新取清单重算；先刷新列表会清掉作者草稿。
+            if (result.errorCode === 'NOT_FOUND' || (result.errorCode === 'BASE_CONFLICT' && !update)) void refreshShares();
             if (result.errorCode === 'NOT_FOUND') throw new Error(this.t('shareUpdateUnavailable'));
             throw new SiteError(result.errorCode);
           }
@@ -1917,10 +2421,26 @@ export default class SiyuanPublish extends Plugin {
         await wait(2_000);
       }
     });
-    action.onclick = () => void run(async () => {
+    const submitAction = () => void run(async () => {
       const { origin, device, jobId } = this.session.current;
       if (!device) return;
       const site = new PublishSite(origin, this.transport);
+      // 上传失败或响应不确定：同一个核对页提供重试，先查再安全重传同一任务。
+      const retryShare = reviewed;
+      if (jobId && retryShare && retryShare.jobId === jobId && (uploadFailed || terminal || missing)) {
+        say(this.t('retryingUpload'));
+        try {
+          const known = await site.getJob(device, jobId);
+          // 响应丢失时任务可能已经完成；只有真实失败的任务才请求重跑。
+          if (known.state === 'failed') await site.retryJob(device, jobId);
+        } catch (error) {
+          if (!(error instanceof SiteError) || error.code !== 'NOT_FOUND') throw error;
+          await site.submitShare(device, retryShare);
+        }
+        uploadFailed = false;
+        if (alive()) await follow(site, device, jobId, false, retryShare.manifest.baseRevisionId !== null);
+        return;
+      }
       if (jobId && !terminal) {
         say(this.t('checkingPublishResult'));
         await follow(site, device, jobId);
@@ -1948,27 +2468,30 @@ export default class SiyuanPublish extends Plugin {
           memberErrors = [];
           const result = update
             ? await exportSelectedShareDocuments(target.id, target.notebookId,
-              [...originalMembers, ...candidates].filter(({ documentId }) => selectedMembers.has(documentId)),
-              update.hasDirectory, transport, untitled,
+              selectedMemberList(selectedMembers), update.hasDirectory, transport, untitled,
               progress, (title, error) => memberErrors.push(this.t('shareMemberUnreadable', { title, error: this.errorText(error) })))
             : await exportShareDocuments(target.id, target.notebookId, scope(), transport, untitled, progress);
           if (!alive() || controller.signal.aborted) return;
-          if (!result) { paintPreview(); say(this.t('shareMembersBlocked')); return; }
+          if (!result) {
+            // 失败时保留选择器草稿；具体哪篇不可读要能在整窗里看到。
+            pickerMessage = memberErrors.length ? memberErrors.join('；') : this.t('shareMembersBlocked');
+            paintPreview();
+            say(this.t('shareMembersBlocked'));
+            return;
+          }
           const { sources, target: batchTarget } = result;
           // 单篇导出可能没有携带内部路径，读回路径才能标出继承自上级的博客草稿。
-          const paths = await Promise.all(sources.map(async (source) => source.treePath?.slice(1).split('/') ??
-            (await resolvePublishRoot({ kind: 'doc', id: source.documentId, notebookId: source.notebookId }, transport))
-              .path.slice(1).split('/')));
-          const drafts = await fetchDrafts([...new Set(paths.flat())], transport);
-          draftMembers = new Set(sources.filter((_, index) => paths[index]!.some((id) => drafts.has(id)))
-            .map(({ documentId }) => documentId));
+          draftMembers = await readReviewDrafts(sources, transport);
           const batch = await prepareShareBatch(sources, batchTarget, device, access, undefined, baseRevisionId);
           if (!alive() || controller.signal.aborted) return;
           reviewed = batch;
           reviewedSources = sources;
           reviewedExpiry = access?.expiresAt;
+          reviewedShareUrl = update?.shareUrl ?? '';
+          uploadFailed = false;
           previewRequest?.abort();
           preview = batch.manifest.documents;
+          pickerMessage = '';
           paintPreview();
           say('');
         } finally {
@@ -1980,19 +2503,130 @@ export default class SiyuanPublish extends Plugin {
         clearReview();
         throw new Error(this.t('shareExpiryInvalid'));
       }
+
+      /**
+       * 冲突时重取跟随策略。只有旧站真实 404 才允许沿用已知策略；
+       * 身份不符、网络失败和坏响应都不能假定排除分支可以加入。
+       */
+      const confirmWorkflow = async (shareUrl: string, documentId: string) => {
+        try {
+          const related = await site.listRelatedShares(device, documentId);
+          const current = related.find((link) => link.shareUrl === shareUrl && link.rootDocumentId === documentId &&
+            (!workflow || link.publicationId === workflow.publicationId));
+          if (!current) throw new SiteError('INVALID_RESPONSE');
+          workflow = current;
+          const excluded = sharePickerExcludedIds(pickerRows, current.workflow.enabled ? current.workflow.excludedIds : []);
+          const online = new Set(current.members.map((m) => m.documentId));
+          const blocked = [...selectedMembers].filter((id) => !online.has(id) && excluded.has(id));
+          if (blocked.length) {
+            for (const id of blocked) selectedMembers.delete(id);
+            clearReview();
+            pickerMessage = this.t('shareExclusionChanged', { title: blocked.map((id) => pickerRows.find((row) => row.documentId === id)?.title || id).join('、') });
+            return false;
+          }
+          return true;
+        } catch (error) {
+          if (!workflow && error instanceof SiteError && error.status === 404) return true;
+          pickerMessage = this.t('sharePickerWorkflowUnavailable');
+          say(pickerMessage);
+          return false;
+        }
+      };
+
+      // 按最新线上清单重算作者意图并重新打包；相同变更合并，实质冲突留给作者再核对一次。
+      const reviewLatest = async (latest: DocumentShare, documentId: string, notebookId: string) => {
+        const reconciled = reconcileSharePicker({ rows: pickerRows, selected: selectedMembers,
+          baseline: baselineIds(), rootDocumentId: documentId }, latest.members ?? []);
+        selectedMembers.clear();
+        for (const memberId of reconciled.selected) selectedMembers.add(memberId);
+        // 记录重算后出现的线上成员，返回修改清单再核对时仍能按草稿提交。
+        for (const member of reconciled.members) pickerExtras.set(member.documentId, member);
+        pickerConflicts = [];
+        const controller = new AbortController();
+        preparation = controller;
+        try {
+          const transport = abortableTransport(controller);
+          const untitled = this.t('untitledDocument');
+          const progress = (current: number, total: number) => say(this.t('shareExportProgress', { current, total }));
+          memberErrors = [];
+          const result = await exportSelectedShareDocuments(documentId, notebookId, reconciled.members,
+            latest.hasDirectory, transport, untitled, progress,
+            (title, error) => memberErrors.push(this.t('shareMemberUnreadable', { title, error: this.errorText(error) })));
+          if (!alive() || controller.signal.aborted) return false;
+          if (!result) {
+            // 失败时保留选择器草稿；具体哪篇不可读要能在整窗里看到。
+            paintPreview();
+            pickerMessage = memberErrors.length ? memberErrors.join('；') : this.t('shareMembersBlocked');
+            say(this.t('shareMembersBlocked'));
+            return false;
+          }
+          draftMembers = await readReviewDrafts(result.sources, transport);
+          const batch = await prepareShareBatch(result.sources, result.target, device, undefined, undefined, latest.revisionId);
+          if (!alive() || controller.signal.aborted) return false;
+          // 摘要、树状态与下一次重算统一以最新线上清单为基线。
+          shares = shares.map((item) => item.shareUrl === latest.shareUrl ? latest : item);
+          originalMembers = (latest.members ?? []).map(({ documentId, title, treePath }) =>
+            ({ documentId, title, ...(treePath ? { treePath } : {}) }));
+          const online = baselineIds();
+          pickerRows = pickerRows.map((row) => ({ ...row, online: online.has(row.documentId) }));
+          for (const member of originalMembers) if (!pickerRows.some((row) => row.documentId === member.documentId)) {
+            pickerRows.push({ ...member, treePath: member.treePath ?? null, depth: 0, position: pickerRows.length, local: false, online: true });
+          }
+          reviewed = batch;
+          reviewedSources = result.sources;
+          reviewedShareUrl = latest.shareUrl;
+          uploadFailed = false;
+          pickerConflicts = reconciled.conflicts;
+          previewRequest?.abort();
+          preview = batch.manifest.documents;
+          paintPreview();
+          // 相同变更已合并；真正变化的文档只列一次，下一次确认才提交。
+          pickerMessage = reconciled.conflicts.length ? this.t('sharePickerConflictNotice') : '';
+          say('');
+          return true;
+        } finally {
+          if (preparation === controller) preparation = undefined;
+        }
+      };
+
+      // 线上基线可能已被其他设备更新：按作者的勾选意图重算；链接失效则停止，实质冲突先列给作者确认。
+      if (reviewed.manifest.baseRevisionId !== null && reviewedShareUrl) {
+        say(this.t('sharePickerCheckingBaseline'));
+        const latest = (await new PublishSite(origin, this.transport).listDocumentShares(device, target.id))
+          .find(({ shareUrl }) => shareUrl === reviewedShareUrl);
+        if (!alive()) return;
+        if (!latest?.membersComplete) {
+          // 链接已撤销、焚毁或过期；草稿保留，但不再提交到旧链接。
+          pickerMessage = this.t('shareUpdateUnavailable');
+          say(this.t('shareUpdateUnavailable'));
+          void refreshShares();
+          return;
+        }
+        // 策略与正文各自有版本，即便正文未变化，另一台设备也可能刚刚排除某个分支。
+        if (workflow && !await confirmWorkflow(latest.shareUrl, target.id)) return;
+        if (latest.revisionId !== reviewed.manifest.baseRevisionId) {
+          if (!pickerRows.length) await openPicker();
+          if (!workflow && !await confirmWorkflow(latest.shareUrl, target.id)) return;
+          if (!await reviewLatest(latest, target.id, target.notebookId)) return;
+          // 实质冲突只展示一次，下一次确认才提交重算后的清单。
+          if (pickerConflicts.length) return;
+        }
+      }
       // 只有第二次点击才上传，复用已展示清单对应的原始 FormData。
       const share = reviewed;
+      const submittedShareUrl = reviewedShareUrl;
       await site.checkDevice(device);
       if (!alive() || reviewed !== share) return;
       if (reviewedExpiry !== undefined && reviewedExpiry <= Date.now()) {
         clearReview();
         throw new Error(this.t('shareExpiryInvalid'));
       }
-      clearReview();
+      // 不在这里 clearReview：上传失败时核对页和草稿要留在原地，供作者重试或返回修改。
       password.value = '';
       if (terminal) link.value = '';
       terminal = false;
       missing = false;
+      uploadFailed = false;
       // 请求可能已经受理但响应丢失，上传前记录任务 ID，关闭后仍可查询。
       this.session.track(share.jobId);
       this.pending = share;
@@ -2005,11 +2639,41 @@ export default class SiyuanPublish extends Plugin {
         if (error instanceof SiteError && ['UPLOAD_TOO_LARGE', 'INVALID_MANIFEST'].includes(error.code)) {
           terminal = true;
           this.pending = undefined;
+        } else {
+          // 明确未受理（如 503）时保留核对页，允许原地重试。
+          uploadFailed = true;
         }
         throw error;
       }
-      if (alive()) await follow(site, device, share.jobId, false, share.manifest.baseRevisionId !== null);
+      uploadFailed = false;
+      try {
+        if (alive()) await follow(site, device, share.jobId, false, share.manifest.baseRevisionId !== null);
+      } catch (error) {
+        // D27：确认后其他设备又改了基线，重新取清单并展示重算；草稿和原链接都保留。
+        if (error instanceof SiteError && error.code === 'BASE_CONFLICT' && target) {
+          const latest = (await new PublishSite(origin, this.transport).listDocumentShares(device, target.id))
+            .find(({ shareUrl }) => shareUrl === submittedShareUrl);
+          if (!alive()) return;
+          if (!latest?.membersComplete) {
+            pickerMessage = this.t('shareUpdateUnavailable');
+            say(this.t('shareUpdateUnavailable'));
+            void refreshShares();
+            return;
+          }
+          // 整链更新可能从未打开过选择器；先载入真实目录树再展示重算清单。
+          if (!pickerRows.length) await openPicker();
+          if (!await confirmWorkflow(latest.shareUrl, target.id)) return;
+          if (!await reviewLatest(latest, target.id, target.notebookId)) return;
+          pickerOpen = true;
+          render();
+          return;
+        }
+        throw error;
+      }
     });
+    // 选择器与表单共用同一套核对/提交逻辑，避免出现两条不同的更新路径。
+    action.onclick = submitAction;
+    pickerAction.onclick = submitAction;
     resend.onclick = () => void run(async () => {
       const { origin, device, jobId } = this.session.current;
       if (!device || !this.pending || this.pending.jobId !== jobId) return;
