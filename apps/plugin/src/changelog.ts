@@ -4,6 +4,15 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.14',
+    zh_CN: [
+      '思源转发请求失败时区分原因：连不上发布站、系统代理拦截、域名解析失败、证书校验失败、连接超时，各自给出对应提示，不再只显示内核错误码。',
+    ],
+    en_US: [
+      'When SiYuan fails to forward a request, the reason is now named: unreachable site, blocked system proxy, DNS failure, certificate failure, or timeout each get their own message instead of a bare kernel code.',
+    ],
+  },
+  {
     version: '0.1.13',
     zh_CN: [
       '分享改为以当前文档为入口：直接选择要分享的正文和目录里需要新建的文档，替换单篇链接或追加到已有分享。',
