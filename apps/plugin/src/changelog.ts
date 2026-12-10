@@ -4,6 +4,21 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.13',
+    zh_CN: [
+      '分享改为以当前文档为入口：直接选择要分享的正文和目录里需要新建的文档，替换单篇链接或追加到已有分享。',
+      '分享页换成页边书签样式：目录更轻，明暗切换更顺；宽表格不再出现系统横条，可拖动细轨或点两侧按钮横向浏览。',
+      '修复后台自动更新会把已排除的分支或文档带进新版本的问题。',
+      '请先更新发布站，再更新插件。',
+    ],
+    en_US: [
+      'Sharing now starts from the current document: pick the body to share and the documents to create in the directory, then replace a single link or append to an existing share.',
+      'The share page uses a marginal-bookmark style: a lighter index and smoother light/dark switching; wide tables drop the system scrollbar for a draggable rail with side buttons.',
+      'Fixed automatic updates carrying excluded branches or documents into a new version.',
+      'Update the publishing site before updating the plugin.',
+    ],
+  },
+  {
     version: '0.1.12',
     zh_CN: [
       '阅读后即焚的访问更严格：只有首次确认的浏览器能在 12 小时内继续阅读、翻页和取附件，其他浏览器立即失效。',
