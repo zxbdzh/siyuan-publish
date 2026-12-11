@@ -90,10 +90,10 @@ it('附件数量超限时，在发送任何附件请求前失败', async () => {
 const mib = 1024 * 1024;
 
 it('附件超限时取消响应，Content-Length 缺失或偏小也受实际字节数限制', async () => {
-  for (const length of [String(20 * mib + 1), '4', undefined]) {
+  for (const length of [String(64 * mib + 1), '4', undefined]) {
     const cancel = vi.fn();
     const response = new Response(new ReadableStream<Uint8Array>({
-      start(controller) { controller.enqueue(new Uint8Array(20 * mib + 1)); },
+      start(controller) { controller.enqueue(new Uint8Array(64 * mib + 1)); },
       cancel,
     }), { headers: length ? { 'content-length': length } : undefined });
     const read = vi.fn<typeof fetch>(async () => response);
@@ -104,15 +104,16 @@ it('附件超限时取消响应，Content-Length 缺失或偏小也受实际字�
 });
 
 it('累计超限后停止读取后续附件', async () => {
-  const html = [1, 2, 3, 4].map((i) => `<img src="assets/${i}.png">`).join('');
+  // 12 × 17 MiB = 204 MiB，第 12 个附件越过 200 MiB 上限后不该再读第 13 个。
+  const html = Array.from({ length: 13 }, (_, i) => `<img src="assets/${i}.png">`).join('');
   const read = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
     start(controller) { controller.enqueue(new Uint8Array(17 * mib)); controller.close(); },
   })));
   await expect(exportDocument(documentId, notebookId, kernel(html, {}, read))).rejects.toThrow('总大小');
-  expect(read).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenCalledTimes(12);
 });
 
-it('博客单篇允许超过 48 MiB，并按 100 MiB 限制正文与附件总量', async () => {
+it('博客与其他分享共用 200 MiB 的正文与附件总量上限', async () => {
   const chunk = new Uint8Array(17 * mib);
   const withAssets = (count: number) => kernel(
     Array.from({ length: count }, (_, index) => `<img src="assets/${index}.png">`).join(''),
@@ -124,9 +125,10 @@ it('博客单篇允许超过 48 MiB，并按 100 MiB 限制正文与附件总量
   await expect(exportDocument(documentId, notebookId, withAssets(3), true)).resolves.toMatchObject({
     assets: [0, 1, 2].map((index) => ({ path: `assets/${index}.png`, blob: expect.objectContaining({ size: 17 * mib }) })),
   });
-  await expect(exportDocument(documentId, notebookId, withAssets(6), true)).rejects.toMatchObject({
-    message: '思源正文与附件总大小超过 100 MiB。',
-    params: { limit: 100 },
+  // 12 × 17 MiB = 204 MiB，刚过 200 MiB 上限。
+  await expect(exportDocument(documentId, notebookId, withAssets(12), true)).rejects.toMatchObject({
+    message: '思源正文与附件总大小超过 200 MiB。',
+    params: { limit: 200 },
   });
 });
 
@@ -277,18 +279,18 @@ it('整批额度不够时只报一条并停止，不再逐篇重复，也不上�
   const transport = selectedKernel({
     [documentId]: { parentId, title: '主文档' },
     [docA]: { parentId, title: '第一篇', html: '<img src="assets/a1.png"><img src="assets/a2.png">' },
-    [docB]: { parentId, title: '第二篇', html: '<img src="assets/b1.png">' },
+    [docB]: { parentId, title: '第二篇', html: '<img src="assets/b1.png"><img src="assets/b2.png">' },
     [docC]: { parentId, title: '第三篇', html: '<img src="assets/c1.png">' },
-  }, { 'assets/a1.png': 17 * mib, 'assets/a2.png': 17 * mib, 'assets/b1.png': 15 * mib, 'assets/c1.png': 1024 });
+  }, { 'assets/a1.png': 50 * mib, 'assets/a2.png': 50 * mib,
+    'assets/b1.png': 50 * mib, 'assets/b2.png': 50 * mib, 'assets/c1.png': 1024 });
   const failed = vi.fn();
-  // 前两篇 34 MiB 读进去后只剩约 14 MiB，第二篇的 15 MiB 附件装不下，属于整批问题。
+  // 第一篇用掉 100 MiB，第二篇读到第二个附件时只剩不到 50 MiB，装不下就是整批问题。
   await expect(exportSelectedShareDocuments(documentId, notebookId,
     [{ documentId, title: '主文档' }, { documentId: docA, title: '第一篇' },
       { documentId: docB, title: '第二篇' }, { documentId: docC, title: '第三篇' }],
     true, transport, '无标题', vi.fn(), failed))
-    .rejects.toMatchObject({ key: 'errorSiyuanShareBatchTooLarge', params: { limit: 48, count: 2, title: '第二篇' } });
+    .rejects.toMatchObject({ key: 'errorSiyuanShareBatchTooLarge', params: { limit: 200, count: 2, title: '第二篇' } });
   expect(failed).not.toHaveBeenCalled();
-  // 第三篇不再读取：整批已经判定装不下，继续试只会重复同一条错误。
   expect(transport.mock.calls.filter(([url]) => String(url) === '/api/export/exportPreviewHTML')).toHaveLength(3);
 });
 
@@ -297,10 +299,19 @@ function selectedKernel(documents: Record<string, { parentId: string; title: str
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
     if (url.startsWith('/assets/')) {
-      // 附件按声明的大小合成，用来把整批额度耗到只剩一点点。
       const path = url.split('?', 1)[0]!.slice(1);
       if (assets[path] === undefined) throw new Error(`意外读取了未声明的附件 ${path}`);
-      return new Response(new Uint8Array(assets[path]!));
+      // 按声明大小流式重复同一个 1 MiB 块，避免上限提到 200 MiB 后测试真的分配几百兆。
+      const bytes = assets[path]!;
+      const chunk = new Uint8Array(Math.min(bytes, mib));
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (let left = bytes; left > 0; left -= chunk.byteLength) {
+            controller.enqueue(left >= chunk.byteLength ? chunk : chunk.subarray(0, left));
+          }
+          controller.close();
+        },
+      }));
     }
     expect(init).toMatchObject({ method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
     const body = JSON.parse(String(init?.body));

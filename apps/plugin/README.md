@@ -24,7 +24,7 @@ Right-click a notebook or document and choose **Publish to blog (including subdo
 - Publish an entire notebook, or the selected document and its descendants. Draft documents and their subtrees are skipped.
 - **Update blog (new and modified only)** updates previously published content. Automatic updates can be enabled or disabled for each directory.
 - **Set as blog root** opens an author confirmation page to add the selected notebook or subdirectory as a public source; it does not upload documents. Manage labels, ordering and disabled sources in **Admin → Blog directories** on the site.
-- The per-document blog export limit is 100 MiB. Separate limits still apply to document structures, attachments, ordinary shares and whole uploads; follow the error message to reduce the scope or attachments.
+- A share (including a single blog post) can carry up to 200 MiB of documents and attachments combined, with 64 MiB per attachment. Separate limits still apply to document structures, attachment counts and whole uploads; follow the error message to reduce the scope or attachments.
 
 The document-tree menu also lets you mark or unmark a document as a blog draft. A draft pauses publishing for its whole subtree.
 

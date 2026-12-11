@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
-import { AUTO_POST_PROTOCOL_VERSION, AUTO_SHARE_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, SHARE_PROTOCOL_VERSION, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput, type ShareChange } from '@siyuan-publish/shared';
+import { AUTO_POST_PROTOCOL_VERSION, AUTO_SHARE_PROTOCOL_VERSION, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, SHARE_FILE_MIB, SHARE_PROTOCOL_VERSION, SHARE_SOURCE_MIB, publishManifestSchema, shareAccessInputSchema, type PublishManifest, type ShareAccessInput, type ShareChange } from '@siyuan-publish/shared';
 import type { Device, PublishSite } from './site.js';
 import { SiteError } from './site.js';
 import type { SourceDocument } from './siyuan-document.js';
@@ -38,7 +38,9 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
   let size = 0;
   function add(path: string, blob: Blob) {
     size += blob.size;
-    if (files.length >= (single ? 100 : MAX_PUBLISH_FILES) || blob.size > 20 * mib || size >= 50 * mib) throw new SiteError('UPLOAD_TOO_LARGE');
+    // 与导出层共用同一组上限；单附件超限算附件本身太大，合计超限算整批装不下。
+    if (files.length >= (single ? 100 : MAX_PUBLISH_FILES) || blob.size > SHARE_FILE_MIB * mib ||
+        size >= SHARE_SOURCE_MIB * mib) throw new SiteError('UPLOAD_TOO_LARGE');
     files.push({ path, blob });
   }
   const documents = [];
@@ -185,7 +187,7 @@ export async function preparePostBatch(sources: readonly SourceDocument[], targe
       ...(source.documentId === target.documentId && target.alias ? { alias: target.alias } : {}),
       digest: await digest(html.blob), assets: refs, sourceUpdatedAt: source.sourceUpdatedAt });
   }
-  if (files.size > maxFiles || [...files.values()].some((blob) => blob.size > 20 * 1024 * 1024) ||
+  if (files.size > maxFiles || [...files.values()].some((blob) => blob.size > SHARE_FILE_MIB * 1024 * 1024) ||
       [...files.values()].reduce((sum, blob) => sum + blob.size, 0) >= maxUpload) throw new SiteError('UPLOAD_TOO_LARGE');
   const manifest = publishManifestSchema.safeParse({
     protocol: PROTOCOL_VERSION, jobId, deviceId: device.deviceId, deviceEpoch: 0, kind: 'post',

@@ -1,7 +1,7 @@
 import { type PublishTransport, type PublishResponse } from './publish-transport.js';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
 import { PluginMessageError, pluginError, type MessageParams } from './message-error.js';
-import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type AvSnapshot, type DynamicScope, type PublishManifest } from '@siyuan-publish/shared';
+import { MAX_PUBLISH_FILES, SHARE_FILE_MIB, SHARE_SOURCE_MIB, type AvSnapshot, type DynamicScope, type PublishManifest } from '@siyuan-publish/shared';
 import { exportDynamicDocument } from './dynamic-document.js';
 import { fetchBlogSiblingOrder, type BlogTreeRow } from './blog-tree.js';
 
@@ -29,9 +29,8 @@ const mib = 1024 * 1024;
 // 正文解析比纯字节占用更多内存，单独限制 HTML 和预览体积。
 const maxHtml = 4 * mib;
 const maxPreview = 20 * mib;
-const maxAsset = 20 * mib;
-// 博客有独立的批次上传空间；普通分享继续为 50 MiB 的打包限制预留开销。
-const blogSourceMib = 100;
+const maxAsset = SHARE_FILE_MIB * mib;
+// 博客与普通分享共用同一个单篇上限，整批合计由 SHARE_SOURCE_MIB 控制。
 const maxAssets = 99; // 保留单篇导出的附件数量限制，不用于限制整本的文档篇数。
 const nonBodyTags = new Set(['script', 'style', 'textarea', 'option', 'xmp', 'noscript', 'iframe',
   'object', 'embed', 'form', 'input', 'button', 'select', 'svg', 'math', 'template']);
@@ -194,7 +193,8 @@ async function readAsset(transport: PublishTransport, path: string, link: AssetL
       throw pluginError('errorSiyuanAssetReadFailed', `思源附件读取失败（${response.status}）。`, { status: response.status });
     }
     const chunks = remaining >= maxAsset
-      ? await readChunks(response, maxAsset, 'errorSiyuanAssetTooLarge', '思源附件大小超过 20 MiB。')
+      ? await readChunks(response, maxAsset, 'errorSiyuanAssetTooLarge', `思源附件大小超过 ${SHARE_FILE_MIB} MiB。`,
+        { limit: SHARE_FILE_MIB })
       : await readChunks(response, remaining, 'errorSiyuanDocumentTotalTooLarge',
         `思源正文与附件总大小超过 ${sourceLimitMib} MiB。`, { limit: sourceLimitMib });
     // 清单与 multipart 都只接收媒体类型的主体，不包含 charset 等参数。
@@ -251,7 +251,7 @@ const tooManyShareFiles = () => pluginError('shareTooManyFiles', '一次分享�
 /** 整批已用掉的 MiB，保留一位小数；用「已读取 N 篇共 X MiB」说清还差多少。 */
 const usedShareMib = (remaining: number) =>
   Math.round(Math.max(0, SHARE_SOURCE_MIB - Math.max(0, remaining) / mib) * 10) / 10;
-const shareTooLarge = () => pluginError('shareTooLarge', '本次分享的正文和附件超过 48 MiB。');
+const shareTooLarge = () => pluginError('shareTooLarge', `本次分享的正文和附件超过 ${SHARE_SOURCE_MIB} MiB。`, { limit: SHARE_SOURCE_MIB });
 
 /** 预览可能已把动态块渲染成普通 HTML，后台必须检查落盘源文档。 */
 export async function readAutomaticSource(documentId: string, notebookId: string, path: string, transport: PublishTransport) {
@@ -321,7 +321,7 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   if (budget && htmlBytes > budget.bytes) throw shareTooLarge();
   const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
   const assets: SourceDocument['assets'] = [];
-  const sourceLimitMib = blog ? blogSourceMib : SHARE_SOURCE_MIB;
+  const sourceLimitMib = SHARE_SOURCE_MIB;
   const batchBytes = budget?.bytes ?? Infinity;
   // 整批剩余额度低于单篇上限时，超限是批次装不下而不是这一篇太大，提示要指向减少勾选。
   const batchLimited = batchBytes < sourceLimitMib * mib;

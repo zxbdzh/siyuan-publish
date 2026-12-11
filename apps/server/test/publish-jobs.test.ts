@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
-import { AUTO_SHARE_PROTOCOL_VERSION, publishManifestSchema, type DynamicScope } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, publishManifestSchema, SHARE_FILE_MIB, type DynamicScope } from '@siyuan-publish/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -809,7 +809,8 @@ it('拒绝未完整结束的上传，不留下任务', async () => {
 
 it('按实际接收的字节限制正文大小', async () => {
   const manifest = fixture();
-  const oversized = Buffer.alloc(20 * 1024 * 1024 + 1);
+  // 跟随共享常量，单文件上限调整后这条测试不会悄悄退化成"未超限"。
+  const oversized = Buffer.alloc(SHARE_FILE_MIB * 1024 * 1024 + 1);
   const response = await upload(manifest, [{ ...files[0]!, bytes: oversized }, files[1]!]);
   expect(response.statusCode).toBe(413);
   expect(response.json().code).toBe('UPLOAD_TOO_LARGE');

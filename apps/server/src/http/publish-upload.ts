@@ -5,10 +5,10 @@ import { dirname, join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Busboy } from '@fastify/busboy';
-import { isSafeRelativePath, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, publishManifestSchema, SHARE_PROTOCOL_VERSION, shareAccessInputSchema, sharePasswordHashSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
+import { isSafeRelativePath, MAX_PUBLISH_FILES, MAX_PUBLISH_MANIFEST_BYTES, publishManifestSchema, SHARE_FILE_MIB, SHARE_PROTOCOL_VERSION, shareAccessInputSchema, sharePasswordHashSchema, type PublishManifest, type ShareAccessInput } from '@siyuan-publish/shared';
 
-// 批次上传仍受总大小与单文件大小限制；篇数及文件数和插件共用限制。
-const MAX_FILE = 20 * 1024 * 1024;
+// 批次上传仍受总大小与单文件大小限制；篇数、文件数和单文件上限都和插件共用同一组常量。
+const MAX_FILE = SHARE_FILE_MIB * 1024 * 1024;
 export const MAX_UPLOAD = 256 * 1024 * 1024;
 
 export class UploadError extends Error {
