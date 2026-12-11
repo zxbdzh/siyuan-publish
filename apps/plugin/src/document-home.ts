@@ -5,32 +5,37 @@ import { SiteError, type Device, type PublishSite, type WorkflowShare } from './
 export type DocumentTarget = { id: string; notebookId: string; title: string };
 export type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
 
+/** 按钮图标只引用思源图标集里现存的 symbol（如 iconShare 不存在，缺名会渲染空白）。 */
+const icon = (name: string) => `<svg class="syp-button-icon" aria-hidden="true"><use xlink:href="#${name}"></use></svg>`;
+
 export function documentHomeMarkup(t: Translate) {
   return `<div class="syp-dialog syp-home" data-home>
     <p class="syp-document" data-home-document></p>
     <section class="syp-home-section"><div class="syp-home-heading"><h3>${t('homeDirectLinks')}</h3>
-      <button class="b3-button" data-home-action="share" type="button">${t('homeNewShare')}</button></div>
+      <button class="b3-button" data-home-action="share" type="button">${icon('iconForward')}${t('homeNewShare')}</button></div>
       <p class="syp-record-meta" data-home-direct-status></p><ul class="syp-home-links" data-home-direct></ul></section>
     <section class="syp-home-section"><h3>${t('homeDirectoryLinks')}</h3>
       <p class="syp-record-meta" data-home-containing-status></p><ul class="syp-home-links" data-home-containing></ul>
-      <button class="b3-button b3-button--text" data-home-reload type="button" hidden>${t('retryShareLookup')}</button></section>
+      <button class="b3-button b3-button--text" data-home-reload type="button" hidden>${icon('iconRefresh')}${t('retryShareLookup')}</button></section>
     <section class="syp-home-section"><div class="syp-home-heading"><h3>${t('homeBlog')}</h3>
-      <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${t('publishBlogCurrent')}</button></div>
+      <button class="b3-button b3-button--outline" data-home-action="blog" type="button">${icon('iconPublish')}${t('publishBlogCurrent')}</button></div>
       <p class="syp-record-meta" data-home-blog-status></p><div class="syp-home-inline" data-home-blog-links></div></section>
     <p data-home-status role="status" aria-live="polite"></p>
     <nav class="syp-home-nav" aria-label="${t('publishHome')}">
-      <button class="b3-button b3-button--text" data-home-action="published" type="button">${t('published')}</button>
-      <button class="b3-button b3-button--text" data-home-action="status" type="button">${t('publishStatus')}</button>
-      <button class="b3-button b3-button--text" data-home-settings type="button">${t('publishSettings')}</button>
-      <button class="b3-button b3-button--text" data-home-changelog type="button">${t('whatsNew')}</button>
+      <button class="b3-button b3-button--text" data-home-action="published" type="button">${icon('iconFiles')}${t('published')}</button>
+      <button class="b3-button b3-button--text" data-home-action="status" type="button">${icon('iconTaskInProgress')}${t('publishStatus')}</button>
+      <button class="b3-button b3-button--text" data-home-settings type="button">${icon('iconSettings')}${t('publishSettings')}</button>
+      <button class="b3-button b3-button--text" data-home-changelog type="button">${icon('iconSparkles')}${t('whatsNew')}</button>
     </nav></div>`;
 }
 
-function button(label: string, action: () => void, primary = false) {
+function button(label: string, action: () => void, primary = false, iconName?: string) {
   const element = document.createElement('button');
   element.className = primary ? 'b3-button' : 'b3-button b3-button--outline';
   element.type = 'button';
-  element.textContent = label;
+  if (iconName) element.insertAdjacentHTML('afterbegin', icon(iconName));
+  // 名称可能带文档标题，用文本节点写入，避免标题里的尖括号被当成标签。
+  element.append(document.createTextNode(label));
   element.onclick = action;
   return element;
 }
@@ -122,17 +127,17 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
             for (const control of updateControls) control.disabled = false;
           }
         };
-        const primary = button(t('homeUpdateOne', { title: target.title }), () => void publish(false), true);
+        const primary = button(t('homeUpdateOne', { title: target.title }), () => void publish(false), true, 'iconRefresh');
         primary.dataset.updateOne = '';
-        const manage = button(t('shareAddMembers'), () => actions.manage(share));
+        const manage = button(t('shareAddMembers'), () => actions.manage(share), false, 'iconUsers');
         manage.dataset.manage = '';
         buttons.append(primary, manage);
         updateControls.add(primary);
         if (share.hasDirectory || share.members.length > 1) {
-          const whole = button(t('homeUpdateWhole'), () => void publish(true));
+          const whole = button(t('homeUpdateWhole'), () => void publish(true), false, 'iconRefresh');
           updateControls.add(whole); buttons.append(whole);
         }
-        buttons.append(button(t('homeLinkSettings'), () => actions.settings(share)));
+        buttons.append(button(t('homeLinkSettings'), () => actions.settings(share), false, 'iconSettings'));
         if (share.latestFailure) {
           const failure = share.latestFailure;
           const member = 'documentId' in failure && share.members.find((item) => item.documentId === failure.documentId);
@@ -157,7 +162,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
   void readShares();
   const blogStatus = get('[data-home-blog-status]');
   const blogLinks = get('[data-home-blog-links]');
-  blogLinks.append(button(t('blogDocumentSettings'), actions.blogSettings));
+  blogLinks.append(button(t('blogDocumentSettings'), actions.blogSettings, false, 'iconSettings'));
   blogStatus.textContent = t('homeBlogLoading');
   void site.getPostState(device, target.id).then((post) => {
     if (!actions.alive()) return;

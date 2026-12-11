@@ -19,6 +19,8 @@ const host = vi.hoisted(() => {
     disabled = false;
     setAttribute(name: string, _value: string) { if (name === 'disabled') this.disabled = true; }
     removeAttribute(name: string) { if (name === 'disabled') this.disabled = false; }
+    // 替身不渲染图标：真实 DOM 的按钮会插入 svg，这里只要调用不抛错。
+    insertAdjacentHTML() {}
     href = '';
     clicked = false;
     checked = false;

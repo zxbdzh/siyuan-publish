@@ -172,6 +172,9 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-record-meta { color: var(--b3-theme-on-surface); font-size: 12px; }
 .syp-record-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .syp-record-actions button { min-height: 28px; padding: 2px 10px; font-size: 12px; }
+/* 按钮前图标随文字基线对齐；行内操作按钮更小，避免撑高密集的记录行。 */
+.syp-button-icon { width: 14px; height: 14px; margin-inline-end: 4px; vertical-align: -2px; fill: currentColor; }
+.syp-record-actions .syp-button-icon { width: 12px; height: 12px; }
 /* 设置面板的字段行；密码行按可见性切换。 */
 .syp-record-settings > label { display: grid; gap: 4px; font-weight: 500; }
 .syp-record-settings input, .syp-record-settings select { width: 100%; min-width: 0; box-sizing: border-box; }

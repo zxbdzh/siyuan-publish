@@ -57,21 +57,23 @@ const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${
 // 旧版本把开关存在浏览器本机，升级时按同一前缀迁移一次。
 const autoRootsFile = 'background-roots.json';
 const legacyAutoUpdatePrefix = 'siyuan-publish:auto-update:v1:';
+// 面板按钮共用同一套内置图标；只引用图标集里现存的 symbol，缺名会渲染成空白。
+const buttonIcon = (name: string) => `<svg class="syp-button-icon" aria-hidden="true"><use xlink:href="#${name}"></use></svg>`;
 const markup = (t: (key: MessageKey, params?: Record<string, string | number>) => string) => `<div class="syp-dialog" style="grid-template-columns:minmax(0,1fr);max-height:calc(85vh - 48px);overflow:auto;overflow-wrap:anywhere;box-sizing:border-box">
   <section class="syp-connection" data-connection aria-label="${t('publishSettings')}">
     <form class="syp-row" data-field="settings">
       <label for="syp-site">${t('siteAddress')}</label>
       <input id="syp-site" class="b3-text-field" type="text" inputmode="url" placeholder="https://share.example.com" autocomplete="off" required>
       <div class="syp-actions">
-        <button class="b3-button b3-button--text" type="submit">${t('saveAddress')}</button>
-        <button class="b3-button b3-button--outline" data-test-connection type="button">${t('testConnection')}</button>
+        <button class="b3-button b3-button--text" type="submit">${buttonIcon('iconSave')}${t('saveAddress')}</button>
+        <button class="b3-button b3-button--outline" data-test-connection type="button">${buttonIcon('iconCloud')}${t('testConnection')}</button>
       </div>
     </form>
     <p class="syp-status" data-connection-status role="status"></p>
-    <button class="b3-button b3-button--text" data-blog-navigation type="button">${t('manageBlogNavigation')}</button>
+    <button class="b3-button b3-button--text" data-blog-navigation type="button">${buttonIcon('iconRoute')}${t('manageBlogNavigation')}</button>
     <p>${t('blogNavigationHint')}</p>
     <div class="syp-row"><span>${t('thisDevice')}</span><span data-device role="status"></span>
-      <button class="b3-button b3-button--outline" data-bind type="button">${t('getPairingCode')}</button></div>
+      <button class="b3-button b3-button--outline" data-bind type="button">${buttonIcon('iconKey')}${t('getPairingCode')}</button></div>
     <div class="syp-section" data-pairing hidden>
       <div>${t('pairingCode')} <code data-code></code></div>
       <div>${t('pairingInstructions')}</div>
@@ -84,7 +86,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         <p class="syp-document" data-picker-title>${t('sharePickerTitle')}</p>
         <p class="syp-share-hint" data-picker-link></p>
       </div>
-      <button class="b3-button b3-button--text" data-picker-back type="button">${t('sharePickerExit')}</button>
+      <button class="b3-button b3-button--text" data-picker-back type="button">${buttonIcon('iconBack')}${t('sharePickerExit')}</button>
     </div>
     <div class="syp-picker-tools" data-picker-tools>
       <label class="syp-picker-search" for="syp-picker-search">${t('sharePickerSearch')}
@@ -95,7 +97,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         <input id="syp-picker-changes" type="checkbox" data-picker-changes style="${checkboxStyle}">
         ${t('sharePickerChangesOnly')}
       </label>
-      <button class="b3-button b3-button--outline" data-picker-reload type="button" hidden>${t('sharePickerRetry')}</button>
+      <button class="b3-button b3-button--outline" data-picker-reload type="button" hidden>${buttonIcon('iconRefresh')}${t('sharePickerRetry')}</button>
     </div>
     <p class="syp-share-hint" data-picker-status role="status" aria-live="polite"></p>
     <p class="syp-share-hint syp-picker-policy" data-picker-policy hidden></p>
@@ -106,8 +108,8 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
       <p class="syp-share-hint" data-picker-summary></p>
       <p class="syp-picker-count" data-picker-count role="status" aria-live="polite"></p>
       <div class="syp-actions">
-        <button class="b3-button b3-button--outline" data-picker-cancel type="button">${t('cancel')}</button>
-        <button class="b3-button" data-picker-action type="button">${t('sharePickerReviewChanges')}</button>
+        <button class="b3-button b3-button--outline" data-picker-cancel type="button">${buttonIcon('iconClose')}${t('cancel')}</button>
+        <button class="b3-button" data-picker-action type="button">${buttonIcon('iconPreview')}${t('sharePickerReviewChanges')}</button>
       </div>
     </div>
   </section>
@@ -119,7 +121,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         <label for="syp-share-target" data-share-target-label hidden>${t('shareTarget')}</label>
         <select id="syp-share-target" class="b3-select" hidden></select>
         <p class="syp-share-hint" data-share-lookup role="status" hidden></p>
-        <button class="b3-button b3-button--outline" data-share-reload type="button" hidden>${t('retryShareLookup')}</button>
+        <button class="b3-button b3-button--outline" data-share-reload type="button" hidden>${buttonIcon('iconRefresh')}${t('retryShareLookup')}</button>
         <fieldset class="syp-share-scope" data-share-new-scope>
           <legend>${t('shareScope')}</legend>
           <label><input type="radio" name="syp-scope" value="doc" checked>${t('shareScopeDoc')}</label>
@@ -135,15 +137,15 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
           <details class="syp-config-help" data-config-help hidden>
             <summary data-config-summary>${t('configHelpTitle')}</summary>
             <p>${t('configHelpSteps')}</p>
-            <button class="b3-button b3-button--outline" data-copy-background type="button" hidden>${t('copyBackgroundConfig')}</button>
-            <button class="b3-button b3-button--outline" data-verify-background type="button">${t('homeVerify')}</button>
+            <button class="b3-button b3-button--outline" data-copy-background type="button" hidden>${buttonIcon('iconCopy')}${t('copyBackgroundConfig')}</button>
+            <button class="b3-button b3-button--outline" data-verify-background type="button">${buttonIcon('iconShieldCheck')}${t('homeVerify')}</button>
             <p data-verify-result role="status"></p>
           </details>
         </fieldset>
         <fieldset class="syp-share-group" data-share-access-group>
           <legend>${t('shareAccessGroupTitle')}</legend>
           <p class="syp-share-hint" data-share-members-incomplete hidden>${t('shareMembersIncomplete')}</p>
-          <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${t('shareAddMembers')}</button>
+          <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${buttonIcon('iconUsers')}${t('shareAddMembers')}</button>
           <label for="syp-visibility" data-share-access>${t('shareVisibility')}</label>
           <select id="syp-visibility" class="b3-select" data-share-access>
             <option value="link">${t('shareVisibilityLink')}</option>
@@ -185,15 +187,15 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
       <p class="syp-status" data-alias-hint hidden>${t('articleAddressHint')}</p>
       <div class="syp-row" data-autoupdate hidden>
         <span>${t('autoUpdate')}</span><span data-autoupdate-text></span>
-        <button class="b3-button b3-button--outline" data-resume type="button">${t('resumeAutoUpdate')}</button>
+        <button class="b3-button b3-button--outline" data-resume type="button">${buttonIcon('iconRefresh')}${t('resumeAutoUpdate')}</button>
       </div>
     </details>
     <div class="syp-actions">
-      <button class="b3-button b3-button--text" data-close type="button">${t('cancel')}</button>
-      <button class="b3-button b3-button--text" data-share-back type="button" hidden>${t('shareBackToMembers')}</button>
-      <button class="b3-button b3-button--text" data-reset type="button" hidden>${t('clearTask')}</button>
-      <button class="b3-button b3-button--outline" data-resend type="button" hidden>${t('retryUpload')}</button>
-      <button class="b3-button" data-action type="button">${t('publishAndCreateLink')}</button>
+      <button class="b3-button b3-button--text" data-close type="button">${buttonIcon('iconClose')}${t('cancel')}</button>
+      <button class="b3-button b3-button--text" data-share-back type="button" hidden>${buttonIcon('iconBack')}${t('shareBackToMembers')}</button>
+      <button class="b3-button b3-button--text" data-reset type="button" hidden>${buttonIcon('iconTrashcan')}${t('clearTask')}</button>
+      <button class="b3-button b3-button--outline" data-resend type="button" hidden>${buttonIcon('iconUpload')}${t('retryUpload')}</button>
+      <button class="b3-button" data-action type="button">${buttonIcon('iconPublish')}${t('publishAndCreateLink')}</button>
     </div>
     <p class="syp-share-hint" data-action-hint role="status" hidden></p>
   </div>
@@ -205,9 +207,9 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
     <label for="syp-link">${t('shareLink')}</label>
     <input id="syp-link" class="b3-text-field" readonly>
     <div class="syp-actions">
-      <button class="b3-button b3-button--outline" data-copy type="button">${t('copyLink')}</button>
-      <button class="b3-button b3-button--outline" data-result-open type="button">${t('shareOpenLink')}</button>
-      <button class="b3-button" data-result-done type="button">${t('completeAction')}</button>
+      <button class="b3-button b3-button--outline" data-copy type="button">${buttonIcon('iconCopy')}${t('copyLink')}</button>
+      <button class="b3-button b3-button--outline" data-result-open type="button">${buttonIcon('iconOpenWindow')}${t('shareOpenLink')}</button>
+      <button class="b3-button" data-result-done type="button">${buttonIcon('iconCheck')}${t('completeAction')}</button>
     </div>
   </section>
 </div>`;
@@ -265,7 +267,7 @@ export default class SiyuanPublish extends Plugin {
       if (!target) return;
       if (target.kind === 'doc') {
         let shareItem: HTMLElement | undefined;
-        event.detail.menu.addItem({ label: this.t('share'), icon: 'iconShare',
+        event.detail.menu.addItem({ label: this.t('share'), icon: 'iconForward',
           bind: (element: HTMLElement) => { shareItem = element; }, click: () => this.shareFromTree(target) });
         void this.documentShares(target.id)?.then((shares) => {
           const label = shareItem?.querySelector('.b3-menu__label');
@@ -575,8 +577,8 @@ export default class SiyuanPublish extends Plugin {
       <p class="syp-document" data-blog-options-title></p><label>${this.t('articleAddress')}
       <input class="b3-text-field" data-blog-options-alias maxlength="128" spellcheck="false"></label>
       <p class="syp-record-meta">${this.t('articleAddressHint')}</p><p data-blog-options-feedback role="status"></p>
-      <div class="syp-actions"><button class="b3-button b3-button--outline" data-blog-navigation>${this.t('manageBlogNavigation')}</button>
-      <button class="b3-button" data-blog-options-save>${this.t('homeSaveSettings')}</button></div></div>`,
+      <div class="syp-actions"><button class="b3-button b3-button--outline" data-blog-navigation>${buttonIcon('iconRoute')}${this.t('manageBlogNavigation')}</button>
+      <button class="b3-button" data-blog-options-save>${buttonIcon('iconSave')}${this.t('homeSaveSettings')}</button></div></div>`,
       destroyCallback: () => { if (this.workflowDialog === dialog) this.workflowDialog = undefined; } });
     this.workflowDialog = dialog;
     dialog.element.querySelector<HTMLElement>('[data-blog-options-title]')!.textContent = target.title;
@@ -611,7 +613,7 @@ export default class SiyuanPublish extends Plugin {
     </section>`).join('');
     const dialog = new Dialog({ title: this.t('whatsNew'), width: 'min(560px, 92vw)',
       content: `<div class="syp-dialog syp-changelog">${body}
-        <div class="syp-actions"><button class="b3-button" data-whats-new-close type="button">${this.t('whatsNewClose')}</button></div>
+        <div class="syp-actions"><button class="b3-button" data-whats-new-close type="button">${buttonIcon('iconCheck')}${this.t('whatsNewClose')}</button></div>
       </div>` });
     dialog.element.querySelector<HTMLButtonElement>('[data-whats-new-close]')!.onclick = () => dialog.destroy();
   }
@@ -640,8 +642,8 @@ export default class SiyuanPublish extends Plugin {
         <div class="syp-status-line"><span>${this.t('statusShareAuto')}</span><span data-status-share role="status"></span></div>
       </section>
       <div class="syp-actions">
-        <button class="b3-button b3-button--text" data-status-published type="button">${this.t('published')}</button>
-        <button class="b3-button b3-button--outline" data-status-close type="button">${this.t('close')}</button>
+        <button class="b3-button b3-button--text" data-status-published type="button">${buttonIcon('iconFiles')}${this.t('published')}</button>
+        <button class="b3-button b3-button--outline" data-status-close type="button">${buttonIcon('iconClose')}${this.t('close')}</button>
       </div>
     </div>`, destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
@@ -767,8 +769,8 @@ export default class SiyuanPublish extends Plugin {
         </select></label>`}
         <p data-blog-description>${this.t(descriptionKey)}</p>
         <div class="syp-actions">
-          <button class="b3-button b3-button--outline" data-blog-cancel type="button">${this.t('cancel')}</button>
-          <button class="b3-button" data-blog-confirm type="button">${this.t('reviewBlogBatch')}</button>
+          <button class="b3-button b3-button--outline" data-blog-cancel type="button">${buttonIcon('iconClose')}${this.t('cancel')}</button>
+          <button class="b3-button" data-blog-confirm type="button">${buttonIcon('iconPreview')}${this.t('reviewBlogBatch')}</button>
         </div>
       </div>`,
       destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
@@ -820,7 +822,7 @@ export default class SiyuanPublish extends Plugin {
           <option value="active">${this.t('publishedFilterActive')}</option>
           <option value="history">${this.t('publishedFilterHistory')}</option>
         </select>
-        <button class="b3-button b3-button--outline" data-records-refresh type="button">${this.t('refreshRecords')}</button>
+        <button class="b3-button b3-button--outline" data-records-refresh type="button">${buttonIcon('iconRefresh')}${this.t('refreshRecords')}</button>
       </div>
       <p class="syp-status" data-records-status role="status" aria-live="polite"></p>
       <ul class="syp-records" data-records></ul>
@@ -945,8 +947,8 @@ export default class SiyuanPublish extends Plugin {
       const dialog = new Dialog({ title: this.t('confirmActionTitle'), content: `<div class="syp-dialog">
         <p data-confirm-message></p>
         <div class="syp-actions">
-          <button class="b3-button b3-button--outline" data-confirm-cancel type="button">${this.t('cancel')}</button>
-          <button class="b3-button" data-confirm-ok type="button">${this.t('confirmAction')}</button>
+          <button class="b3-button b3-button--outline" data-confirm-cancel type="button">${buttonIcon('iconClose')}${this.t('cancel')}</button>
+          <button class="b3-button" data-confirm-ok type="button">${buttonIcon('iconCheck')}${this.t('confirmAction')}</button>
         </div>
       </div>`, destroyCallback: () => resolve(confirmed) });
       const root = dialog.element;
@@ -1013,8 +1015,8 @@ export default class SiyuanPublish extends Plugin {
       <p class="syp-share-hint">${this.t('shareBurnHint')}</p>
       <p class="syp-status" data-record-settings-status role="status" aria-live="polite"></p>
       <div class="syp-actions">
-        <button class="b3-button b3-button--outline" data-record-settings-cancel type="button">${this.t('cancel')}</button>
-        <button class="b3-button" data-record-settings-save type="button">${this.t('save')}</button>
+        <button class="b3-button b3-button--outline" data-record-settings-cancel type="button">${buttonIcon('iconClose')}${this.t('cancel')}</button>
+        <button class="b3-button" data-record-settings-save type="button">${buttonIcon('iconSave')}${this.t('save')}</button>
       </div>
     </div>`, width: 'min(560px, 92vw)', destroyCallback: () => undefined });
     const root = dialog.element;
@@ -1074,9 +1076,9 @@ export default class SiyuanPublish extends Plugin {
         <p>${this.t('draftMarked')}</p>
         <p data-draft-status role="status"></p>
         <div class="syp-actions">
-          <button class="b3-button b3-button--outline" data-draft-retry type="button" hidden>${this.t('draftRetryStatus')}</button>
-          <button class="b3-button b3-button--outline" data-draft-withdraw type="button" hidden>${this.t('withdrawPost')}</button>
-          <button class="b3-button" data-draft-done type="button">${this.t('completeAction')}</button>
+          <button class="b3-button b3-button--outline" data-draft-retry type="button" hidden>${buttonIcon('iconRefresh')}${this.t('draftRetryStatus')}</button>
+          <button class="b3-button b3-button--outline" data-draft-withdraw type="button" hidden>${buttonIcon('iconCloudOff')}${this.t('withdrawPost')}</button>
+          <button class="b3-button" data-draft-done type="button">${buttonIcon('iconCheck')}${this.t('completeAction')}</button>
         </div>
       </div>`, destroyCallback: () => { if (this.draftDialog === dialog) this.draftDialog = undefined; } });
     this.draftDialog = dialog;
@@ -1139,8 +1141,8 @@ export default class SiyuanPublish extends Plugin {
         content: `<div class="syp-dialog">
           <div class="syp-preview" data-preview></div>
           <div class="syp-actions">
-            <button class="b3-button b3-button--outline" data-cancel type="button">${this.t('cancel')}</button>
-            <button class="b3-button" data-confirm type="button">${count ? this.t('confirmBlogCount', { count }) : this.t('confirmAction')}</button>
+            <button class="b3-button b3-button--outline" data-cancel type="button">${buttonIcon('iconClose')}${this.t('cancel')}</button>
+            <button class="b3-button" data-confirm type="button">${buttonIcon('iconCheck')}${count ? this.t('confirmBlogCount', { count }) : this.t('confirmAction')}</button>
           </div>
         </div>`,
         destroyCallback: () => {
