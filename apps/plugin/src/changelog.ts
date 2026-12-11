@@ -4,6 +4,15 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.15',
+    zh_CN: [
+      '一次分享多篇文档、合计超出上传上限时，不再逐篇重复同一条错误：改为提示已经读取多少篇、占了多少空间、卡在哪一篇，方便直接取消勾选。',
+    ],
+    en_US: [
+      'When the selected documents exceed the upload budget, one message now names how many were read, how much space they use and which document no longer fits, instead of repeating the same error for every document.',
+    ],
+  },
+  {
     version: '0.1.14',
     zh_CN: [
       '思源转发请求失败时区分原因：连不上发布站、系统代理拦截、域名解析失败、证书校验失败、连接超时，各自给出对应提示，不再只显示内核错误码。',
