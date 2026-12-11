@@ -1,6 +1,6 @@
 {
   "name": "siyuan-publish",
-  "version": "0.1.13",
+  "version": "0.1.16",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.18.0",

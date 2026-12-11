@@ -4,6 +4,21 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.1.16',
+    zh_CN: [
+      '分享上限提高：一次分享的正文和附件合计最多 200 MiB，单个附件最多 64 MiB，博客不再单独按 100 MiB 限制。',
+      '菜单和面板按钮补上图标；按钮文字刷新时图标不再消失。',
+      '博客文章里的思源标题块会转成正式标题，文章目录能取到每个章节的锚点。',
+      '请先更新发布站，再更新插件。',
+    ],
+    en_US: [
+      'Higher limits: a single share can carry up to 200 MiB of documents and attachments combined, with 64 MiB per attachment; blog posts no longer use a separate 100 MiB cap.',
+      'Menu and panel buttons now show icons, and the icon survives when the button label is refreshed.',
+      'SiYuan heading blocks in blog articles become real headings, so the table of contents can link to each section.',
+      'Update the publishing site before updating the plugin.',
+    ],
+  },
+  {
     version: '0.1.15',
     zh_CN: [
       '一次分享多篇文档、合计超出上传上限时，不再逐篇重复同一条错误：改为提示已经读取多少篇、占了多少空间、卡在哪一篇，方便直接取消勾选。',
