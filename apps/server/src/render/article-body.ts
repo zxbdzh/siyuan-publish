@@ -3,6 +3,9 @@ import { renderMath } from './math.js';
 
 export type ArticleHeading = { id: string; text: string; level: number };
 
+/** 与清洗器一致：锚点只允许字母、数字、下划线和连字符。 */
+const anchorText = /^[\p{L}\p{N}_-]{1,128}$/u;
+
 export type PreparedBody = {
   html: string;
   /** 页面是否需要额外加载公式、代码高亮或图表资源。 */
@@ -46,6 +49,20 @@ export function prepareArticleHtml(html: string, options: { share?: string } = {
     code: $('[data-type="NodeCodeBlock"]').not('[data-subtype]').length > 0,
     mermaid,
   };
+  // 思源把标题块导出成 div[data-type=NodeHeading]，目录与锚点跳转只认 hN，这里转成语义标题。
+  $('[data-type="NodeHeading"]').each((_, element) => {
+    const node = $(element);
+    const level = Number(/^h([1-6])$/.exec(node.attr('data-subtype') ?? '')?.[1] ?? 2);
+    const heading = $(`<h${Math.min(Math.max(level, 1), 6)}></h${Math.min(Math.max(level, 1), 6)}>`);
+    heading.attr(node.attr() as Record<string, string>);
+    heading.removeAttr('data-type');
+    heading.removeAttr('data-subtype');
+    // 没有现成 id 时用思源块 ID 生成稳定锚点，重新发布也不会漂移。
+    const blockId = node.attr('data-node-id') ?? '';
+    if (!heading.attr('id') && anchorText.test(blockId)) heading.attr('id', `article-${blockId}`);
+    heading.append(node.contents());
+    node.replaceWith(heading);
+  });
   // 目录只依赖已有锚点：清洗器已把标题 id 统一加上 article- 前缀。
   const headings: ArticleHeading[] = [];
   $('h1[id], h2[id], h3[id], h4[id]').each((_, element) => {

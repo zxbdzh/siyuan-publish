@@ -135,6 +135,19 @@ it('文章有多个标题锚点时输出目录并转义标题文本', () => {
   expect(html).toContain('class="blog-article-body"');
 });
 
+it('思源标题块转成语义标题后生成目录锚点', () => {
+  // 官方导出把标题写成 div[data-type=NodeHeading]，页面上看着是标题，目录却取不到。
+  const body = prepareArticleHtml('<div data-type="NodeHeading" data-subtype="h2" data-node-id="20261203120000-aaaaaaa" class="h2"><div>第一章</div></div>'
+    + '<p>正文</p>'
+    + '<div data-type="NodeHeading" data-subtype="h3" data-node-id="20261203120001-bbbbbbb" class="h3"><div>小节</div></div>');
+  expect(body.html).toContain('<h2');
+  expect(body.html).not.toContain('data-type="NodeHeading"');
+  expect(body.headings).toEqual([
+    expect.objectContaining({ id: 'article-20261203120000-aaaaaaa', text: '第一章', level: 2 }),
+    expect.objectContaining({ id: 'article-20261203120001-bbbbbbb', text: '小节', level: 3 }),
+  ]);
+});
+
 const readingPage = { nonce: 'nonce', manifest: emptyManifest, theme: 'neo', darkTheme: 'neo', title: '甲 & 乙' };
 
 it('分享页在服务端合并思源首标题，Neo 编号不再挂到文章名，随后章节保留原结构', () => {
