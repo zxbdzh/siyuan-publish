@@ -7,6 +7,12 @@ export type Translate = (key: MessageKey, params?: Record<string, string | numbe
 
 /** 按钮图标只引用思源图标集里现存的 symbol（如 iconShare 不存在，缺名会渲染空白）。 */
 const icon = (name: string) => `<svg class="syp-button-icon" aria-hidden="true"><use xlink:href="#${name}"></use></svg>`;
+/** 改按钮文字时先取出图标，写完再放回最前，避免 textContent 把图标一起清掉。 */
+const setLabel = (button: HTMLElement, text: string) => {
+  const svg = button.querySelector('.syp-button-icon');
+  button.textContent = text;
+  if (svg) button.prepend(svg);
+};
 
 export function documentHomeMarkup(t: Translate) {
   return `<div class="syp-dialog syp-home" data-home>
@@ -171,7 +177,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     if (post?.readable && postAliasSchema.safeParse(post.alias).success) {
       blogLinks.append(link(t('homeReadBlog'), `${site.origin}/blog/${encodeURIComponent(post.alias)}`));
       const action = get<HTMLButtonElement>('[data-home-action="blog"]');
-      action.textContent = t('updateContent');
+      setLabel(action, t('updateContent'));
       action.onclick = actions.updateBlog;
     }
   }, (error) => { if (actions.alive()) blogStatus.textContent = actions.error(error); });

@@ -59,6 +59,12 @@ const autoRootsFile = 'background-roots.json';
 const legacyAutoUpdatePrefix = 'siyuan-publish:auto-update:v1:';
 // 面板按钮共用同一套内置图标；只引用图标集里现存的 symbol，缺名会渲染成空白。
 const buttonIcon = (name: string) => `<svg class="syp-button-icon" aria-hidden="true"><use xlink:href="#${name}"></use></svg>`;
+// 改按钮文字时先取出图标，写完再放回最前，避免 textContent 把图标一起清掉。
+const setButtonLabel = (button: HTMLElement, text: string) => {
+  const icon = button.querySelector('.syp-button-icon');
+  button.textContent = text;
+  if (icon) button.prepend(icon);
+};
 const markup = (t: (key: MessageKey, params?: Record<string, string | number>) => string) => `<div class="syp-dialog" style="grid-template-columns:minmax(0,1fr);max-height:calc(85vh - 48px);overflow:auto;overflow-wrap:anywhere;box-sizing:border-box">
   <section class="syp-connection" data-connection aria-label="${t('publishSettings')}">
     <form class="syp-row" data-field="settings">
@@ -1904,12 +1910,12 @@ export default class SiyuanPublish extends Plugin {
       pickerSearch.disabled = disabled;
       pickerChanges.disabled = disabled;
       pickerReload.disabled = disabled;
-      pickerBack.textContent = reviewing ? this.t('sharePickerBack') : this.t('sharePickerExit');
+      setButtonLabel(pickerBack, reviewing ? this.t('sharePickerBack') : this.t('sharePickerExit'));
       // 任务失败或响应不确定时，同一核对页直接提供重试入口。
       const currentJob = this.session.current.jobId;
       const retryPending = !!currentJob && (terminal || missing || uploadFailed) &&
         !!reviewed && reviewed.jobId === currentJob;
-      pickerAction.textContent = this.t(retryPending ? 'retryUpload' : reviewing ? 'shareConfirmUpdate' : 'sharePickerReviewChanges');
+      setButtonLabel(pickerAction, this.t(retryPending ? 'retryUpload' : reviewing ? 'shareConfirmUpdate' : 'sharePickerReviewChanges'));
       pickerAction.disabled = disabled || (!reviewing && (pickerState !== 'ready' || counts.added + counts.removed === 0));
       pickerCancel.disabled = this.busy;
     };
@@ -2051,8 +2057,8 @@ export default class SiyuanPublish extends Plugin {
       testConnection.disabled = this.busy || !address.value.trim();
       bind.hidden = !!device;
       bind.disabled = this.busy || dirty || !origin || this.checkedOrigin !== origin;
-      bind.textContent = this.t(pairing?.state === 'claimed' ? 'checkPairingAgain' :
-        pairing && (pairing.received || Date.now() < pairing.expiresAt) ? 'resumePairing' : 'getPairingCode');
+      setButtonLabel(bind, this.t(pairing?.state === 'claimed' ? 'checkPairingAgain' :
+        pairing && (pairing.received || Date.now() < pairing.expiresAt) ? 'resumePairing' : 'getPairingCode'));
       get('[data-device]').textContent = this.t(device ? 'deviceBoundStatus' : pairing?.state === 'awaitingClaim' ? 'deviceAwaitingClaim'
         : pairing?.state === 'awaitingApproval' ? 'devicePendingStatus' : 'deviceUnboundStatus');
       get('[data-pairing]').hidden = !pairing || !!device || pairing.state === 'claimed';
@@ -2089,8 +2095,8 @@ export default class SiyuanPublish extends Plugin {
       get('[data-expiry-row]').hidden = updating || expiry.value !== 'custom';
       // 上传失败或响应不确定时，表单入口也提供同一任务的重试。
       const retryTask = !!jobId && !!reviewed && reviewed.jobId === jobId && (uploadFailed || terminal || missing);
-      action.textContent = this.t(retryTask ? 'retryUpload' : unfinished ? 'queryPublishResult' : updating || (shares.length > 0 && !hasTarget)
-        ? (reviewed ? 'shareConfirmUpdate' : 'shareUpdate') : (reviewed ? 'shareConfirm' : 'shareReview'));
+      setButtonLabel(action, this.t(retryTask ? 'retryUpload' : unfinished ? 'queryPublishResult' : updating || (shares.length > 0 && !hasTarget)
+        ? (reviewed ? 'shareConfirmUpdate' : 'shareUpdate') : (reviewed ? 'shareConfirm' : 'shareReview')));
       action.disabled = this.busy || dirty || !device || (!unfinished && !retryTask &&
         (!target || shareLookup === 'loading' || !hasTarget || (updating && !update.membersComplete)));
       // 主按钮禁用时说明原因，不让用户对着灰按钮猜。用独立提示行，不覆盖任务状态。

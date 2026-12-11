@@ -10,9 +10,9 @@ const host = vi.hoisted(() => {
   class Element extends EventTarget {
     children: Element[] = [];
     private text = '';
-    // 与真实 DOM 一致：清空文本时同时移除子节点，列表刷新才能被观察到。
+    // 与真实 DOM 一致：写 textContent 会丢掉所有子节点，列表刷新和图标丢失才观察得到。
     get textContent() { return this.text; }
-    set textContent(value: string) { this.text = value; if (value === '') this.children.length = 0; }
+    set textContent(value: string) { this.text = value; this.children.length = 0; }
     className = '';
     value = '';
     hidden = false;
@@ -38,6 +38,7 @@ const host = vi.hoisted(() => {
     querySelectorAll(selector: string) { return this.all.get(selector) ?? []; }
     setAll(selector: string, items: Element[]) { this.all.set(selector, items); }
     append(...children: Element[]) { this.children.push(...children); }
+    prepend(...children: Element[]) { this.children.unshift(...children); }
     select() {}
     click() { this.clicked = true; this.onclick?.(); }
   }
@@ -1232,6 +1233,9 @@ it.each([false, true])('新建分享勾选 %s 只在发布成功后为该链接�
   expect(host.petal.get(autoSharesFile)).toEqual(stored);
   panel.element.querySelector('[data-action]').click();
   await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));
+  // 改按钮文字不能把前面的图标一起清掉。
+  const actionButton = panel.element.querySelector('[data-action]');
+  expect(actionButton.children).toContain(actionButton.querySelector('.syp-button-icon'));
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
   panel.element.querySelector('[data-action]').click();
   await vi.waitFor(() => expect(panel.element.querySelector('[data-result]').hidden).toBe(false));
