@@ -1,6 +1,6 @@
 import { type PublishTransport, type PublishResponse } from './publish-transport.js';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes, html as htmlConstants } from 'parse5';
-import { pluginError, type MessageParams } from './message-error.js';
+import { PluginMessageError, pluginError, type MessageParams } from './message-error.js';
 import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, type AvSnapshot, type DynamicScope, type PublishManifest } from '@siyuan-publish/shared';
 import { exportDynamicDocument } from './dynamic-document.js';
 import { fetchBlogSiblingOrder, type BlogTreeRow } from './blog-tree.js';
@@ -248,6 +248,9 @@ export async function documentPath(documentId: string, notebookId: string, trans
 
 type ShareBudget = { files: number; bytes: number };
 const tooManyShareFiles = () => pluginError('shareTooManyFiles', '一次分享最多上传 {limit} 个文件（含正文和附件）。', { limit: MAX_PUBLISH_FILES });
+/** 整批已用掉的 MiB，保留一位小数；用「已读取 N 篇共 X MiB」说清还差多少。 */
+const usedShareMib = (remaining: number) =>
+  Math.round(Math.max(0, SHARE_SOURCE_MIB - Math.max(0, remaining) / mib) * 10) / 10;
 const shareTooLarge = () => pluginError('shareTooLarge', '本次分享的正文和附件超过 48 MiB。');
 
 /** 预览可能已把动态块渲染成普通 HTML，后台必须检查落盘源文档。 */
@@ -319,9 +322,21 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
   const assets: SourceDocument['assets'] = [];
   const sourceLimitMib = blog ? blogSourceMib : SHARE_SOURCE_MIB;
-  let remaining = Math.min(sourceLimitMib * mib, budget?.bytes ?? Infinity) - htmlBytes;
+  const batchBytes = budget?.bytes ?? Infinity;
+  // 整批剩余额度低于单篇上限时，超限是批次装不下而不是这一篇太大，提示要指向减少勾选。
+  const batchLimited = batchBytes < sourceLimitMib * mib;
+  let remaining = Math.min(sourceLimitMib * mib, batchBytes) - htmlBytes;
   for (const [path, link] of paths) {
-    const blob = await readAsset(transport, path, link, notebookId, directory, remaining, sourceLimitMib);
+    let blob: Blob;
+    try {
+      blob = await readAsset(transport, path, link, notebookId, directory, remaining, sourceLimitMib);
+    } catch (error) {
+      if (batchLimited && error instanceof PluginMessageError && error.key === 'errorSiyuanDocumentTotalTooLarge') {
+        throw pluginError('errorSiyuanShareBatchTooLarge', `本次选择的正文与附件合计超过 ${SHARE_SOURCE_MIB} MiB。`,
+          { limit: SHARE_SOURCE_MIB });
+      }
+      throw error;
+    }
     remaining -= blob.size;
     assets.push({ path, blob });
   }
@@ -398,7 +413,16 @@ export async function exportSelectedShareDocuments(documentId: string, notebookI
       sources.push(source);
       budget.files -= 1 + source.assets.length;
       budget.bytes -= new Blob([source.html]).size + source.assets.reduce((sum, asset) => sum + asset.blob.size, 0);
-    } catch (error) { failed(member.title || untitledTitle, error); }
+    } catch (error) {
+      // 整批装不下就立刻停：继续逐篇试只会把同一条错误重复几十遍，也看不出该减多少。
+      if (error instanceof PluginMessageError && error.key === 'errorSiyuanShareBatchTooLarge') {
+        throw pluginError('errorSiyuanShareBatchTooLarge', `本次选择的正文与附件合计超过 ${SHARE_SOURCE_MIB} MiB。`, {
+          limit: SHARE_SOURCE_MIB, count: sources.length, used: usedShareMib(budget.bytes),
+          title: member.title || untitledTitle,
+        });
+      }
+      failed(member.title || untitledTitle, error);
+    }
   }
   if (sources.length !== members.length) return;
   const current = sources.find((source) => source.documentId === documentId);
@@ -436,8 +460,19 @@ export async function exportShareDocuments(documentId: string, notebookId: strin
   for (const [index, row] of rows.entries()) {
     progress(index + 1, rows.length);
     // 给其他待导出的正文预留文件位置，避免在已确定超限时继续读附件。
-    const source = await exportDocument(row.id, notebookId, transport, false, untitledTitle,
-      { files: budget.files - (rows.length - index - 1), bytes: budget.bytes });
+    let source: SourceDocument;
+    try {
+      source = await exportDocument(row.id, notebookId, transport, false, untitledTitle,
+        { files: budget.files - (rows.length - index - 1), bytes: budget.bytes });
+    } catch (error) {
+      // 新建整树分享也共享一个额度，超限时补上已导出篇数，别让占位符原样露给作者。
+      if (error instanceof PluginMessageError && error.key === 'errorSiyuanShareBatchTooLarge') {
+        throw pluginError('errorSiyuanShareBatchTooLarge', `本次选择的正文与附件合计超过 ${SHARE_SOURCE_MIB} MiB。`, {
+          limit: SHARE_SOURCE_MIB, count: sources.length, used: usedShareMib(budget.bytes), title: row.title,
+        });
+      }
+      throw error;
+    }
     if (source.treePath !== row.path.slice(0, -3)) {
       throw pluginError('documentMovedDuringExport', '导出时文档位置已变化，请重新发布。');
     }

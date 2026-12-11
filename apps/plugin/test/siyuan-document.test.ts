@@ -270,9 +270,38 @@ it('任一成员读取失败时列出失败标题并丢弃整份导出结果', a
   expect(transport.mock.calls.filter(([url]) => url === '/api/export/exportPreviewHTML')).toHaveLength(3);
 });
 
-function selectedKernel(documents: Record<string, { parentId: string; title: string; failPreview?: boolean }>) {
+it('整批额度不够时只报一条并停止，不再逐篇重复，也不上传部分结果', async () => {
+  const docA = '20261203120001-aaaaaaa';
+  const docB = '20261203120002-bbbbbbb';
+  const docC = '20261203120003-ccccccc';
+  const transport = selectedKernel({
+    [documentId]: { parentId, title: '主文档' },
+    [docA]: { parentId, title: '第一篇', html: '<img src="assets/a1.png"><img src="assets/a2.png">' },
+    [docB]: { parentId, title: '第二篇', html: '<img src="assets/b1.png">' },
+    [docC]: { parentId, title: '第三篇', html: '<img src="assets/c1.png">' },
+  }, { 'assets/a1.png': 17 * mib, 'assets/a2.png': 17 * mib, 'assets/b1.png': 15 * mib, 'assets/c1.png': 1024 });
+  const failed = vi.fn();
+  // 前两篇 34 MiB 读进去后只剩约 14 MiB，第二篇的 15 MiB 附件装不下，属于整批问题。
+  await expect(exportSelectedShareDocuments(documentId, notebookId,
+    [{ documentId, title: '主文档' }, { documentId: docA, title: '第一篇' },
+      { documentId: docB, title: '第二篇' }, { documentId: docC, title: '第三篇' }],
+    true, transport, '无标题', vi.fn(), failed))
+    .rejects.toMatchObject({ key: 'errorSiyuanShareBatchTooLarge', params: { limit: 48, count: 2, title: '第二篇' } });
+  expect(failed).not.toHaveBeenCalled();
+  // 第三篇不再读取：整批已经判定装不下，继续试只会重复同一条错误。
+  expect(transport.mock.calls.filter(([url]) => String(url) === '/api/export/exportPreviewHTML')).toHaveLength(3);
+});
+
+function selectedKernel(documents: Record<string, { parentId: string; title: string; failPreview?: boolean; html?: string }>,
+  assets: Record<string, number> = {}) {
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
+    if (url.startsWith('/assets/')) {
+      // 附件按声明的大小合成，用来把整批额度耗到只剩一点点。
+      const path = url.split('?', 1)[0]!.slice(1);
+      if (assets[path] === undefined) throw new Error(`意外读取了未声明的附件 ${path}`);
+      return new Response(new Uint8Array(assets[path]!));
+    }
     expect(init).toMatchObject({ method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
     const body = JSON.parse(String(init?.body));
     if (url === '/api/file/getFile') {
@@ -289,7 +318,7 @@ function selectedKernel(documents: Record<string, { parentId: string; title: str
     if (url === '/api/filetree/getHPathByID') return success(`/${document.title}`);
     if (url === '/api/export/exportPreviewHTML') {
       if (document.failPreview) return Response.json({ code: -1, data: null });
-      return success({ id: body.id, name: document.title, type: 'NodeDocument', content,
+      return success({ id: body.id, name: document.title, type: 'NodeDocument', content: document.html ?? content,
         attrs: { title: document.title, updated: '20261203123456' } });
     }
     throw new Error(`意外的合成请求 ${url}`);

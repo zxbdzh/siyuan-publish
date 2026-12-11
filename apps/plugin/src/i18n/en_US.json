@@ -336,6 +336,7 @@
   "errorSiyuanAssetPathAmbiguous": "A SiYuan attachment path is ambiguous and cannot be exported safely.",
   "errorSiyuanAssetTooLarge": "A SiYuan attachment exceeds 20 MiB.",
   "errorSiyuanDocumentTotalTooLarge": "The SiYuan document and attachments exceed {limit} MiB.",
+  "errorSiyuanShareBatchTooLarge": "The {count} documents read so far use {used} MiB; adding \"{title}\" would exceed the {limit} MiB batch limit. Uncheck some documents; the share stays unchanged.",
   "errorSiyuanPreviewTooLarge": "The SiYuan preview response exceeds the size limit.",
   "errorSiyuanMetadataTooLarge": "The SiYuan document metadata exceeds the size limit.",
   "errorSiyuanAssetReadFailed": "Could not read the SiYuan attachment (HTTP {status}).",
