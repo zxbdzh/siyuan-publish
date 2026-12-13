@@ -50,8 +50,11 @@ export async function cleanupBurnedShare(db: AppDatabase, dataDir: string, publi
 /** 启动时补清上次中断遗留的焚毁内容；仍在阅读窗口内的分享不动。 */
 export async function cleanupExpiredBurns(db: AppDatabase, dataDir: string, now = Date.now(),
   onError: (error: unknown, publicationId: string) => void = () => undefined): Promise<number> {
-  const rows = db.prepare(`SELECT p.id AS publicationId FROM publications p JOIN shares s ON s.publication_id = p.id
-    WHERE s.burned_at IS NOT NULL AND s.burned_at <= ? ORDER BY s.burned_at LIMIT ?`)
+  // 清理后仍保留分享和版本行。先排除已经清空的版本，避免旧记录每轮占满 100 个名额。
+  const rows = db.prepare(`SELECT s.publication_id AS publicationId FROM shares s
+    WHERE s.burned_at <= ? AND EXISTS (SELECT 1 FROM revisions r
+      WHERE r.publication_id = s.publication_id AND r.state <> 'withdrawn')
+    ORDER BY s.burned_at, s.publication_id LIMIT ?`)
     .all(now - BURN_SESSION_MS, MAX_BURN_CLEANUPS_PER_RUN) as Array<{ publicationId: string }>;
   let cleaned = 0;
   for (const row of rows) {

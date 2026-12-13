@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
@@ -164,6 +164,30 @@ it('确认之前只给说明页，点过之后才看到正文', async () => {
     .toEqual(expect.any(Number));
 });
 
+it('两个浏览器同时确认只有一个能读，12 小时整即使还没清理也不能取正文、目录或图', async () => {
+  const { path, publicationId } = await publishShare({ visibility: 'link', burnAfterRead: true }, 'tree');
+  const claim = () => app.inject({ method: 'POST', url: path + '/burn',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: '' });
+  const responses = await Promise.all([claim(), claim()]);
+  expect(responses.map(r => r.statusCode).sort()).toEqual([303, 410]);
+  expect(responses.find(r => r.statusCode === 410)!.headers['set-cookie']).toBeUndefined();
+  const cookie = String(responses.find(r => r.statusCode === 303)!.headers['set-cookie']).split(';')[0]!;
+  const burnedAt = db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(publicationId) as number;
+  const end = burnedAt + BURN_SESSION_MS;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(end - 1);
+  try {
+    const read = () => app.inject({ url: path, headers: { cookie } });
+    const asset = () => app.inject({ url: `/assets/${digest(png)}/pixel.png?share=${path.split('/').at(-1)}`, headers: { cookie } });
+    expect((await read()).statusCode).toBe(200);
+    expect((await asset()).statusCode).toBe(200);
+    clock.mockReturnValue(end);
+    expect((await read()).statusCode).toBe(410);
+    expect((await asset()).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: path + '/contents', headers: { cookie },
+      payload: { documentId: childId, query: '第二篇' } })).statusCode).toBe(404);
+  } finally { clock.mockRestore(); }
+});
+
 it('首次确认后，同链接的第二个浏览器不能再次领取焚毁会话', async () => {
   const { path, publicationId } = await publishShare({ visibility: 'link', burnAfterRead: true });
   const firstCookie = await confirmBurn(path);
@@ -313,6 +337,34 @@ it('单篇分享也给本文目录，标题不足两节时不占栏', async () =
   const tree = await publishShare({ visibility: 'link' }, 'tree');
   const child = await app.inject(`${tree.path}?doc=${childId}`);
   expect(load(child.body)('nav.blog-toc').length).toBe(0);
+});
+
+it('分批清理能处理第 101 条过期分享，仍被其他分享使用的图片保持可读', async () => {
+  const kept = await publishShare({ visibility: 'link' });
+  const last = await publishShare({ visibility: 'link', burnAfterRead: true });
+  await confirmBurn(last.path);
+  // 前面排满一轮清理名额。清空后仍需保留这些分享记录，供旧链接显示已焚毁。
+  const entry = db.prepare(`INSERT INTO publications (id, kind, document_id, current_revision_id, created_at, updated_at)
+    VALUES (?, 'share', ?, ?, 1, 1)`);
+  const share = db.prepare(`INSERT INTO shares (publication_id, short_id, visibility, burn_after_read, burned_at, created_at)
+    VALUES (?, ?, 'link', 1, 2, 1)`);
+  const revision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, created_at, state)
+    VALUES (?, ?, 1, '合成文档', '旧正文', 'digest', 1, 'active')`);
+  db.transaction(() => {
+    for (let n = 0; n < 100; n++) {
+      const id = randomUUID();
+      entry.run(id, documentId, id);
+      share.run(id, id);
+      revision.run(id, id);
+    }
+  })();
+  const sweep = () => cleanupExpiredBurns(db, dataDir, Date.now() + BURN_SESSION_MS);
+  expect(await sweep()).toBe(100);
+  expect(await sweep()).toBe(1);
+  expect(await sweep()).toBe(0);
+  expect(db.prepare('SELECT html FROM revisions WHERE id = ?').pluck().get(last.revisionId)).toBe('');
+  const image = load((await app.inject(kept.path)).body)('article img').attr('src')!;
+  expect((await app.inject(image)).rawPayload).toEqual(png);
 });
 
 it('阅读窗口结束后清掉正文与附件，旧链接仍显示已焚毁', async () => {
