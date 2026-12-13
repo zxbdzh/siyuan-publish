@@ -36,6 +36,17 @@ export const visitStatistics = z.object({
   destinations: visits.extend({ publicationId: z.string().uuid().nullable(), kind: z.enum(['share', 'post']).nullable(),
     title: z.string().nullable() }).array(),
 });
+const statusTime = z.number().int().nonnegative().max(8_640_000_000_000_000);
+export const deviceStatusSchema = z.object({
+  deviceId: z.string().uuid(), checkedAt: statusTime, shareOrigin: z.string().optional(),
+  autoDevice: z.object({ name: z.string().min(1).max(80), current: z.boolean() }).nullable(),
+  freeBytes: z.number().int().safe().nonnegative().nullable(), minFreeBytes: z.number().int().safe().nonnegative(),
+  readingStyles: z.boolean(),
+  backups: z.array(z.object({
+    target: z.enum(['local', 's3']), state: z.enum(['none', 'running', 'complete', 'failed']),
+    lastSuccessAt: statusTime.nullable(),
+  })).max(2),
+});
 export const managementState = z.object({ permissions: z.array(z.object({
   id: z.string().uuid(), scope: managementScope, approved: z.boolean(), expiresAt: z.number().int(),
 })).max(3) });

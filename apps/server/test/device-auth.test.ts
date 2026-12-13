@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -142,6 +142,43 @@ it('连接检测只返回站点标识与绑定能力，不创建授权请求', a
   expect(db.prepare('SELECT count(*) FROM device_authorizations').pluck().get()).toBe(0);
 });
 
+it('站点状态只供有效设备，备份失败仍标出上次成功的快照且不泄露路径或错误', async () => {
+  const pending = await pairing(), cookie = await authorCookie();
+  await manage('approve', pending.userCode, cookie);
+  const { deviceId, deviceToken } = (await claim(pending.deviceCode)).json().data;
+  const url = '/api/device/status';
+  const read = () => app.inject({ url, headers: { authorization: 'Bearer ' + deviceToken } });
+  expect((await app.inject({ url, headers: { cookie } })).statusCode).toBe(401);
+  const empty = await read();
+  expect(empty.headers['cache-control']).toBe('no-store');
+  expect(empty.json().data).toMatchObject({ deviceId, shareOrigin: siteUrl, autoDevice: null,
+    backups: [], readingStyles: false, freeBytes: expect.any(Number), checkedAt: expect.any(Number) });
+  expect((await app.inject({ method: 'POST', url: '/api/devices/' + deviceId + '/auto-publish',
+    headers: { cookie, origin: siteUrl }, payload: {} })).statusCode).toBe(200);
+  await app.close();
+  const dir = path.join(dataDir, 'static');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'base.css'), 'body{}');
+  await writeFile(path.join(dir, 'theme.css'), 'body{}');
+  await writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ base: 'base.css', vendor: {},
+    themes: { both: { modes: ['light', 'dark'], url: 'theme.css' } } }));
+  app = buildApp({ config: { ...config, theme: 'both', shareUrl: 'https://share.example.test',
+    backupKey: 'fixture-backup', minFreeSpace: Number.MAX_SAFE_INTEGER }, db, setupToken: 'fixture-setup', logger: false });
+  expect((await read()).json().data.backups).toEqual([{ target: 'local', state: 'none', lastSuccessAt: null }]);
+  db.prepare(`INSERT INTO backup_snapshots (id, created_at, manifest_key, size, state, error_message)
+    VALUES ('ok', 1000, 'private-key', 1, 'complete', NULL), ('bad', 2000, 'private-key2', 0, 'failed', 'private-path')`).run();
+  const status = await read();
+  expect(status.json().data).toMatchObject({ shareOrigin: 'https://share.example.test',
+    autoDevice: { name: device.name, current: true }, readingStyles: true, minFreeBytes: Number.MAX_SAFE_INTEGER,
+    backups: [{ target: 'local', state: 'failed', lastSuccessAt: 1000 }] });
+  for (const hidden of [deviceToken, 'private-', 'fixture-backup', 'manifest_key', 'error_message', 'dataDir']) {
+    expect(status.body).not.toContain(hidden);
+  }
+  await writeFile(path.join(dir, 'theme.css'), '');
+  expect((await read()).json().data.readingStyles).toBe(false);
+  db.prepare('UPDATE devices SET revoked_at = 1 WHERE id = ?').run(deviceId);
+  expect((await read()).json()).toMatchObject({ code: 'DEVICE_REVOKED', data: null });
+});
 it('设备领取状态区分网页授权和插件领取，并能定位到对应设备', async () => {
   const pending = await pairing();
   const cookie = await authorCookie();

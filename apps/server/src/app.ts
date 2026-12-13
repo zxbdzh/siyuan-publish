@@ -98,8 +98,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   registerSetupRoutes(app, options.db, options.config, options.setupToken);
   const authorAuth = registerAuthorAuthRoutes(app, options.db, options.config, options.githubFetch ?? fetch);
-  // 临时恢复实例只供内网核对，不接受设备授权和插件发布（D103、D107）。
-  if (!options.config.restoreMode) registerDeviceAuthRoutes(app, options.db, options.config, authorAuth);
   registerBlogRootRoutes(app, options.db, authorAuth);
   // 邮箱加密与 SMTP 都配置好才启用通知；任一缺失时评论照常工作。恢复实例一律不发信。
   const emailCrypto = options.config.masterKey ? createEmailCrypto(options.config.masterKey) : undefined;
@@ -189,6 +187,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     siteName: options.config.siteName,
     commentEmail: !!notifier,
   };
+  // 恢复实例不接受设备授权。状态页核对本进程实际使用的清单和备份目标。
+  if (!options.config.restoreMode) {
+    registerDeviceAuthRoutes(app, options.db, options.config, authorAuth, page, Object.keys(backupServices));
+  }
   const readableShare = registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page, options.config,
     // 分域时分享页的「返回首页」指向博客主域；单域名时保持相对路径。
     options.config.siteUrl ? new URL('/', options.config.siteUrl).href : '/');

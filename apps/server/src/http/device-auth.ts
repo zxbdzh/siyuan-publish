@@ -10,6 +10,9 @@ import type { registerAuthorAuthRoutes } from './author-auth.js';
 import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
 import { deviceManagementPage } from './device-page.js';
 import { isSetupComplete } from './setup.js';
+import { readingStylesReady, type ReadingStyles } from './static.js';
+import { shareOriginOf } from '../share-links.js';
+import { DEFAULT_MIN_FREE_SPACE, freeSpace } from '../publish/retention.js';
 
 const PAIRING_SECONDS = 600;
 const MAX_PENDING = 256;
@@ -42,6 +45,7 @@ export function authenticateDevice(db: AppDatabase, authorization: string | unde
 
 export function registerDeviceAuthRoutes(
   app: FastifyInstance, db: AppDatabase, config: Config, authorAuth: ReturnType<typeof registerAuthorAuthRoutes>,
+  page: ReadingStyles, backupTargets: string[],
 ): void {
   const siteUrl = config.siteUrl ? new URL(config.siteUrl) : undefined;
   const startPairing = db.transaction((device: z.infer<typeof deviceDetails>, requestIp: string) => {
@@ -209,6 +213,30 @@ export function registerDeviceAuthRoutes(
     return ok(request, { ...result.device, epoch: epoch ?? 0, protectionVersion: protectionVersion(db) });
   });
 
+  // 只返回状态摘要。快照名、存储位置、错误详情和设备令牌都不属于发布设备可读信息。
+  const backupStatus = db.prepare(`SELECT
+    COALESCE((SELECT state FROM backup_snapshots WHERE target = @target ORDER BY created_at DESC, rowid DESC LIMIT 1), 'none') AS state,
+    max(created_at) AS lastSuccessAt FROM backup_snapshots WHERE target = @target AND state = 'complete'`);
+  app.get('/api/device/status', async (request, reply) => {
+    noStore(reply);
+    const auth = authenticateDevice(db, request.headers.authorization);
+    if (auth.status !== 'authenticated') return fail(request, reply, 401,
+      auth.status === 'revoked' ? 'DEVICE_REVOKED' : 'AUTH_REQUIRED', '请重新核对设备授权。');
+    const [freeBytes, readingStyles] = await Promise.all([
+      freeSpace(config.dataDir).catch(() => null), readingStylesReady(config.dataDir, page),
+    ]);
+    if (authenticateDevice(db, request.headers.authorization).status !== 'authenticated') {
+      return fail(request, reply, 401, 'DEVICE_REVOKED', '设备授权已撤销。');
+    }
+    const automatic = db.prepare(`SELECT d.id, d.name FROM publish_state s JOIN devices d ON d.id = s.auto_device_id
+      WHERE s.id = 1 AND d.auto_publish = 1 AND d.revoked_at IS NULL`).get() as { id: string; name: string } | undefined;
+    return ok(request, {
+      deviceId: auth.device.id, checkedAt: Date.now(), shareOrigin: shareOriginOf(config.shareUrl ?? config.siteUrl),
+      autoDevice: automatic ? { name: automatic.name, current: automatic.id === auth.device.id } : null,
+      freeBytes, minFreeBytes: config.minFreeSpace ?? DEFAULT_MIN_FREE_SPACE, readingStyles,
+      backups: backupTargets.map(target => ({ target, ...backupStatus.get({ target }) as object })),
+    });
+  });
   // 与读者打开文章的条件对齐：在线目录没有正文，也不能提示为可读文章。
   const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused,
       p.id AS publicationId, r.title, r.id AS revisionId, r.created_at AS updatedAt, COALESCE(po.status = 'active' AND r.state = 'active' AND r.has_body = 1 AND ${readableBlogPost}, 0) AS readable
