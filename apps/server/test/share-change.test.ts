@@ -36,7 +36,7 @@ function addDevice() {
   return { id, authorization: `Bearer ${token}` };
 }
 
-function upload(manifest: PublishManifest, parts: readonly { path: string; type: string; bytes: Buffer }[]) {
+function upload(manifest: PublishManifest, parts: readonly { path: string; type: string; bytes: Buffer }[], previewEpoch?: number) {
   const boundary = `share-change-${randomUUID()}`;
   const payload = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n${JSON.stringify(manifest)}\r\n`),
@@ -46,7 +46,7 @@ function upload(manifest: PublishManifest, parts: readonly { path: string; type:
     ]),
     Buffer.from(`--${boundary}--\r\n`),
   ]);
-  return app.inject({ method: 'POST', url: api, headers: {
+  return app.inject({ method: 'POST', url: previewEpoch === undefined ? api : api + '?previewEpoch=' + previewEpoch, headers: {
     'content-type': `multipart/form-data; boundary=${boundary}`,
     authorization: authorDevice.authorization
   }, payload });
@@ -546,6 +546,49 @@ it('未来创建时间不能作为追加证据', async () => {
   const rejected = await upload(append, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }]);
   expect(rejected.statusCode).toBe(400);
   expect(rejected.json().code).toBe('INVALID_MANIFEST');
+});
+
+it('资料集从 4 篇增加到 6 篇，缺图、空间不足和更换设备时原链接仍保留四篇', async () => {
+  const group = treeManifest();
+  const parts = [...treeParts];
+  function expand(size: number) {
+    while (group.documents.length < size) {
+      const n = group.documents.length + 1;
+      const id = '2026120312000' + n + '-g2p4zkn';
+      const path = 'docs/' + n + '.html';
+      group.documents.push({ ...group.documents[1]!, documentId: id, title: '第' + n + '篇',
+        htmlPath: path, treePath: `/${documentId}/${id}`, siblingOrder: n - 1 });
+      parts.push({ path, type: 'text/html', bytes: childV1 });
+    }
+  }
+  expand(4);
+  expect((await upload(group, parts, 0)).statusCode).toBe(202);
+  const first = await finished(group.jobId);
+  const path = new URL(first.shareUrl).pathname;
+  const check = async (size: number) => {
+    const page = load((await app.inject(path)).body);
+    expect(page('nav[aria-label="分享文档"] a').map((_, a) => page(a).text()).get())
+      .toEqual(group.documents.slice(0, size).map(d => d.title));
+    expect((await app.inject(page('article img').attr('src')!)).rawPayload).toEqual(png);
+    expect((await app.inject(path + '?doc=' + group.documents[5]!.documentId)).statusCode).toBe(size === 6 ? 200 : 404);
+  };
+  expand(6);
+  group.jobId = randomUUID();
+  group.baseRevisionId = first.revisionId;
+  expect((await upload(group, parts.filter(p => p.type !== 'image/png'), 0)).json().code).toBe('INVALID_MANIFEST');
+  await check(4);
+  await app.close();
+  app = buildApp({ config: { ...config, minFreeSpace: Number.MAX_SAFE_INTEGER }, db, setupToken: 'fixture-setup', logger: false });
+  expect((await upload(group, parts, 0)).json().code).toBe('SPACE_INSUFFICIENT');
+  await check(4);
+  await app.close();
+  app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
+  db.prepare('INSERT INTO publish_state (id, epoch, auto_device_id) VALUES (1, 1, ?)').run(addDevice().id);
+  expect((await upload(group, parts, 0)).json().code).toBe('EPOCH_STALE');
+  await check(4);
+  expect((await upload(group, parts, 1)).statusCode).toBe(202);
+  expect(await finished(group.jobId)).toMatchObject({ state: 'done', documentCount: 6, shareUrl: first.shareUrl });
+  await check(6);
 });
 
 it('其他设备在核对后排除分支，提交旧清单不会加入该分支的新文档', async () => {

@@ -1158,6 +1158,33 @@ it('核对后线上新增未核对文档时列出实质冲突，再确认才更�
   expect(panel.element.querySelector('[data-result-count]').textContent).toBe('已分享 6 篇文档');
 });
 
+it.each(['核对后', '上传中'])('%s更换自动发布设备时，停止提交并保留资料集新增选择', async stage => {
+  const panel = seedMembers();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-share-list]').children).toHaveLength(4));
+  const picker = await openSharePicker(panel);
+  for (const index of [4, 5]) {
+    const choice = pickerChoice(picker, index);
+    choice.checked = true;
+    choice.dispatchEvent(new Event('change'));
+  }
+  const action = await reviewSharePicker(panel);
+  const original = host.request.getMockImplementation()!;
+  if (stage === '核对后') me = { ...me, epoch: 4 };
+  else host.request.mockImplementation(async (url, init) => {
+    if (new URL(String(url)).pathname === '/api/publish/jobs') {
+      me = { ...me, epoch: 4 };
+      return Response.json({ code: 'EPOCH_STALE' }, { status: 409 });
+    }
+    return original(url, init);
+  });
+  action.click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-picker-status]').textContent).toContain('自动发布设备'));
+  expect(callsTo('/api/publish/jobs')).toHaveLength(stage === '核对后' ? 0 : 1);
+  expect(pickerChoice(picker, 4).checked && pickerChoice(picker, 5).checked).toBe(true);
+  await reviewSharePicker(panel);
+  expect(callsTo('/api/publish/jobs')).toHaveLength(stage === '核对后' ? 0 : 1);
+});
+
 it('上传未受理时在同一核对页显示错误并可重试同一任务', async () => {
   const panel = seedMembers();
   await vi.waitFor(() => expect(panel.element.querySelector('[data-share-list]').children).toHaveLength(4));
@@ -1194,6 +1221,7 @@ it('上传未受理时在同一核对页显示错误并可重试同一任务', a
   await vi.waitFor(() => expect(panel.element.querySelector('[data-result]').hidden).toBe(false));
   expect(submittedIds).toHaveLength(2);
   expect(submittedIds[1]).toBe(submittedIds[0]);
+  expect(callsTo('/api/publish/jobs').map(([url]) => new URL(String(url)).searchParams.get('previewEpoch'))).toEqual(['3', '3']);
   expect(panel.element.querySelector('[data-result-count]').textContent).toBe('已分享 5 篇文档');
   expect(panel.element.querySelector('#syp-link').value).toBe(sharedUrl);
 });

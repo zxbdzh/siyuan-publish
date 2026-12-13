@@ -57,6 +57,7 @@ const deviceCookie: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof do
 // 文章地址按文档存在本机：它是作者的发布意图，不随思源工作区同步到其他设备。
 const aliasStorageKey = (documentId: string) => `siyuan-publish:alias:v1:${documentId}`;
 const takeoverEpochKey = (deviceId: string) => `siyuan-publish:takeover-epoch:${deviceId}`;
+type ReviewedShare = PreparedShare & { manifest: PublishManifest; previewEpoch: number };
 // 自动更新的目录清单由内核读取；只记录站点、设备和目录，不保存设备令牌。
 // 旧版本把开关存在浏览器本机，升级时按同一前缀迁移一次。
 const autoRootsFile = 'background-roots.json';
@@ -296,7 +297,7 @@ export default class SiyuanPublish extends Plugin {
     getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
   }, 'siyuan-publish:device:v1', defaultSite, deviceCookie);
   private readonly transport = createSiyuanTransport(fetch, undefined, getFrontend());
-  private pending: PreparedShare | undefined;
+  private pending: ReviewedShare | undefined;
   // 发布完成前还没有 publicationId；意愿随任务保留，关闭再打开面板也不能串到别的链接。
   private pendingShareAuto: (Omit<AutoShareEntry, 'publicationId'> & { jobId: string }) | undefined;
   private checkedOrigin: string | undefined;
@@ -1678,7 +1679,7 @@ export default class SiyuanPublish extends Plugin {
     const status = get('[data-status]');
     let terminal = false;
     let missing = false;
-    let reviewed: (PreparedShare & { manifest: PublishManifest }) | undefined;
+    let reviewed: ReviewedShare | undefined;
     let reviewedSources: SourceDocument[] = [];
     let reviewedExpiry: number | undefined;
     let resultPassword = '';
@@ -2537,6 +2538,15 @@ export default class SiyuanPublish extends Plugin {
       this.busy = true;
       render();
       try { await work(); } catch (error) {
+        // 设备接管后旧核对不可重放。退回选择页，保留作者已勾选的篇目。
+        if (error instanceof SiteError && error.code === 'EPOCH_STALE' && reviewed) {
+          if (this.session.current.jobId === reviewed.jobId) {
+            this.session.track(null);
+            this.pending = this.pendingShareAuto = undefined;
+            missing = terminal = false;
+          }
+          clearReview();
+        }
         const text = this.errorText(error);
         // 选择器打开时全局状态被隐藏，错误同时写进选择器，草稿保留可重试。
         if (pickerOpen) pickerMessage = reviewed ? this.t('sharePickerFailedKept', { error: text }) : text;
@@ -2788,7 +2798,7 @@ export default class SiyuanPublish extends Plugin {
           if (known.state === 'failed') await site.retryJob(device, jobId);
         } catch (error) {
           if (!(error instanceof SiteError) || error.code !== 'NOT_FOUND') throw error;
-          await site.submitShare(device, retryShare);
+          await site.submitShare(device, retryShare, { previewEpoch: retryShare.previewEpoch });
         }
         uploadFailed = false;
         if (alive()) await follow(site, device, jobId, false, retryShare.manifest.baseRevisionId !== null);
@@ -2819,7 +2829,7 @@ export default class SiyuanPublish extends Plugin {
           const untitled = this.t('untitledDocument');
           const progress = (current: number, total: number) => say(this.t('shareExportProgress', { current, total }));
           memberErrors = [];
-          const { protectionVersion } = await site.getDevice(device);
+          const { epoch, protectionVersion } = await site.getDevice(device);
           const result = update
             ? await exportSelectedShareDocuments(target.id, target.notebookId,
               selectedMemberList(selectedMembers), update.hasDirectory, transport, untitled,
@@ -2838,7 +2848,7 @@ export default class SiyuanPublish extends Plugin {
           draftMembers = await readReviewDrafts(sources, transport);
           const batch = await prepareShareBatch(sources, batchTarget, device, access, undefined, baseRevisionId, undefined, protectionVersion);
           if (!alive() || controller.signal.aborted) return;
-          reviewed = batch;
+          reviewed = { ...batch, previewEpoch: epoch };
           reviewedSources = sources;
           reviewedExpiry = access?.expiresAt;
           reviewedShareUrl = update?.shareUrl ?? '';
@@ -2903,7 +2913,8 @@ export default class SiyuanPublish extends Plugin {
           const untitled = this.t('untitledDocument');
           const progress = (current: number, total: number) => say(this.t('shareExportProgress', { current, total }));
           memberErrors = [];
-          const { protectionVersion } = await site.getDevice(device);
+          const { epoch, protectionVersion } = await site.getDevice(device);
+          if (reviewed && reviewed.previewEpoch !== epoch) throw new SiteError('EPOCH_STALE');
           const result = await exportSelectedShareDocuments(documentId, notebookId, reconciled.members,
             latest.hasDirectory, transport, untitled, progress,
             (title, error) => memberErrors.push(this.t('shareMemberUnreadable', { title, error: this.errorText(error) })));
@@ -2927,7 +2938,7 @@ export default class SiyuanPublish extends Plugin {
           for (const member of originalMembers) if (!pickerRows.some((row) => row.documentId === member.documentId)) {
             pickerRows.push({ ...member, treePath: member.treePath ?? null, depth: 0, position: pickerRows.length, local: false, online: true });
           }
-          reviewed = batch;
+          reviewed = { ...batch, previewEpoch: epoch };
           reviewedSources = result.sources;
           reviewedShareUrl = latest.shareUrl;
           uploadFailed = false;
@@ -2970,7 +2981,7 @@ export default class SiyuanPublish extends Plugin {
       // 只有第二次点击才上传，复用已展示清单对应的原始 FormData。
       const share = reviewed;
       const submittedShareUrl = reviewedShareUrl;
-      await site.checkDevice(device);
+      if ((await site.getDevice(device)).epoch !== share.previewEpoch) throw new SiteError('EPOCH_STALE');
       if (!alive() || reviewed !== share) return;
       if (reviewedExpiry !== undefined && reviewedExpiry <= Date.now()) {
         clearReview();
@@ -2990,7 +3001,7 @@ export default class SiyuanPublish extends Plugin {
         : undefined;
       render();
       say(this.t('uploadingContent'));
-      try { await site.submitShare(device, share); } catch (error) {
+      try { await site.submitShare(device, share, { previewEpoch: share.previewEpoch }); } catch (error) {
         if (error instanceof SiteError && ['UPLOAD_TOO_LARGE', 'INVALID_MANIFEST'].includes(error.code)) {
           terminal = true;
           this.pending = undefined;
@@ -3039,7 +3050,7 @@ export default class SiyuanPublish extends Plugin {
       } catch (error) {
         // 服务端没有可重放的记录：可能只是响应丢失，用同一 jobId 重传仍然幂等。
         if (!(error instanceof SiteError) || error.code !== 'NOT_FOUND') throw error;
-        await site.submitShare(device, this.pending);
+        await site.submitShare(device, this.pending, { previewEpoch: this.pending.previewEpoch });
       }
       if (alive()) await follow(site, device, jobId);
     });
