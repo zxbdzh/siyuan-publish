@@ -118,9 +118,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
   // 分享域名未配置时沿用站点主地址；测试可直接构造 Config 而无需补齐该字段。
   const shareUrl = options.config.shareUrl ?? options.config.siteUrl;
-  registerVisitRoutes(app, options.db, authorAuth, {
-    retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl, shareUrl,
-  });
   // 未配置 BACKUP_KEY 时备份不可用，但站点其他功能照常（D93、D125）。
   const backupServices: Partial<Record<'local' | 's3', ReturnType<typeof createBackupService>>> = {};
   if (options.config.backupKey) {
@@ -193,9 +190,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     codeDarkTheme: options.config.codeDarkTheme ?? 'base16/dracula',
     siteName: options.config.siteName,
   };
-  registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page, options.config,
+  const readableShare = registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page, options.config,
     // 分域时分享页的「返回首页」指向博客主域；单域名时保持相对路径。
     options.config.siteUrl ? new URL('/', options.config.siteUrl).href : '/');
+  registerVisitRoutes(app, options.db, authorAuth, readableShare, {
+    retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl, shareUrl,
+  });
   registerPostRoutes(app, options.db, page, options.config);
   registerGraphRoutes(app, options.db, options.config);
   registerHistoryRoutes(app, options.db, authorAuth, page);

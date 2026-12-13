@@ -3,6 +3,16 @@ export { renderAvSnapshot } from './av-snapshot.js';
 
 export const managementScope = z.enum(['comments', 'stats', 'topics']);
 export type ManagementScope = z.infer<typeof managementScope>;
+
+const visits = z.object({ count: z.number().int().nonnegative() });
+export const visitStatistics = z.object({
+  days: z.number().int(), total: z.number().int(), hasMore: z.boolean(),
+  series: visits.extend({ day: z.string() }).array(),
+  referrers: visits.extend({ host: z.string() }).array(),
+  devices: visits.extend({ deviceClass: z.enum(['mobile', 'tablet', 'desktop', 'unknown']) }).array(),
+  destinations: visits.extend({ publicationId: z.string().uuid().nullable(), kind: z.enum(['share', 'post']).nullable(),
+    title: z.string().nullable() }).array(),
+});
 export const managementState = z.object({ permissions: z.array(z.object({
   id: z.string().uuid(), scope: managementScope, approved: z.boolean(), expiresAt: z.number().int(),
 })).max(3) });

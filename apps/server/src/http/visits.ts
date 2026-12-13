@@ -3,6 +3,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
 import type { registerAuthorAuthRoutes } from './author-auth.js';
+import type { registerShareRoutes } from './shares.js';
+import { liveBlogPost, readableBlogPost } from '../publish/blog-discovery.js';
 import { authenticateDevice } from './device-auth.js';
 import { createRateLimit } from './rate-limit.js';
 
@@ -57,11 +59,29 @@ export function pruneVisits(db: AppDatabase, retentionDays: number, now = Date.n
 export type VisitOptions = { retentionDays?: number | undefined; siteUrl?: string | undefined; shareUrl?: string | undefined };
 
 export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
-  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, options: VisitOptions = {}): void {
+  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, readableShare: ReturnType<typeof registerShareRoutes>,
+  options: VisitOptions = {}): void {
   const retentionDays = options.retentionDays ?? DEFAULT_VISIT_RETENTION_DAYS;
   // 博客域与独立分享域之间的跳转仍算站内来源。
   const siteHosts = [options.siteUrl, options.shareUrl]
     .flatMap((value) => value ? [new URL(value).hostname.toLowerCase()] : []);
+  const post = db.prepare(`SELECT p.id ${liveBlogPost} AND r.has_body = 1 AND ${readableBlogPost}
+    AND po.publication_id = COALESCE((SELECT publication_id FROM posts WHERE alias = ?),
+      (SELECT publication_id FROM post_aliases WHERE alias = ?))`).pluck();
+  function destination(request: FastifyRequest, path: string) {
+    // 访问键只由本站核对，读者不能直接指定某个私有分享的发布对象。
+    if (path.startsWith('/p/')) {
+      const share = readableShare(request, path.slice(3));
+      return share && !share.burnAfterRead ? '@' + share.publicationId : undefined;
+    }
+    if (path.startsWith('/blog/')) {
+      let alias;
+      try { alias = decodeURIComponent(path.slice(6)); } catch { return; }
+      const id = post.get(alias, alias);
+      if (id) return '@' + id;
+    }
+    return path;
+  }
   const record = db.prepare(`INSERT INTO visits_daily (day, path, referrer_host, device_class, count)
     VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (day, path, referrer_host, device_class) DO UPDATE SET count = count + 1`);
@@ -85,14 +105,16 @@ export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
     if (typeof purpose === 'string' && purpose.includes('prefetch')) return reply.code(204).send();
     const input = visitsInput.safeParse(request.body);
     if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '访问上报格式无效。');
-    const path = normalizePath(input.data.path);
-    if (!path) return fail(request, reply, 400, 'BAD_REQUEST', '访问路径无效。');
+    const normalized = normalizePath(input.data.path);
+    if (!normalized) return fail(request, reply, 400, 'BAD_REQUEST', '访问路径无效。');
     const agent = request.headers['user-agent'] ?? '';
     const device = deviceClass(agent);
     // 爬虫不进入统计，避免热门文章被机器人刷高。
     if (device === 'bot') return reply.code(204).send();
     const ipHash = createHmac('sha256', hashSalt).update(request.ip).digest('hex');
     if (!limiter.allow(ipHash)) return fail(request, reply, 429, 'RATE_LIMITED', '请求太频繁，请稍后再试。');
+    const path = destination(request, normalized);
+    if (!path) return reply.code(204).send();
     const now = Date.now();
     const day = dayString(now);
     if (day !== lastPruneDay) {
@@ -114,19 +136,32 @@ export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
   app.get('/api/stats', async (request, reply) => {
     reply.header('cache-control', 'no-store');
     if (!authorAuth.getAuthor(request) && !authorAuth.hasPermission(request, 'stats')) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
-    const requested = Number((request.query as { days?: unknown }).days ?? 30);
-    const days = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), 365) : 30;
+    const query = z.object({ days: z.coerce.number().int().optional(), publicationId: z.string().uuid().optional(),
+      offset: z.coerce.number().int().min(0).max(1_000_000).default(0) }).safeParse(request.query);
+    if (!query.success) return fail(request, reply, 400, 'BAD_REQUEST', '请检查天数和发布去向。');
+    const { publicationId, offset } = query.data;
+    const days = Math.min(Math.max(query.data.days ?? 30, 1), 365);
     const since = dayString(Date.now() - (days - 1) * 24 * 60 * 60 * 1000);
-    const series = db.prepare(`SELECT day, SUM(count) AS count FROM visits_daily
-      WHERE day >= ? GROUP BY day ORDER BY day`).all(since) as Array<{ day: string; count: number }>;
-    const total = db.prepare('SELECT COALESCE(SUM(count), 0) FROM visits_daily WHERE day >= ?').pluck().get(since) as number;
-    const paths = db.prepare(`SELECT path, SUM(count) AS count FROM visits_daily
-      WHERE day >= ? GROUP BY path ORDER BY count DESC, path LIMIT ?`).all(since, MAX_TOP_PATHS);
+    const where = 'day >= ?' + (publicationId ? ' AND path = ?' : '');
+    const args = publicationId ? [since, '@' + publicationId] : [since];
+    const series = db.prepare(`SELECT day, SUM(count) AS count FROM visits_daily WHERE ${where}
+      GROUP BY day ORDER BY day`).all(...args) as Array<{ day: string; count: number }>;
+    const total = series.reduce((sum, row) => sum + row.count, 0);
+    const destinations = db.prepare(`WITH top AS (SELECT path, SUM(count) AS count FROM visits_daily
+      WHERE ${where} AND path GLOB '@*' GROUP BY path ORDER BY count DESC, path LIMIT ? OFFSET ?)
+      SELECT p.id AS publicationId, p.kind, r.title, top.count FROM top LEFT JOIN publications p ON p.id = substr(top.path, 2)
+      LEFT JOIN revisions r ON r.id = p.current_revision_id ORDER BY top.count DESC, top.path`)
+      .all(...args, MAX_TOP_PATHS + 1, offset);
+    // 旧接口仍列出公共页面路径。设备端只需要按去向的汇总，不返回任意访客提交的原路径。
+    const paths = authorAuth.getAuthor(request) ? db.prepare(`SELECT path, SUM(count) AS count FROM visits_daily
+      WHERE ${where} AND path NOT GLOB '@*' AND path NOT LIKE '/p/%'
+      GROUP BY path ORDER BY count DESC, path LIMIT ?`).all(...args, MAX_TOP_PATHS) : [];
     const referrers = db.prepare(`SELECT referrer_host AS host, SUM(count) AS count FROM visits_daily
-      WHERE day >= ? AND referrer_host <> '' GROUP BY referrer_host ORDER BY count DESC, host LIMIT ?`)
-      .all(since, MAX_TOP_PATHS);
+      WHERE ${where} AND referrer_host <> '' GROUP BY referrer_host ORDER BY count DESC, host LIMIT ?`)
+      .all(...args, MAX_TOP_PATHS);
     const devices = db.prepare(`SELECT device_class AS deviceClass, SUM(count) AS count FROM visits_daily
-      WHERE day >= ? GROUP BY device_class ORDER BY count DESC`).all(since);
-    return { code: 0, message: '', data: { days, since, total, series, paths, referrers, devices }, requestId: request.id };
+      WHERE ${where} GROUP BY device_class ORDER BY count DESC, device_class`).all(...args);
+    return { code: 0, message: '', data: { days, total, series, paths, referrers, devices,
+      destinations: destinations.slice(0, MAX_TOP_PATHS), hasMore: destinations.length > MAX_TOP_PATHS }, requestId: request.id };
   });
 }

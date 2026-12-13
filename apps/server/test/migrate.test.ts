@@ -62,6 +62,10 @@ describe('数据库迁移', () => {
           VALUES ('doc', 'book', '合成文档', '/', 0, 0);
         INSERT INTO publications (id, kind, document_id, created_at, updated_at)
           VALUES ('share', 'share', 'doc', 0, 0);
+        INSERT INTO shares(publication_id,short_id,visibility,created_at) VALUES ('share','known','link',1);
+        INSERT INTO visits_daily(day,path,referrer_host,device_class,count) VALUES
+          ('2026-12-01','/p/known','','mobile',3), ('2026-12-01','/p/lost','','mobile',2),
+          ('2026-12-01','/p/gone','','mobile',4), ('2026-12-01','/','','mobile',7);
         INSERT INTO revisions (id, publication_id, seq, title, html, digest, created_at, state)
           VALUES ('directory', 'share', 1, '目录', '', 'digest', 0, 'superseded'),
                  ('single', 'share', 2, '单篇', '', 'digest', 0, 'superseded'),
@@ -76,6 +80,9 @@ describe('数据库迁移', () => {
     const upgraded = await openDatabase(dataDir);
     try {
       expect(upgraded.prepare('SELECT share_directory_count FROM revisions ORDER BY seq').pluck().all()).toEqual([3, 0, null]);
+      expect(upgraded.prepare('SELECT path,count FROM visits_daily ORDER BY path').all()).toEqual([
+        { path: '/', count: 7 }, { path: '@share', count: 3 }, { path: '@unknown', count: 6 },
+      ]);
     } finally {
       upgraded.close();
     }

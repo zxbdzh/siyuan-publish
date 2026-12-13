@@ -77,6 +77,38 @@ it('只保存来源域名和设备类别，站内来源不记录', async () => {
   ]));
 });
 
+it('博客改名与资料集切篇按同一去向去重，统计中不保留分享凭据或私有备注', async () => {
+  const post = randomUUID(), share = randomUUID(), key = 'a'.repeat(22);
+  db.exec(`INSERT INTO documents (id, notebook_id, title, hpath, created_at, updated_at) VALUES ('d','n','手册','/',1,1);
+    INSERT INTO publications (id,kind,document_id,current_revision_id,created_at,updated_at)
+      VALUES ('${post}','post','d','r',1,1), ('${share}','share','d','s',1,1);
+    INSERT INTO revisions (id,publication_id,seq,title,html,digest,created_at,state)
+      VALUES ('r','${post}',1,'公开版','正文','a',1,'active'),('s','${share}',1,'团队版','正文','b',1,'active');
+    INSERT INTO posts (publication_id,alias,status) VALUES ('${post}','山野','active');
+    INSERT INTO shares (publication_id,short_id,visibility,created_at) VALUES ('${share}','${key}','link',1);
+    INSERT INTO share_workflows(publication_id,remark,updated_at) VALUES ('${share}','私有备注',1);`);
+  await visit({ path: '/blog/' + encodeURIComponent('山野') });
+  db.prepare('INSERT INTO post_aliases(alias,publication_id,created_at) VALUES (?,?,1)').run('山野',post);
+  db.prepare("UPDATE posts SET alias = 'guide'").run();
+  await visit({ path: '/blog/guide' });
+  await visit({ path: '/blog/山野' });
+  await visit({ path: '/p/' + key + '?doc=other' });
+  await visit({ path: '/p/' + key });
+  await visit({ path: '/p/' + 'x'.repeat(22) });
+  const stats = await asAuthor('/api/stats');
+  expect(stats.json().data.total).toBe(2);
+  expect(stats.json().data.destinations).toEqual(expect.arrayContaining([
+    { publicationId: post, title: '公开版', kind: 'post', count: 1 }, { publicationId: share, title: '团队版', kind: 'share', count: 1 },
+  ]));
+  expect(stats.body).not.toContain(key);
+  expect(stats.body).not.toContain('私有备注');
+  expect(db.prepare('SELECT path FROM visits_daily').pluck().all()).toEqual(expect.arrayContaining(['@' + post, '@' + share]));
+  const selected = (await asAuthor('/api/stats?publicationId=' + share)).json().data;
+  expect(selected.total).toBe(1);
+  expect(selected.destinations).toHaveLength(1);
+  expect(selected.devices).toEqual([{ deviceClass: 'desktop', count: 1 }]);
+  expect((await asAuthor('/api/stats?publicationId=bad')).statusCode).toBe(400);
+});
 it('机器人、预取、作者会话和已授权设备都不计入统计', async () => {
   expect((await visit({ path: '/blog/hello' }, { 'user-agent': 'Googlebot/2.1' })).statusCode).toBe(204);
   expect((await visit({ path: '/blog/hello' }, { 'sec-purpose': 'prefetch' })).statusCode).toBe(204);
