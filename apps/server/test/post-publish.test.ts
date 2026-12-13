@@ -667,6 +667,11 @@ it('中文别名按 URL 编码访问，旧地址跳转到编码后的地址', as
   const old = await app.inject(`/blog/${childId}`);
   expect(old.statusCode).toBe(301);
   expect(old.headers.location).toBe(`/blog/${encodeURIComponent('我的第一篇文章')}`);
+  for (const link of [old.headers.location, '/blog/' + childId]) {
+    const search = await app.inject({ method: 'POST', url: '/api/device/records/search',
+      headers: { authorization: device.authorization }, payload: { query: 'https://blog.example' + link + '#section' } });
+    expect(search.json().data.records).toMatchObject([{ alias: '我的第一篇文章' }]);
+  }
 });
 
 it('撤下后当前地址和旧别名都返回 410 页面', async () => {

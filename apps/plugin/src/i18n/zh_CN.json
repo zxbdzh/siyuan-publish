@@ -1,4 +1,10 @@
 {
+  "publishedFind": "查找标题、备注或链接",
+  "publishedPage": "第 {page} 页 · 本页 {count} 条",
+  "publishedOld": "旧站仅显示最近的记录。升级发布站后可查找和翻页。",
+  "publishedAll": "全部类型",
+  "publishedVisibility": "类型与访问方式",
+  "publishedBack": "返回发布中心",
   "centerTasks": "待处理",
   "centerFeedback": "读者留言",
   "centerStats": "访问统计",

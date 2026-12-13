@@ -193,12 +193,12 @@ beforeEach(() => {
   } });
   host.request.mockImplementation(async (url, options) => {
     if (String(url).endsWith('/api/device/me')) return Response.json({ code: 0, data: me });
-    if (String(url).split('?')[0]!.endsWith('/api/device/records')) {
-      const filter = new URL(String(url)).searchParams.get('filter') ?? 'active';
+    if (String(url).endsWith('/api/device/records/search')) {
+      const { filter } = JSON.parse(String(options?.body));
       if (filter === 'history' && recordsHistoryGate) await recordsHistoryGate;
       const records = (publishedRecords as { status: string }[])
         .filter((record) => (filter === 'active') === (record.status === 'active'));
-      return Response.json({ code: 0, data: { records } });
+      return Response.json({ code: 0, data: { records, hasMore: false } });
     }
     if (String(url).includes('/api/device/related-shares/')) return Response.json({ code: 0, data: { shares: [] } });
     if (String(url).includes('/api/device/shares/') && (options?.method ?? 'GET') === 'GET') {
@@ -326,7 +326,7 @@ it('未打开文档时顶栏进入发布中心，仍能访问设置和博客导�
   // W6：列表默认只拉「可访问」记录，空列表给出明确的下一步提示。
   await vi.waitFor(() => expect(host.dialogs.at(-1)?.element.querySelector('[data-records-status]').textContent)
     .toBe('还没有发布记录。'));
-  expect(host.request.mock.calls.some(([url]) => String(url).endsWith('/api/device/records?filter=active'))).toBe(true);
+  expect(JSON.parse(String(callsTo('/api/device/records/search')[0]?.[1]?.body))).toEqual({ filter: 'active', category: '', query: '', offset: 0 });
 });
 
 it('已发布列表默认只列可访问记录，切换历史后标明状态并按状态给出动作', async () => {
@@ -358,7 +358,7 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
   await vi.waitFor(() => expect(list.children).toHaveLength(2));
   expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 2 条');
   expect(labels(list.children[0]!)).toEqual(['复制链接', '更新内容', '改分享设置', '撤销分享']);
-  expect(meta(list.children[0]!)).toBe('分享 · 有效');
+  expect(meta(list.children[0]!)).toBe('分享 · 有效 · 仅链接');
   expect(labels(list.children[1]!)).toEqual(['复制链接', '更新内容', '下线文章']);
   expect(meta(list.children[1]!)).toBe('博客 · 有效');
 
@@ -378,7 +378,7 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
   filter.onchange!();
   await vi.waitFor(() => expect(list.children).toHaveLength(3));
   expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 3 条');
-  expect(list.children.map(meta)).toEqual(['分享 · 已过期', '分享 · 已撤销', '博客 · 已下线']);
+  expect(list.children.map(meta)).toEqual(['分享 · 已过期 · 仅链接', '分享 · 已撤销 · 仅链接', '博客 · 已下线']);
   expect(labels(list.children[0]!)).toEqual(['复制链接', '改分享设置']);
   expect(labels(list.children[1]!)).toEqual(['复制链接', '恢复分享']);
   expect(labels(list.children[2]!)).toEqual(['复制链接']);

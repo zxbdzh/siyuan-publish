@@ -19,6 +19,7 @@ import { authenticateDevice } from '../http/device-auth.js';
 import { hashSharePassword } from '../http/publish-upload.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
+import { readableBlogPost } from './blog-discovery.js';
 import { isPostInScope, postRevisionDigest } from './post-diff.js';
 import { freeSpace, pruneFailedUploads, pruneHistory, type RetentionOptions } from './retention.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
@@ -152,28 +153,31 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
 
   // ---- W6：插件「已发布」列表与单条管理 ----
   // 列表状态以服务端权限、期限和撤销记录为准，插件不自行推断。
-  type ShareRecordRow = { publicationId: string; documentId: string; notebookId: string; title: string;
-    path: string; visibility: 'link' | 'public' | 'password'; hasPassword: number; burnAfterRead: number;
-    expiresAt: number | null; burnedAt: number | null; revokedAt: number | null; updatedAt: number };
-  type PostRecordRow = { publicationId: string; documentId: string; notebookId: string; title: string;
-    path: string; alias: string; postStatus: string; hasBody: number; updatedAt: number };
-  // 先筛状态再截断：先取最新 200 条会让更早的撤销、过期记录永远查不到。
-  // shortcut: 个人站点记录量小，全量读入内存筛选；记录上万时再改为分页查询。
-  const allShareRecords = db.prepare(`SELECT p.id AS publicationId, p.document_id AS documentId,
-      d.notebook_id AS notebookId, COALESCE(r.title, d.title) AS title, '/p/' || s.short_id AS path,
-      s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.burn_after_read AS burnAfterRead,
+  // 在数据库内确定可读性、筛选、排序后再分页。同一毫秒发布的多篇以稳定编号打破平局。
+  const records = db.prepare(`WITH entries AS (
+    SELECT p.id AS publicationId, p.kind, p.document_id AS documentId,
+      COALESCE(po.notebook_id,d.notebook_id) AS notebookId, COALESCE(r.title,d.title) AS title,
+      COALESCE(w.remark,'') AS remark, COALESCE('/p/' || s.short_id, '/blog/' || po.alias) AS path,
+      po.alias, s.visibility, s.password_hash IS NOT NULL AS hasPassword, s.burn_after_read AS burnAfterRead,
       s.expires_at AS expiresAt, s.burned_at AS burnedAt,
-      s.revoked_at AS revokedAt, COALESCE(r.created_at, s.created_at) AS updatedAt
-    FROM publications p JOIN shares s ON s.publication_id = p.id JOIN documents d ON d.id = p.document_id
-    LEFT JOIN revisions r ON r.id = p.current_revision_id
-    WHERE p.kind = 'share' ORDER BY updatedAt DESC`);
-  const allPostRecords = db.prepare(`SELECT p.id AS publicationId, p.document_id AS documentId,
-      COALESCE(po.notebook_id, d.notebook_id) AS notebookId, COALESCE(r.title, d.title) AS title,
-      '/blog/' || po.alias AS path, po.alias, po.status AS postStatus, COALESCE(r.has_body, 0) AS hasBody,
-      COALESCE(po.updated_at, r.created_at, p.updated_at) AS updatedAt
-    FROM publications p JOIN posts po ON po.publication_id = p.id JOIN documents d ON d.id = p.document_id
-    LEFT JOIN revisions r ON r.id = p.current_revision_id
-    WHERE p.kind = 'post' ORDER BY updatedAt DESC`);
+      CASE WHEN p.kind = 'post' THEN CASE
+        WHEN po.status = 'active' AND r.state = 'active' AND r.has_body = 1 AND ${readableBlogPost} THEN 'active' ELSE 'withdrawn' END
+        WHEN s.revoked_at IS NOT NULL THEN 'revoked' WHEN s.burned_at IS NOT NULL THEN 'burned'
+        WHEN s.expires_at <= @now THEN 'expired' ELSE 'active' END AS status,
+      COALESCE(po.updated_at, r.created_at, s.created_at, p.updated_at) AS updatedAt
+    FROM publications p JOIN documents d ON d.id = p.document_id
+    LEFT JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
+    LEFT JOIN shares s ON p.kind = 'share' AND s.publication_id = p.id
+    LEFT JOIN share_workflows w ON w.publication_id = s.publication_id
+    LEFT JOIN posts po ON p.kind = 'post' AND po.publication_id = p.id
+    WHERE (s.publication_id IS NOT NULL OR po.publication_id IS NOT NULL)
+      AND (@category = '' OR p.kind = @category OR s.visibility = @category OR (@category = 'burn' AND s.burn_after_read = 1))
+  ) SELECT * FROM entries
+    WHERE (@filter = 'all' OR (@filter = 'active') = (status = 'active'))
+      AND (@query = '' OR instr(lower(title),lower(@query)) OR instr(lower(remark),lower(@query))
+        OR instr(path,@query) OR (kind = 'post' AND EXISTS (SELECT 1 FROM post_aliases a
+          WHERE a.publication_id = entries.publicationId AND '/blog/' || a.alias = @query)))
+    ORDER BY updatedAt DESC, publicationId LIMIT @limit OFFSET @offset`);
   const shareTarget = db.prepare(`SELECT s.visibility, s.password_hash AS passwordHash,
       s.expires_at AS expiresAt, s.burned_at AS burnedAt, s.burn_after_read AS burnAfterRead,
       s.revoked_at AS revokedAt, r.id AS revisionId
@@ -200,11 +204,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     message: '只有密码分享可以设置密码。',
   });
 
-  type RecordStatus = 'active' | 'expired' | 'revoked' | 'burned' | 'withdrawn';
-  // 焚毁优先于过期：读者读掉之后即使还没到期，也要让作者看出是被看了。
-  const shareStatus = (row: { expiresAt: number | null; revokedAt: number | null; burnedAt: number | null }, now: number): RecordStatus =>
-    row.revokedAt !== null ? 'revoked' : row.burnedAt !== null ? 'burned'
-      : row.expiresAt !== null && row.expiresAt <= now ? 'expired' : 'active';
+  const recordSearch = z.object({
+    filter: recordFilterSchema.default('active'), offset: z.number().int().min(0).max(1_000_000).default(0),
+    category: z.enum(['', 'share', 'post', 'password', 'link', 'public', 'burn']).default(''),
+    query: z.string().trim().max(1024).default(''),
+  }).strict();
 
   /** 设备管理接口统一返回 JSON 错误；调用方已发送响应时返回 undefined。 */
   function requireDevice(request: FastifyRequest, reply: FastifyReply): string | undefined {
@@ -225,29 +229,33 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     return reply.code(404).send({ code: 'NOT_FOUND', message, data: null, requestId: request.id });
   }
 
-  app.get<{ Querystring: { filter?: unknown } }>('/api/device/records', async (request, reply) => {
+  function listRecords(request: FastifyRequest, reply: FastifyReply, input: unknown, size: number) {
     if (!requireDevice(request, reply)) return;
-    const filter = recordFilterSchema.safeParse(request.query.filter ?? 'active');
-    if (!filter.success) return badRequest(request, reply, '筛选方式无效。');
-    const now = Date.now();
-    const records = [
-      ...(allShareRecords.all() as ShareRecordRow[]).map((row) => ({
-        publicationId: row.publicationId, kind: 'share' as const, documentId: row.documentId,
-        notebookId: row.notebookId, title: row.title, path: row.path, status: shareStatus(row, now),
-        updatedAt: row.updatedAt, visibility: row.visibility, hasPassword: row.hasPassword === 1,
-        burnAfterRead: row.burnAfterRead === 1, burnedAt: row.burnedAt, expiresAt: row.expiresAt,
-      })),
-      ...(allPostRecords.all() as PostRecordRow[]).map((row) => ({
-        publicationId: row.publicationId, kind: 'post' as const, documentId: row.documentId,
-        notebookId: row.notebookId, title: row.title, path: row.path, alias: row.alias,
-        // 空父文档只是目录节点，阅读页按 has_body 返回 404，不能算可访问记录。
-        status: (row.postStatus === 'active' && row.hasBody === 1 ? 'active' : 'withdrawn') as RecordStatus,
-        updatedAt: row.updatedAt,
-      })),
-    ].filter((row) => filter.data === 'all' || (filter.data === 'active') === (row.status === 'active'))
-      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200);
-    // shareOrigin 供插件区分分享域名与博客域名，未配置独立域名时等于站点来源。
-    return { code: 0, message: '', data: { records, shareOrigin: shareOriginOf(shareUrl) }, requestId: request.id };
+    const parsed = recordSearch.safeParse(input);
+    if (!parsed.success) return badRequest(request, reply, '筛选方式无效。');
+    const { query, ...filters } = parsed.data;
+    // 粘贴带篇目或章节的地址时只核对站内路径，不请求外部地址。
+    const path = query.match(/^(?:https?:\/\/[^/]+)?(\/(?:p|blog)\/[^?#/]+)/i)?.[1];
+    let term = path ?? query;
+    if (path) {
+      try { term = decodeURIComponent(path); }
+      catch { return badRequest(request, reply, '链接编码不完整。'); }
+    }
+    const matches = records.all({ ...filters, query: term, now: Date.now(), limit: size + 1 }) as {
+      publicationId: string; documentId: string; notebookId: string; kind: string; title: string; path: string;
+      status: string; updatedAt: number; visibility: string; hasPassword: number; burnAfterRead: number;
+      expiresAt: number | null; burnedAt: number | null; alias: string; remark: string;
+    }[];
+    const page = matches.slice(0, size).map(({ alias, visibility, hasPassword, burnAfterRead, expiresAt, burnedAt, remark, ...row }) =>
+      row.kind === 'post' ? { ...row, alias } : { ...row, visibility, hasPassword: !!hasPassword, burnAfterRead: !!burnAfterRead,
+        expiresAt, burnedAt, ...(remark && { remark }) });
+    return { code: 0, message: '', data: { records: page, hasMore: matches.length > size,
+      shareOrigin: shareOriginOf(shareUrl) }, requestId: request.id };
+  }
+  // 旧插件沿用原记录上限。新检索使用请求体，避免私有备注与仅链接地址进入查询日志。
+  app.get('/api/device/records', async (request, reply) => listRecords(request, reply, request.query, 200));
+  app.post('/api/device/records/search', { bodyLimit: 8192 }, async (request, reply) => {
+    return listRecords(request, reply, request.body, 20);
   });
 
   /** 改分享的可见性、密码或有效期；撤销后的记录须先恢复。 */
@@ -307,7 +315,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       return reply.code(409).send({ code: 'SHARE_BURNED', message: '分享已被读掉，不能恢复。', data: null, requestId: request.id });
     }
     restoreShareNow.run(Date.now(), id.data);
-    // 恢复后的状态只看期限：row 是更新前读到的，revokedAt 仍是撤销标记，不能直接复用 shareStatus。
+    // 这里的记录还带有恢复前的撤销标记，恢复后的状态只看期限。
     const status = row.expiresAt !== null && row.expiresAt <= Date.now() ? 'expired' : 'active';
     return { code: 0, message: '', data: { publicationId: id.data, status }, requestId: request.id };
   });

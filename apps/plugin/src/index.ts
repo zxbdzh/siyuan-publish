@@ -11,7 +11,7 @@ import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
 import { renderTasks } from './review-panel.js';
-import { manage, showInbox, showStatistics, type Inbox } from './management.js';
+import { manage, pager, showInbox, showStatistics, type Inbox } from './management.js';
 import { updateHomeShare } from './home-share-update.js';
 import { createWorkflowSettings } from './share-workflow-settings.js';
 import { verifyLocalBackground } from './background-verify.js';
@@ -953,16 +953,32 @@ export default class SiyuanPublish extends Plugin {
     if (this.dialog) return;
     const { origin, device } = this.session.current;
     const dialog = new Dialog({ title: this.t('published'), content: `<div class="syp-dialog">
-      <div class="syp-row">
+      <div class="syp-center-tools">
         <label for="syp-records-filter">${this.t('publishedFilter')}</label>
         <select id="syp-records-filter" class="b3-select" data-records-filter>
           <option value="active">${this.t('publishedFilterActive')}</option>
           <option value="history">${this.t('publishedFilterHistory')}</option>
         </select>
+        <select aria-label="${this.t('publishedVisibility')}" class="b3-select" data-records-category>
+          <option value="">${this.t('publishedAll')}</option>
+          <option value="share">${this.t('recordKindShare')}</option>
+          <option value="post">${this.t('recordKindPost')}</option>
+          <option value="public">${this.t('recordKindShare')} · ${this.t('centerPublic')}</option>
+          <option value="link">${this.t('centerLink')}</option>
+          <option value="password">${this.t('centerProtected')}</option>
+          <option value="burn">${this.t('shareBurnAfterRead')}</option>
+        </select>
         <button class="b3-button b3-button--outline" data-records-refresh type="button">${buttonIcon('iconRefresh')}${this.t('refreshRecords')}</button>
       </div>
+      <form class="syp-center-search" data-records-search>
+        <input class="b3-text-field" type="search" maxlength="1024" data-records-query autocomplete="off"
+          aria-label="${this.t('publishedFind')}" placeholder="${this.t('publishedFind')}">
+        <button type="submit" class="b3-button b3-button--outline">${this.t('centerSearch')}</button>
+      </form>
       <p class="syp-status" data-records-status role="status" aria-live="polite"></p>
       <ul class="syp-records" data-records></ul>
+      <div class="syp-record-actions"><button type="button" class="b3-button b3-button--text" data-records-back>← ${this.t('publishedBack')}</button>
+        <div data-records-pager></div></div>
     </div>`, width: 'min(760px, 94vw)',
       destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
@@ -970,27 +986,44 @@ export default class SiyuanPublish extends Plugin {
     const status = root.querySelector<HTMLElement>('[data-records-status]')!;
     const list = root.querySelector<HTMLElement>('[data-records]')!;
     const filter = root.querySelector<HTMLSelectElement>('[data-records-filter]')!;
+    const category = root.querySelector<HTMLSelectElement>('[data-records-category]')!;
+    const search = root.querySelector<HTMLFormElement>('[data-records-search]')!;
+    const query = root.querySelector<HTMLInputElement>('[data-records-query]')!;
+    const pages = root.querySelector<HTMLElement>('[data-records-pager]')!;
+    root.querySelector<HTMLButtonElement>('[data-records-back]')!.onclick = () => this.switchDialog(() => void this.openStatus());
     if (!origin || !device) { status.textContent = this.t('bindDeviceFirst'); return; }
     const site = new PublishSite(origin, this.transport);
     const alive = () => this.dialog === dialog;
     // 快速切换筛选时，较早发出的请求可能后返回；只认最后一次请求的结果。
     let loadRequest = 0;
-    const load = async () => {
+    let offset = 0;
+    let term = '';
+    const load = async (start = 0, keepScroll = false) => {
       const request = ++loadRequest;
+      const scroll = keepScroll ? list.scrollTop : 0;
       status.textContent = this.t('recordsLoading');
+      pages.replaceChildren();
       try {
-        const records = await site.listRecords(device, filter.value === 'history' ? 'history' : 'active');
+        const { records, hasMore, limited } = await site.searchRecords(device, {
+          filter: filter.value === 'history' ? 'history' : 'active', category: category.value, query: term, offset: start,
+        });
         if (!alive() || request !== loadRequest) return;
+        offset = start;
         list.textContent = '';
-        for (const record of records) list.append(this.recordRow(record, { site, device, reload: () => void load() }));
-        status.textContent = records.length
-          ? this.t('recordsCount', { count: records.length }) : this.t('noPublishedRecords');
+        category.hidden = search.hidden = limited;
+        for (const record of records) list.append(this.recordRow(record, { site, device, reload: () => void load(start, true) }));
+        list.scrollTop = scroll;
+        pages.append(pager((key, args) => this.t(key, args), start, 20, hasMore, next => void load(next)));
+        status.textContent = limited ? this.t('publishedOld') : !records.length
+          ? this.t(term || category.value || start ? 'centerNoResults' : 'noPublishedRecords')
+          : hasMore || start ? this.t('publishedPage', { page: start / 20 + 1, count: records.length }) : this.t('recordsCount', { count: records.length });
       } catch (error) {
-        if (alive() && request === loadRequest) status.textContent = this.errorText(error);
+        if (alive() && request === loadRequest) { list.textContent = ''; status.textContent = this.errorText(error); }
       }
     };
-    filter.onchange = () => void load();
-    root.querySelector<HTMLButtonElement>('[data-records-refresh]')!.onclick = () => void load();
+    search.onsubmit = event => { event.preventDefault(); term = query.value.trim(); void load(); };
+    filter.onchange = category.onchange = () => void load();
+    root.querySelector<HTMLButtonElement>('[data-records-refresh]')!.onclick = () => void load(offset, true);
     void load();
   }
 
@@ -1007,15 +1040,20 @@ export default class SiyuanPublish extends Plugin {
     head.className = 'syp-record-head';
     const title = document.createElement('a');
     title.className = 'syp-record-title';
-    title.textContent = record.title || this.t('untitledDocument');
+    title.textContent = [record.remark, record.title || this.t('untitledDocument')].filter(Boolean).join(' · ');
     // 标题即链接：剪贴板不可用时仍能在浏览器打开后手动复制。
     title.href = record.url;
     title.target = '_blank';
     title.rel = 'noopener noreferrer';
-    title.onclick = (event?: Event) => { event?.preventDefault(); this.openExternal(record.url); };
+    title.onclick = async (event?: Event) => {
+      event?.preventDefault();
+      if (!record.burnAfterRead || await this.confirmAction(this.t('reviewBurnNotice'))) this.openExternal(record.url);
+    };
     const meta = document.createElement('span');
     meta.className = 'syp-record-meta';
     let metaText = `${this.t(record.kind === 'share' ? 'recordKindShare' : 'recordKindPost')} · ${this.t(statusKeys[record.status])}`;
+    if (record.visibility) metaText += ' · ' + this.t(({ link: 'centerLink', password: 'centerProtected', public: 'centerPublic' } as const)[record.visibility]);
+    if (record.burnAfterRead) metaText += ' · ' + this.t('shareBurnAfterRead');
     if (record.kind === 'share' && record.expiresAt) {
       metaText += ` · ${this.t('recordExpires', { time: new Date(record.expiresAt).toLocaleString() })}`;
     }

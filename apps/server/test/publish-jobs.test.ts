@@ -1153,6 +1153,25 @@ it('历史筛选能看到最新 200 条有效记录之前的撤销分享', async
     .filter((row) => row.kind === 'share');
   expect(shares).toHaveLength(1);
   expect(shares[0]).toMatchObject({ status: 'revoked', title: '合成分享' });
+
+  const search = (payload: object) => app.inject({ url: '/api/device/records/search', method: 'POST',
+    headers: { authorization: authorDevice.authorization }, payload }).then(r => r.json().data);
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 200; offset += 20) {
+    const result = await search({ filter: 'active', category: 'link', offset });
+    expect(result.hasMore).toBe(offset < 180);
+    for (const row of result.records) seen.add(row.publicationId);
+  }
+  expect(seen.size).toBe(200);
+  const oldest = db.prepare('SELECT publication_id AS id, short_id AS code FROM shares WHERE revoked_at IS NULL ORDER BY created_at LIMIT 1')
+    .get() as { id: string; code: string };
+  db.prepare("INSERT INTO share_workflows(publication_id,remark,updated_at) VALUES (?, '只给客户看的版本', ?)").run(oldest.id, now);
+  for (const query of ['客户', 'https://share.example.test/p/' + oldest.code + '?doc=123#section']) {
+    expect(await search({ filter: 'active', query })).toMatchObject({ hasMore: false,
+      records: [{ publicationId: oldest.id, remark: '只给客户看的版本' }] });
+  }
+  expect((await search({ category: 'password', query: '合成' })).records).toHaveLength(0);
+  expect((await app.inject({ url: '/api/device/records/search', method: 'POST', payload: {} })).statusCode).toBe(401);
 });
 
 it('配置独立分享域名时，分享链接使用分享域，阅读页返回入口指回博客主域', async () => {

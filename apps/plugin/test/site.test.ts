@@ -375,6 +375,15 @@ it('更新上传带预览轮次和不撤下标记，普通发布不带这些参�
   expect(transport.mock.calls[1]?.[0]).toBe('https://share.example.test/api/publish/jobs');
 });
 
+it('旧站只降级普通记录列表，不拿前 200 条冒充全站搜索，也不把短链接写入 URL', async () => {
+  const transport = vi.fn<typeof fetch>(async url => String(url).endsWith('/records/search')
+    ? new Response('', { status: 404 }) : Response.json({ code: 0, data: { records: [] } }));
+  const site = new PublishSite('https://share.example.test', transport);
+  const input = { filter: 'active' as const, offset: 0, category: '', query: '' };
+  await expect(site.searchRecords(device, input)).resolves.toEqual({ records: [], hasMore: false, limited: true });
+  await expect(site.searchRecords(device, { ...input, query: '/p/secret' })).rejects.toMatchObject({ status: 404 });
+  expect(transport.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual(['', '?filter=active', '']);
+});
 it('读取已发布记录并按状态还原站内链接', async () => {
   const records = [
     { publicationId: deviceId, kind: 'share', documentId: entry.documentId, notebookId: entry.documentId,

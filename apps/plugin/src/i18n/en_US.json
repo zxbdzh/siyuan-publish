@@ -1,4 +1,10 @@
 {
+  "publishedFind": "Search titles, notes or URLs",
+  "publishedPage": "Page {page} · {count} results on this page",
+  "publishedOld": "Recent records only. Upgrade the publishing site to search and page through all results.",
+  "publishedAll": "All types",
+  "publishedVisibility": "Type and access",
+  "publishedBack": "Back to publishing center",
   "centerTasks": "Tasks",
   "centerFeedback": "Comments",
   "centerStats": "Visits",

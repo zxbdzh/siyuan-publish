@@ -164,6 +164,11 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
   border-radius: 6px;
 }
 .syp-records:empty { display: none; }
+.syp-center-tools select { max-width: 100%; min-width: 0; }
+@media (max-width: 720px) {
+  .syp-dialog :is(.syp-record-actions,.syp-center-search,.syp-center-tools) :is(button,select,input) { min-height: 44px; }
+  .syp-records { max-height: 42dvh; }
+}
 .syp-record { display: grid; gap: 6px; padding: 10px 12px; }
 .syp-record + .syp-record { border-block-start: 1px solid var(--b3-border-color); }
 .syp-record-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

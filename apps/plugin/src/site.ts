@@ -47,7 +47,7 @@ export type RecordStatus = 'active' | 'expired' | 'revoked' | 'burned' | 'withdr
 export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; documentId: string;
   notebookId: string; title: string; url: string; status: RecordStatus; updatedAt: number;
   visibility?: 'link' | 'public' | 'password'; hasPassword?: boolean; expiresAt?: number | null;
-  burnAfterRead?: boolean; burnedAt?: number | null; alias?: string };
+  burnAfterRead?: boolean; burnedAt?: number | null; alias?: string; remark?: string };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
 export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean;
   publicationId?: string; title?: string; readable?: boolean; revisionId?: string; updatedAt?: number };
@@ -589,6 +589,20 @@ export class PublishSite {
     return records.map((entry) => this.parseRecord(entry, origins));
   }
 
+  async searchRecords(device: Device, input: { filter: 'active' | 'history'; category: string; offset: number; query: string }) {
+    try {
+      const { records, hasMore, shareOrigin } = await this.request('/api/device/records/search', {
+        method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' }, body: JSON.stringify(input),
+      });
+      if (!Array.isArray(records) || records.length > 20 || typeof hasMore !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+      const origins = this.shareOrigins(shareOrigin);
+      return { records: records.map(entry => this.parseRecord(entry, origins)), hasMore, limited: false };
+    } catch (reason) {
+      // 旧站只能返回最近的记录。查找时不能把这部分结果冒充全量匹配。
+      if (!(reason instanceof SiteError && reason.status === 404 && !input.category && !input.query && !input.offset)) throw reason;
+      return { records: await this.listRecords(device, input.filter), hasMore: false, limited: true };
+    }
+  }
   private parseRecord(entry: unknown, shareOrigins: string[]): PublishRecord {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
     const { publicationId, kind, documentId, notebookId, title, path, status, updatedAt,
@@ -617,6 +631,8 @@ export class PublishSite {
       }
       record.visibility = visibility as 'link' | 'public' | 'password';
       record.hasPassword = hasPassword;
+      const remark = (entry as Record<string, unknown>).remark;
+      if (typeof remark === 'string' && remark) record.remark = remark;
       record.expiresAt = expiresAt as number | null;
       // 旧站点不返回焚毁字段，按「未开启」处理，插件仍可降级使用。
       record.burnAfterRead = burnAfterRead === true;
