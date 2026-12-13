@@ -1208,6 +1208,29 @@ function newSharePanel(mode: 'supported' | 'unsupported' | 'different-link' | 'f
   return panel;
 }
 
+it('新建分享仅核对后开放读者预览，密码单独复制且不落入任务记录', async () => {
+  const panel = newSharePanel();
+  const get = (selector: string) => panel.element.querySelector(selector);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  await vi.waitFor(() => expect(get('[data-action]').disabled).toBe(false));
+  expect(get('[data-share-reader]').hidden).toBe(true);
+  get('#syp-visibility').value = 'password';
+  get('#syp-password').value = 'sample-private-pass';
+  get('[data-action]').click();
+  await vi.waitFor(() => expect(get('[data-share-reader]').hidden).toBe(false));
+  expect(callsTo('/api/publish/review/share')).toHaveLength(0);
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+  get('[data-action]').click();
+  await vi.waitFor(() => expect(get('[data-result]').hidden).toBe(false));
+  expect(get('[data-copy-password]').hidden).toBe(false);
+  get('[data-copy-password]').click();
+  expect(writeText).toHaveBeenCalledWith('sample-private-pass');
+  get('[data-copy]').click();
+  expect(writeText).toHaveBeenLastCalledWith(newSharedUrl);
+  expect(get('#syp-password').value).toBe('');
+  expect(JSON.stringify([...storage])).not.toContain('sample-private-pass');
+});
 it.each([false, true])('新建分享勾选 %s 只在发布成功后为该链接登记自动更新', async (enabled) => {
   const panel = newSharePanel();
   const stored = [{ origin: 'https://share.example.test', deviceId: device.deviceId,

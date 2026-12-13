@@ -10,7 +10,7 @@ import { DeviceSession } from './session.js';
 import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
-import { renderTasks } from './review-panel.js';
+import { renderTasks, showSharePreview } from './review-panel.js';
 import { manage, pager, showInbox, showStatistics, type Inbox } from './management.js';
 import { showTopics } from './topics.js';
 import { updateHomeShare } from './home-share-update.js';
@@ -114,6 +114,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
     <ul class="syp-share-tree syp-picker-tree" data-picker-list aria-label="${t('sharePickerTitle')}"
       tabindex="0" aria-multiselectable="true"></ul>
     <div class="syp-preview" data-picker-dynamic></div>
+    <button class="b3-button b3-button--outline" data-picker-reader type="button" hidden>${t('reviewAfter')}</button>
     <div class="syp-picker-footer">
       <p class="syp-share-hint" data-picker-summary></p>
       <p class="syp-picker-count" data-picker-count role="status" aria-live="polite"></p>
@@ -185,6 +186,8 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
         <h3 data-share-preview-title>${t('shareDirectory')}</h3>
         <p data-share-count role="status"></p>
         <ul class="syp-share-tree" data-share-list aria-label="${t('shareDirectory')}" tabindex="0"></ul>
+        <button class="b3-button b3-button--outline" data-share-reader type="button" hidden>${buttonIcon('iconPreview')}${t('reviewAfter')}</button>
+        <p class="syp-share-hint" data-reader-hint hidden>${t('sharePreviewHint')}</p>
         <p class="syp-share-hint">${t('shareReviewDescription')}</p>
       </section>
     </div>
@@ -218,6 +221,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
     <input id="syp-link" class="b3-text-field" readonly>
     <div class="syp-actions">
       <button class="b3-button b3-button--outline" data-copy type="button">${buttonIcon('iconCopy')}${t('copyLink')}</button>
+      <button class="b3-button b3-button--outline" data-copy-password type="button" hidden>${buttonIcon('iconCopy')}${t('shareCopyPassword')}</button>
       <button class="b3-button b3-button--outline" data-result-open type="button">${buttonIcon('iconOpenWindow')}${t('shareOpenLink')}</button>
       <button class="b3-button" data-result-done type="button">${buttonIcon('iconCheck')}${t('completeAction')}</button>
     </div>
@@ -1589,6 +1593,9 @@ export default class SiyuanPublish extends Plugin {
     let reviewed: (PreparedShare & { manifest: PublishManifest }) | undefined;
     let reviewedSources: SourceDocument[] = [];
     let reviewedExpiry: number | undefined;
+    let resultPassword = '';
+    let resultBurn = false;
+    let reader: Dialog | undefined;
     const alive = () => this.dialog === dialog;
     const say = (text: string) => { if (alive()) status.textContent = text; };
     address.value = this.session.current.origin;
@@ -1814,6 +1821,20 @@ export default class SiyuanPublish extends Plugin {
       expiry.querySelector<HTMLOptionElement>(`option[value="${days}"]`)!.textContent = this.t('shareExpiryDays', { count: days });
     }
     const shareControls = [...scopeOptions, visibility, password, expiry, expiryDate, burn];
+    const readerButton = get<HTMLButtonElement>('[data-share-reader]');
+    const pickerReader = get<HTMLButtonElement>('[data-picker-reader]');
+    readerButton.onclick = pickerReader.onclick = () => {
+      const { origin, device } = this.session.current;
+      if (!reviewed || !device || reader || this.busy) return;
+      let cleanup = () => {};
+      const previewDialog = new Dialog({ title: this.t('reviewAfter'), width: 'min(1120px, 94vw)',
+        content: '<div class="syp-dialog syp-share-reader"></div>',
+        destroyCallback: () => { cleanup(); reader = undefined; } });
+      reader = previewDialog;
+      cleanup = showSharePreview(previewDialog.element.querySelector<HTMLElement>('.syp-share-reader')!,
+        reviewed.manifest, reviewedSources, new PublishSite(origin, this.transport), device,
+        (key, params) => this.t(key, params), reason => this.errorText(reason), () => previewDialog.destroy());
+    };
     const previewTitle = get('[data-share-preview-title]');
     const dynamicPreview = document.createElement('div');
     dynamicPreview.className = 'syp-preview';
@@ -1923,6 +1944,8 @@ export default class SiyuanPublish extends Plugin {
     };
     const clearReview = () => {
       // 切换选项或关闭面板时释放上一批尚未确认的正文和附件。
+      reader?.destroy();
+      resultPassword = '';
       preparation?.abort();
       reviewed = undefined;
       reviewedSources = [];
@@ -2217,7 +2240,18 @@ export default class SiyuanPublish extends Plugin {
       try { this.session.track(null); } catch (error) { say(this.errorText(error)); return; }
       dialog.destroy();
     };
-    get<HTMLButtonElement>('[data-result-open]').onclick = () => { if (link.value) this.openExternal(link.value); };
+    const copyPassword = get<HTMLButtonElement>('[data-copy-password]');
+    copyPassword.onclick = async () => {
+      if (!resultPassword || !link.value) return;
+      try {
+        await navigator.clipboard.writeText(resultPassword);
+        say(this.t('sharePasswordCopied'));
+      } catch { say(this.t('sharePasswordCopyFailed')); }
+    };
+    get<HTMLButtonElement>('[data-result-open]').onclick = async () => {
+      if (!link.value || (resultBurn && !await this.confirmAction(this.t('reviewBurnNotice')))) return;
+      if (alive()) this.openExternal(link.value);
+    };
 
     /**
      * 恢复历史版本后服务端会暂停该文章的自动更新（D34）。
@@ -2250,6 +2284,9 @@ export default class SiyuanPublish extends Plugin {
       const pairing = this.pairing;
       // 「管理分享内容」是整窗视图：隐藏其余面板，避免两套操作同时可点。
       const pickerVisible = pickerOpen && !!target && !!selectedShare();
+      readerButton.hidden = get('[data-reader-hint]').hidden = !reviewed || pickerVisible;
+      pickerReader.hidden = !reviewed || !pickerVisible;
+      readerButton.disabled = pickerReader.disabled = this.busy;
       pickerElement.hidden = !pickerVisible;
       status.hidden = pickerVisible;
       connection.hidden = pickerVisible || !!link.value || (!!target && !!device);
@@ -2470,6 +2507,14 @@ export default class SiyuanPublish extends Plugin {
               pickerMessage = '';
               pickerConflicts = [];
               link.value = result.shareUrl;
+              // 只允许从当前窗口已确认的这次上传复制密码。重开任务时不查回密码。
+              const raw = reviewed?.jobId === jobId ? reviewed.form.get('manifest') : null;
+              const access = typeof raw === 'string' ? JSON.parse(raw).access as ShareAccessInput | undefined : undefined;
+              resultPassword = access?.password ?? '';
+              copyPassword.hidden = !resultPassword;
+              resultBurn = result.burnAfterRead ?? access?.burnAfterRead ?? selectedShare()?.burnAfterRead ?? false;
+              reviewed = undefined;
+              reviewedSources = [];
               get('[data-result-auto]').hidden = !autoResult;
               get('[data-result-auto]').textContent = autoResult;
               get('[data-result-title]').textContent = this.t(once ? 'previousResultRestored' : update ? 'shareUpdated' : 'publishSucceeded');

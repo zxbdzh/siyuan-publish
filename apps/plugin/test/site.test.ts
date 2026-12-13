@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { REVIEW_IMAGE_CHUNK } from '@siyuan-publish/shared';
 import { expect, it, vi } from 'vitest';
 import { PublishSite } from '../src/site.js';
-import { preparePostBatch } from '../src/publish.js';
+import { preparePostBatch, prepareShareBatch } from '../src/publish.js';
 import { createSiyuanTransport } from '../src/siyuan-transport.js';
 import { errorText } from '../src/message-error.js';
 import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
@@ -50,6 +50,27 @@ it('站点非 JSON 响应仍显示 HTTP 状态，不暴露响应正文', async (
 const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';
 const device = { deviceId, deviceToken };
+
+it('分享读者预览按需取一篇，不发送其它篇目、附件原件、密码和授权设置', async () => {
+  const source = { documentId: '20261204120000-doc0001', notebookId: 'book', title: '预览文章', hpath: '/预览文章',
+    sourceUpdatedAt: 1, html: '正文', assets: [{ path: 'assets/cover.png', blob: new Blob(['本机图片'], { type: 'image/png' }) }] };
+  const batch = await prepareShareBatch([source, { ...source, documentId: source.documentId.slice(0, -1) + '2', title: '其它文章' }],
+    { documentId: source.documentId, notebookId: 'book', scope: 'notebook', rootPath: '/' }, device,
+    { visibility: 'password', password: '不应回传' });
+  const entry = batch.manifest.documents[0]!;
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    code: 0, data: { html: '<p>正文</p>', layoutCss: 'p{}' },
+  }));
+  const site = new PublishSite('https://share.example.test', transport);
+  const { manifest } = batch;
+  const result = await site.sharePreview(device, manifest, 0, '正文', new AbortController().signal);
+  expect(result.html).toBe('<p>正文</p>');
+  const [url, init] = transport.mock.calls[0]!;
+  expect(url).toBe('https://share.example.test/api/publish/review/share');
+  expect(JSON.parse(String(init?.body))).toEqual({ doc: entry, notebookId: manifest.target.notebookId,
+    html: '正文', collection: true });
+  expect(String(init?.body)).not.toMatch(/其它文章|不应回传|本机图片/);
+});
 
 it('核对旧图按偏移分片，内容与线上摘要不同就拒绝展示', async () => {
   const bytes = Buffer.alloc(REVIEW_IMAGE_CHUNK + 7, 8);

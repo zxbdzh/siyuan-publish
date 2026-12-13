@@ -278,6 +278,9 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-review-item details { min-width: 0; }
 .syp-review-item summary { background: var(--b3-theme-surface); padding: 9px; }
 .syp-review-item .syp-review-viewport { height: min(40dvh, 360px); }
+.syp-share-reader { grid-template-columns: minmax(0, 1fr); }
+.syp-share-reader select { flex: 1 1 180px; }
+.syp-dialog [data-confirm-message] { white-space: pre-line; max-height: 55dvh; overflow: auto; }
 .syp-review-tools .syp-center-tools { margin-inline-start: auto; }
 .syp-review-result { font-weight: 500; color: var(--b3-theme-primary); }
 .syp-review-result:empty { display: none; }

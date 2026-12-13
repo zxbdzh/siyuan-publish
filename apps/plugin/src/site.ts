@@ -56,7 +56,7 @@ export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; doc
 export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean; blogPaused?: boolean;
   publicationId?: string; title?: string; readable?: boolean; revisionId?: string; updatedAt?: number };
 export type JobStatus = { state: 'queued' | 'running' }
-  | { state: 'done'; shareUrl: string; unchanged?: boolean; documentCount?: number | null }
+  | { state: 'done'; shareUrl: string; unchanged?: boolean; documentCount?: number | null; burnAfterRead?: boolean }
   | { state: 'done'; posts: PostResult[] }
   | { state: 'failed'; errorCode: string };
 
@@ -343,6 +343,18 @@ export class PublishSite {
     }) };
   }
 
+  async sharePreview(device: Device, manifest: PublishManifest, index: number, html: string, signal: AbortSignal) {
+    const doc = manifest.documents[index];
+    if (manifest.kind !== 'share' || !doc) throw new SiteError('INVALID_MANIFEST');
+    const { html: body, layoutCss } = await this.request('/api/publish/review/share', {
+      method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' }, signal,
+      body: JSON.stringify({ doc, html, notebookId: manifest.target.notebookId, collection: manifest.documents.length > 1 }),
+    });
+    if (typeof body !== 'string' || !body || typeof layoutCss !== 'string' || layoutCss.length > 256 * 1024) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { html: body, layoutCss };
+  }
   async review(device: Device, manifest: PublishManifest, html: string) {
     const review = readerReviewSchema.safeParse(await this.request('/api/publish/review', {
       method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
@@ -740,7 +752,7 @@ export class PublishSite {
   }
 
   async getJob(device: Device, jobId: string): Promise<JobStatus> {
-    const { state, shareUrl, shareOrigin, posts, errorCode, documentCount, unchanged } = await this.readJob(device, jobId);
+    const { state, shareUrl, shareOrigin, posts, errorCode, documentCount, unchanged, burnAfterRead } = await this.readJob(device, jobId);
     if (state === 'queued' || state === 'running') return { state };
     if (state === 'failed' || state === 'interrupted') return { state: 'failed', errorCode: typeof errorCode === 'string' ? errorCode : 'EXPORT_FAILED' };
     if (state === 'done' && Array.isArray(posts)) {
@@ -763,6 +775,7 @@ export class PublishSite {
         throw new SiteError('INVALID_RESPONSE');
       }
       return { state, shareUrl: this.parseShareUrl(shareUrl, origins, origins[1] ?? this.origin),
+        ...(typeof burnAfterRead === 'boolean' ? { burnAfterRead } : {}),
         ...(typeof unchanged === 'boolean' ? { unchanged } : {}),
         ...(documentCount !== undefined ? { documentCount } : {}) };
     }

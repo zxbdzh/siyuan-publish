@@ -1,3 +1,5 @@
+import type { PublishManifest } from '@siyuan-publish/shared';
+import type { SourceDocument } from './siyuan-document.js';
 import type { DocumentTarget, Translate } from './document-home.js';
 import { appendDynamicPreview } from './dynamic-preview.js';
 import { lookupUpdate, prepareReviews, submitReviews, updateHistory, type Destination, type UpdateTask } from './multi-update.js';
@@ -84,6 +86,88 @@ function frame(title: string, html: string, files: Map<string, string>, missing:
   return output;
 }
 
+function localImages(doc: PublishManifest['documents'][number], source: SourceDocument, urls: string[]) {
+  const files = new Map<string, string>();
+  for (const [index, file] of doc.assets.entries()) {
+    const blob = source.assets[index]?.blob;
+    if (!blob || !/^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(blob.type)) continue;
+    const url = URL.createObjectURL(blob);
+    urls.push(url);
+    files.set(file.hash, url);
+  }
+  return files;
+}
+
+/** 一次只预览本次导出的一篇。切篇或关窗后，迟到的正文和本机图片都不能复用。 */
+export function showSharePreview(view: HTMLElement, manifest: PublishManifest, sources: SourceDocument[],
+  site: PublishSite, device: Device, t: Translate, error: (reason: unknown) => string, close: () => void) {
+  const chooser = element('select', 'b3-select');
+  chooser.setAttribute('aria-label', t('shareDirectory'));
+  const docs = manifest.documents;
+  docs.forEach((doc, index) => {
+    const option = element('option', '', (index + 1) + ' · ' + doc.title);
+    option.value = String(index);
+    chooser.append(option);
+  });
+  chooser.value = String(Math.max(0, docs.findIndex(doc => doc.documentId === manifest.target.documentId)));
+  const toolbar = element('div', 'syp-center-tools syp-review-tools');
+  let narrow = view.clientWidth < 600;
+  const phone = toggle(t('topicPhone'), narrow, () => resize(true));
+  const wide = toggle(t('topicWide'), !narrow, () => resize(false));
+  const status = element('p', 'syp-record-meta');
+  status.setAttribute('role', 'status');
+  const viewport = element('div', 'syp-topic-viewport');
+  const retry = action(t('sharePickerRetry'), () => void load());
+  toolbar.append(chooser, phone, wide);
+  const footer = element('div', 'syp-actions');
+  footer.append(retry, action(t('close'), close));
+  view.replaceChildren(toolbar, status, viewport, footer);
+  const fit = () => {
+    const preview = viewport.querySelector('iframe');
+    if (preview) fitPreview(preview, narrow);
+  };
+  function resize(small: boolean) {
+    narrow = small;
+    phone.setAttribute('aria-pressed', String(small));
+    wide.setAttribute('aria-pressed', String(!small));
+    fit();
+  }
+  const observer = new ResizeObserver(fit);
+  observer.observe(viewport);
+  let request: AbortController | undefined;
+  const urls: string[] = [];
+  const clear = () => {
+    request?.abort();
+    viewport.replaceChildren();
+    urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+  };
+  async function load() {
+    clear();
+    request = new AbortController();
+    const { signal } = request;
+    const index = Number(chooser.value);
+    const source = sources[index];
+    const doc = docs[index];
+    status.textContent = t('sharePreviewLoading');
+    retry.hidden = true;
+    try {
+      if (!doc || !source || source.documentId !== doc.documentId) throw new SiteError('INVALID_MANIFEST');
+      const result = await site.sharePreview(device, manifest, index, source.html, signal);
+      if (signal.aborted) return;
+      const files = localImages(doc, source, urls);
+      viewport.append(frame(doc.title, result.html, files, t('reviewImageMissing'), false, result.layoutCss));
+      status.textContent = t('reviewStatic');
+      fit();
+    } catch (reason) {
+      if (signal.aborted) return;
+      status.textContent = reason instanceof SiteError && reason.status === 404 ? t('reviewUpgrade') : error(reason);
+      retry.hidden = false;
+    }
+  }
+  chooser.onchange = () => void load();
+  void load();
+  return () => { observer.disconnect(); clear(); };
+}
 export function showReview(view: HTMLElement, options: {
   target: DocumentTarget; site: PublishSite; device: Device; transport: PublishTransport;
   t: Translate; error: (reason: unknown) => string; active: () => boolean; close: (retry?: string[]) => void;
@@ -191,14 +275,7 @@ export function showReview(view: HTMLElement, options: {
         if (d.burn) section.append(element('p', '', t('reviewBurnNotice')));
         const doc = batch.manifest.documents[0]!;
         const source = d.kind === 'post' ? plan.frozen.blog : plan.frozen.share;
-        const files = new Map<string, string>();
-        for (const [index, file] of doc.assets.entries()) {
-          const blob = source.assets[index]?.blob;
-          if (!blob || !/^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(blob.type)) continue;
-          const url = URL.createObjectURL(blob);
-          urls.push(url);
-          files.set(file.hash, url);
-        }
+        const files = localImages(doc, source, urls);
         const readImage = async (hash: string) => {
           if (!current() || !list.contains(section)) return;
           try {
