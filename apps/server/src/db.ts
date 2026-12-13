@@ -18,6 +18,8 @@ export async function openDatabase(
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
+  // 中文短词未命中时需顺序读索引。按需映射最多 512 MiB，减少逐页读取，不预分配等量物理内存。
+  db.pragma('mmap_size = 536870912');
 
   await migrate(db, migrationsDir);
   return db;

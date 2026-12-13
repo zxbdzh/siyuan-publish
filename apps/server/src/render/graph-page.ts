@@ -305,5 +305,12 @@ export const graphScript = `(function(){
   new MutationObserver(function(){ palette(); draw(); })
     .observe(document.documentElement,{attributes:true,attributeFilter:['data-theme-mode']});
 
-  palette(); resize(); load(recent,'正在加载关系图…');
+  function start(){palette(); resize(); load(recent,'正在加载关系图…');}
+  // 文章底部的局部图等接近视口再请求，全文阅读不依赖画布。
+  if(src && 'IntersectionObserver' in window){
+    var observer=new IntersectionObserver(function(entries){
+      if(entries.some(function(entry){return entry.isIntersecting;})){observer.disconnect(); start();}
+    },{rootMargin:'300px'});
+    observer.observe(stage);
+  }else start();
 })();`;

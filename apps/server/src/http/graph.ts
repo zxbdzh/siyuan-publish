@@ -92,9 +92,9 @@ export function registerGraphRoutes(app: FastifyInstance, db: AppDatabase,
     };
   }
 
-  /** 图数据只含公开文章，可以短缓存；发布后最多滞后一分钟。 */
+  /** 撤下文章后，浏览器下一次取图必须重新核对权限。 */
   function respond(reply: FastifyReply, data: GraphData) {
-    return reply.header('cache-control', 'public, max-age=60')
+    return reply.header('cache-control', 'no-store')
       .header('x-content-type-options', 'nosniff').send(data);
   }
 

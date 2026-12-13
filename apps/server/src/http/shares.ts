@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { AppDatabase } from '../db.js';
 import type { Config } from '../config.js';
 import { BURN_SESSION_MS } from '../publish/burn.js';
+import { readableBlogPost } from '../publish/blog-discovery.js';
 import { removeSearchIndex } from '../search/index.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { escapeHtml, renderArticlePage } from '../render/article-page.js';
@@ -113,7 +114,8 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     JOIN revisions r ON r.id = ra.revision_id AND r.state = 'active'
     JOIN publications p ON p.id = r.publication_id AND p.kind = 'post' AND p.current_revision_id = r.id
     JOIN posts po ON po.publication_id = p.id AND po.status = 'active'
-    WHERE a.hash = ? LIMIT 1`);
+    JOIN documents d ON d.id = p.document_id
+    WHERE a.hash = ? AND ${readableBlogPost} LIMIT 1`);
   // 作者预览历史版本时，只按该版本引用的资源放行，不改变匿名读取的当前版本边界。
   const findRevisionAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash

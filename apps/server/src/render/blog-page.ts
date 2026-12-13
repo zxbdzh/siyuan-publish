@@ -24,19 +24,23 @@ export function renderBlogTree(nodes: readonly BlogNode[]): string {
     `<li>${entry.hasBody ? articleLink(entry) : `<span>${escapeHtml(entry.title)}</span>`}${children.length ? renderBlogTree(children) : ''}</li>`).join('')}</ul>`;
 }
 
-type BlogPost = BlogArticle & { summary: string; updatedAt: number | null; tags: string[] };
+type BlogPost = BlogArticle & { summary: string; publishedAt?: number | null; revisedAt?: number | null; updatedAt: number | null; tags: string[] };
 
 // 列表项和搜索结果共用同一组时间与标签，避免两处格式漂移。
 function postMeta(post: BlogPost) {
-  const date = post.updatedAt === null ? '' : new Date(post.updatedAt).toISOString();
-  const time = date ? `<time datetime="${date}">更新于 ${date.slice(0, 10)}</time>` : '';
+  const date = (at: number | null | undefined, label: string) => {
+    if (at == null) return '';
+    const iso = new Date(at).toISOString();
+    return `<time datetime="${iso}">${label} ${iso.slice(0,10)}</time>`;
+  };
+  const time = date(post.publishedAt, '首发') + date(post.revisedAt, '修订');
   const tags = post.tags.map((tag) => `<a href="${tagUrl(tag)}">#${escapeHtml(tag)}</a>`).join('');
   return time || tags ? `<div class="blog-meta">${time}${tags}</div>` : '';
 }
 
 // 空态只引导回已有入口，不给访客添加作者侧操作。
 function emptyListing(message: string, searching = false) {
-  return `<div class="blog-empty"><p>${escapeHtml(message)}</p><p>${searching ? '试试更短的关键词，或' : '可以'}<a href="/">返回首页</a>${searching ? '浏览最近更新。' : '浏览最近更新，或从站点导航换个方式查找。'}</p></div>`;
+  return `<div class="blog-empty"><p>${escapeHtml(message)}</p><p>${searching ? '试试更短的关键词，或' : '可以'}<a href="/">返回首页</a>${searching ? '浏览最新发布。' : '浏览最新发布，或从站点导航换个方式查找。'}</p></div>`;
 }
 
 export function postListing(posts: readonly BlogPost[], emptyText: string, heading: 'h2' | 'h3' = 'h2') {
@@ -49,9 +53,9 @@ export function postListing(posts: readonly BlogPost[], emptyText: string, headi
   return `<ol class="blog-recent">${items}</ol>`;
 }
 
-export function searchForm(query: string) {
+export function searchForm(query: string, focus = true) {
   return `<form class="blog-search" role="search" action="/search" method="get">
-  <input type="search" name="q" value="${escapeHtml(query)}" placeholder="搜索标题、正文或标签" aria-label="搜索文章" maxlength="100"${query ? '' : ' autofocus'}>
+  <input type="search" name="q" value="${escapeHtml(query)}" placeholder="搜索标题、正文或标签" aria-label="搜索文章" maxlength="100"${query || !focus ? '' : ' autofocus'}>
   <button type="submit">搜索</button></form>`;
 }
 
@@ -61,10 +65,11 @@ export function searchResults(posts: readonly (BlogPost & { snippet: string })[]
   <h2>${articleLink(post)}</h2><p>${escapeHtml(post.snippet)}</p>${postMeta(post)}</li>`).join('')}</ol>`;
 }
 
-export function homeListing(links: readonly DirectoryLink[], posts: readonly BlogPost[]) {
-  return `<div class="blog-home-grid"><section class="blog-section" aria-labelledby="blog-recent-heading">
-  <h2 id="blog-recent-heading">最近更新</h2>${postListing(posts, '还没有发布文章。', 'h3')}</section>
-  <aside class="blog-shelf">${directoryLinks(links)}<nav class="blog-section" aria-labelledby="browse-heading">
+export function homeListing(links: readonly DirectoryLink[], posts: readonly BlogPost[], revised: readonly BlogPost[]) {
+  const updates = revised.length ? `<section class="blog-section"><h2>近期修订</h2>${postListing(revised, '', 'h3')}</section>` : '';
+  return `${searchForm('', false)}<div class="blog-home-grid"><section class="blog-section" aria-labelledby="blog-recent-heading">
+  <h2 id="blog-recent-heading">最新发布</h2>${postListing(posts, '还没有发布文章。', 'h3')}</section>
+  <aside class="blog-shelf">${directoryLinks(links)}${updates}<nav class="blog-section" aria-labelledby="browse-heading">
   <h2 id="browse-heading">换个方式读</h2><ul class="blog-roots"><li><a href="/tags">按标签浏览</a></li><li><a href="/archive">按年份归档</a></li></ul>
   </nav></aside></div>`;
 }

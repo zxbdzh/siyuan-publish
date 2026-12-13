@@ -241,6 +241,30 @@ it('设备查询能区分有正文的在线文章、目录和未发布文档', a
   expect((await app.inject(`/blog/${childId}`)).statusCode).toBe(410);
 });
 
+it('同一地址只在可读正文变化后进入近期修订，改序与撤下会立即刷新导航', async () => {
+  root('one', '/', '技术笔记', 0);
+  const rows = docs.slice(0, 2).map((d, i) => ({ ...d, treePath: '/' + d.id, siblingOrder: i }));
+  await publish(rows, '/', notebookId);
+  const nav = async () => load((await app.inject('/blog/' + rootId)).body);
+  expect((await nav())('[rel="next"]').text()).toContain(rows[1]!.title);
+  const latest = async () => load((await app.inject('/')).body)('section:has(> h2:contains("近期修订")) a').map((_, a) => a.attribs.href).get();
+  expect(await latest()).toEqual([]);
+  rows[0]!.siblingOrder = 3;
+  await publish(rows, '/', notebookId);
+  expect((await nav())('[rel="prev"]').text()).toContain(rows[1]!.title);
+  expect(await latest()).toEqual([]);
+  rows[1]!.text += '补充读者可见的正文';
+  await publish(rows, '/', notebookId);
+  expect(await latest()).toEqual(['/blog/' + childId]);
+  db.prepare('UPDATE posts SET discoverable = 0 WHERE alias = ?').run(childId);
+  expect(await latest()).toEqual([]);
+  expect((await nav())('[rel="prev"]')).toHaveLength(0);
+  root('other', '/' + rootId, '另一条来源', 1);
+  db.prepare("UPDATE blog_roots SET enabled = 0 WHERE id = 'one'").run();
+  expect((await app.inject('/blog/' + rootId)).statusCode).toBe(200);
+  db.prepare('UPDATE blog_roots SET enabled = 0').run();
+  expect((await app.inject('/blog/' + rootId)).statusCode).toBe(404);
+});
 it('博客首页空状态和没有内容的根目录均可打开', async () => {
   expect((await app.inject('/')).body).toContain('还没有发布文章');
   root('one', '/', '技术笔记', 0);

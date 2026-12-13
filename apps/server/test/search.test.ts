@@ -20,7 +20,7 @@ beforeEach(async () => {
   const config: Config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
     siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
-    publicTags: [],
+    publicTags: ['公开/*'],
   };
   app = buildApp({ config, db, setupToken: 'fixture-setup', logger: false });
   expect((await app.inject({ method: 'POST', url: '/api/setup', payload: {
@@ -68,6 +68,7 @@ it('三个汉字及以上走全文索引，命中标题和正文', async () => {
   const res = await search('思源发布');
   expect(res.statusCode).toBe(200);
   expect(res.body).toContain('思源发布流程');
+  expect(res.headers['content-security-policy']).toContain("form-action 'self'");
   expect(res.body).not.toContain('无关文章');
 });
 
@@ -112,6 +113,27 @@ it('百分号、下划线等特殊字符不会当成通配符', async () => {
   expect(res.body).not.toContain('普通文章');
 });
 
+it.each(['岸', '河岸', '漫步河岸'])('跳过前 55 篇不可发现的文档，按页返回全部可见命中 %s', async q => {
+  for (let n = 0; n < 80; n++) seed({ alias: 'item-' + n, title: '文章' + n, text: '漫步河岸', discoverable: n < 25 ? 1 : 0 });
+  const first = await search(q);
+  const href = first.body.match(/rel="next" href="([^"]+)"/)?.[1];
+  expect(href).toBeTruthy();
+  const second = await app.inject(href!.replaceAll('&amp;', '&'));
+  const links = (html: string) => [...html.matchAll(/href="\/blog\/item-(\d+)"/g)].map(m => Number(m[1]));
+  expect(links(first.body)).toHaveLength(20);
+  expect([...links(first.body), ...links(second.body)].sort((a,b) => a-b)).toEqual(Array.from({ length: 25 }, (_, i) => i));
+  db.prepare('UPDATE blog_roots SET enabled = 0').run();
+  expect(links((await app.inject(href!.replaceAll('&amp;', '&'))).body)).toHaveLength(0);
+  expect((await app.inject('/blog/item-0')).statusCode).toBe(404);
+  expect((await app.inject('/')).body).not.toContain('item-');
+});
+
+it('搜索标签只匹配允许公开的名称，查询参数重复不会触发异常', async () => {
+  seed({ alias: 'public', title: '读书随笔', text: '正文', tags: ['特别机密', '公开/读后感'] });
+  for (const query of ['机密', '特别机密']) expect((await search(query)).body).not.toContain('读书随笔');
+  for (const query of ['读后', '读后感']) expect((await search(query)).body).toContain('读书随笔');
+  expect((await app.inject('/search?q=a&q=b')).statusCode).toBeLessThan(500);
+});
 it('同一来源搜索过于频繁时返回 429', async () => {
   // 搜索走全文索引并逐条回查可见性，按来源限流防止匿名请求把整站拖慢。
   for (let i = 0; i < 30; i++) expect((await search('限流')).statusCode).toBe(200);

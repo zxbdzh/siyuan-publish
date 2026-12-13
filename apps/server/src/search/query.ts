@@ -1,15 +1,12 @@
 import type { AppDatabase } from '../db.js';
+import { coveredBlogPost } from '../publish/blog-discovery.js';
 
-export type SearchHit = { publicationId: string; snippet: string };
-
-const resultLimit = 50;
-// 用短语查询包裹用户输入，避免引号、连字符被当成 FTS5 运算符。
+export const resultLimit = 20;
 const phrase = (value: string) => `"${value.replace(/"/g, '""')}"`;
-// LIKE 的通配符要显式转义，配合 ESCAPE '\'。
-const likePattern = (value: string) => `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+const likePattern = (value: string) => `%${value.replace(/[\\%_]/g, char => '\\' + char)}%`;
 
 /** 截取命中词附近的文字作为结果片段；没有命中时退回正文开头。 */
-function snippetOf(text: string, query: string) {
+export function snippetOf(text: string, query: string) {
   const at = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
   if (at < 0) return `${text.slice(0, 80)}${text.length > 80 ? '…' : ''}`;
   const start = Math.max(0, at - 24);
@@ -17,32 +14,29 @@ function snippetOf(text: string, query: string) {
   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
 }
 
-/**
- * 只返回当前版本仍在的活跃文章；是否公开由调用方用博客可见性再过滤一次。
- * 3 字及以上走 trigram 索引，1—2 字用 LIKE 扫标题、摘要、正文和标签。
- */
-export function searchPosts(db: AppDatabase, rawQuery: string, limit = resultLimit): SearchHit[] {
-  const query = rawQuery.trim();
-  if (!query) return [];
-  const rows = ([...query].length >= 3
-    ? db.prepare(`SELECT f.publication_id AS publicationId, COALESCE(r.plain_text, '') AS text
-        FROM post_fts f
-        JOIN posts po ON po.publication_id = f.publication_id
-        JOIN publications p ON p.id = po.publication_id
-        JOIN revisions r ON r.id = p.current_revision_id
-        WHERE post_fts MATCH ? AND po.status = 'active' AND r.state = 'active'
-        ORDER BY bm25(post_fts) LIMIT ?`).all(phrase(query), limit)
-    : db.prepare(`SELECT po.publication_id AS publicationId, COALESCE(r.plain_text, '') AS text
-        FROM posts po
-        JOIN publications p ON p.id = po.publication_id
-        JOIN revisions r ON r.id = p.current_revision_id
-        WHERE po.status = 'active' AND r.state = 'active'
-          AND (r.title LIKE ? ESCAPE '\\' OR COALESCE(r.summary, '') LIKE ? ESCAPE '\\'
-            OR COALESCE(r.plain_text, '') LIKE ? ESCAPE '\\'
-            OR EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
-              WHERE pt.publication_id = po.publication_id AND t.name LIKE ? ESCAPE '\\'))
-        ORDER BY po.first_published_at DESC LIMIT ?`).all(
-      likePattern(query), likePattern(query), likePattern(query), likePattern(query), limit)) as Array<{
-      publicationId: string; text: string }>;
-  return rows.map((row) => ({ publicationId: row.publicationId, snippet: snippetOf(row.text, query) }));
+/** 逐页按索引行号倒序取候选。不能先截断再判断根目录和公开标签，也不对高频词的全部命中计算相关度。 */
+export function searchPosts(db: AppDatabase, query: string, publicTags: readonly string[], before: number) {
+  if (!query || query.includes('\0')) return { hits: [] };
+  const long = [...query].length >= 3;
+  const pattern = likePattern(query);
+  const match = long ? 'post_fts MATCH @phrase AND' : '';
+  // 旧索引含全部标签，命中时按本次允许的标签再核实。正文和标题均使用字面匹配。
+  const rows = db.prepare(`SELECT f.rowid AS cursor, p.id AS publicationId, f.body AS text
+    FROM post_fts f CROSS JOIN posts po ON po.publication_id = f.publication_id
+    JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
+    JOIN documents d ON d.id = p.document_id
+    JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
+    WHERE ${match} f.rowid < @before
+      AND (f.title LIKE @pattern ESCAPE '\\' OR f.body LIKE @pattern ESCAPE '\\'
+        OR ${long ? '' : "r.summary LIKE @pattern ESCAPE '\\' OR"} (f.tags LIKE @pattern ESCAPE '\\' AND EXISTS (
+          SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id, json_each(@rules) rule
+          WHERE pt.publication_id = p.id AND t.name LIKE @pattern ESCAPE '\\'
+          AND (t.name = rule.value OR (substr(rule.value,-2) = '/*' AND instr(t.name,substr(rule.value,1,length(rule.value)-1)) = 1)))))
+      AND po.status = 'active' AND po.discoverable = 1 AND r.state = 'active' AND r.has_body = 1 AND ${coveredBlogPost}
+    ORDER BY f.rowid DESC LIMIT ?`).all({ pattern, before, rules: JSON.stringify(publicTags),
+      ...(long ? { phrase: phrase(query) } : {}) }, resultLimit + 1) as { cursor: number; publicationId: string; text: string | null }[];
+  const hits = rows.slice(0, resultLimit).map(row => ({
+    publicationId: row.publicationId, snippet: snippetOf(row.text ?? '', query),
+  }));
+  return { hits, next: rows.length > resultLimit ? rows[resultLimit - 1]!.cursor : undefined };
 }

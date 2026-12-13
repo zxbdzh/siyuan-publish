@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
-import { blogTree, createBlogDiscovery, liveBlogPost, notebookCategories, walkBlogTree } from '../publish/blog-discovery.js';
+import { blogTree, createBlogDiscovery, liveBlogPost, notebookCategories, readableBlogPost } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
 import { generatedCover } from '../render/share-image.js';
@@ -37,7 +37,7 @@ function coverImage(html: string, siteUrl: string | undefined): string | undefin
 function publicPage(reply: FastifyReply) {
   const nonce = randomBytes(16).toString('base64');
   reply.header('cache-control', 'no-cache').header('referrer-policy', 'strict-origin-when-cross-origin')
-    .header('x-content-type-options', 'nosniff').header('content-security-policy', contentSecurityPolicy(nonce))
+    .header('x-content-type-options', 'nosniff').header('content-security-policy', contentSecurityPolicy(nonce).replace("form-action 'none'", "form-action 'self'"))
     .type('text/html; charset=utf-8');
   return nonce;
 }
@@ -48,7 +48,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
   const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.digest,
-    r.title_image AS titleImage, po.indexable ${liveBlogPost} AND po.alias = ? AND r.has_body = 1`);
+    r.title_image AS titleImage, po.indexable ${liveBlogPost} AND po.alias = ? AND ${readableBlogPost} AND r.has_body = 1`);
   // 题头图随本篇附件上传，按版本资源表换成站内不可变地址。
   const findAssetHash = db.prepare('SELECT asset_hash FROM revision_assets WHERE revision_id = ? AND logical_path = ?');
   /** 题头图只在有站点地址时才能作为 og:image；取不到资源时退回正文首图。 */
@@ -64,10 +64,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     JOIN posts po ON po.publication_id = pa.publication_id WHERE pa.alias = ?`);
   const findBody = db.prepare('SELECT r.html ' + liveBlogPost + ' AND po.publication_id = ? AND r.has_body = 1').pluck();
   // 标签、归档和首页共用同一份可见文章：有正文且落在已启用根目录内。
-  const publicEntries = () => {
-    const roots = discovery.roots();
-    return discovery.entries().filter((entry) => entry.hasBody && roots.some((root) => discovery.coveredBy(entry, root)));
-  };
+  const publicEntries = () => discovery.entries().filter(entry => entry.hasBody);
   // 列表页一次批量取标签，避免按文章逐篇查询。
   const withTags = <T extends { publicationId: string }>(entries: readonly T[]) => {
     const tags = discovery.tagsOf(entries.map((entry) => entry.publicationId));
@@ -84,12 +81,12 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const html = visibleFeatured ? findBody.get(visibleFeatured.publicationId) as string | undefined : undefined;
     const [onlyRoot] = roots;
     const categories = roots.length === 1 && onlyRoot?.path === '/'
-      ? discovery.notebookCategories(onlyRoot.notebookId).map(({ documentId, title }) => ({
+      ? discovery.directory(onlyRoot).categories.map(({ documentId, title }) => ({
         href: categoryUrl(onlyRoot.id, documentId), title,
       })) : [];
     // 只有整本笔记本才省掉外层链接。有多个根或没有可读分类时，保留目录入口。
     const links = categories.length ? categories : roots.map(({ id, navName }) => ({ href: rootUrl(id), title: navName }));
-    const listing = homeListing(links, withTags(discovery.recent(recentLimit)));
+    const listing = homeListing(links, withTags(discovery.recent(recentLimit)), withTags(discovery.revised(8)));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
     return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
@@ -105,22 +102,22 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     description: config.siteDescription ?? '' });
 
   app.get('/feed.xml', async (_request, reply) => {
-    reply.header('cache-control', 'public, max-age=300').type('application/rss+xml; charset=utf-8');
-    return reply.send(renderRss(feedSite(), indexableEntries().slice(0, recentLimit).map(toFeedPost)));
+    reply.header('cache-control', 'no-cache').type('application/rss+xml; charset=utf-8');
+    return reply.send(renderRss(feedSite(), discovery.feed(recentLimit).map(toFeedPost)));
   });
 
   app.get('/atom.xml', async (_request, reply) => {
-    reply.header('cache-control', 'public, max-age=300').type('application/atom+xml; charset=utf-8');
-    return reply.send(renderAtom(feedSite(), indexableEntries().slice(0, recentLimit).map(toFeedPost)));
+    reply.header('cache-control', 'no-cache').type('application/atom+xml; charset=utf-8');
+    return reply.send(renderAtom(feedSite(), discovery.feed(recentLimit).map(toFeedPost)));
   });
 
   app.get('/sitemap.xml', async (_request, reply) => {
-    reply.header('cache-control', 'public, max-age=300').type('application/xml; charset=utf-8');
+    reply.header('cache-control', 'no-cache').type('application/xml; charset=utf-8');
     return reply.send(renderSitemap(feedSite(), indexableEntries().map(toFeedPost)));
   });
 
   app.get('/robots.txt', async (_request, reply) => {
-    reply.header('cache-control', 'public, max-age=300').type('text/plain; charset=utf-8');
+    reply.header('cache-control', 'no-cache').type('text/plain; charset=utf-8');
     return reply.send(renderRobots(feedSite()));
   });
 
@@ -196,27 +193,26 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       listing: graphSection(recent.map((entry) => ({ title: entry.title, url: blogUrl(entry.alias) })), nonce) }));
   });
 
-  app.get<{ Querystring: { q?: string } }>('/search', async (request, reply) => {    const nonce = publicPage(reply);
+  app.get<{ Querystring: { q?: string; before?: string } }>('/search', async (request, reply) => {
+    const nonce = publicPage(reply);
     if (!searchLimit.allow(hashToken(request.ip))) {
       return reply.code(429).send(renderArticlePage({ ...page, nonce, title: '搜索太频繁', html: null, showSiteName: true,
         unavailableText: '搜索请求过于频繁，请稍后再试。',
       }));
     }
-    const query = (request.query.q ?? '').trim().slice(0, 100);
-    // 索引里可能留着已撤下或未公开的内容，统一用当前可见文章再过滤一次（D44）。
-    // 只回查命中的文章，不加载全部 1 万篇；结果最多 50 条。
-    const roots = discovery.roots();
-    const hits = searchPosts(db, query).flatMap((hit) => {
+    const query = typeof request.query.q === 'string' ? request.query.q.trim().slice(0, 100) : '';
+    const cursor = Number(request.query.before);
+    const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : Number.MAX_SAFE_INTEGER;
+    const { hits, next } = searchPosts(db, query, config.publicTags ?? [], before);
+    const results = withTags(hits.flatMap(hit => {
       const entry = discovery.entryByPublication(hit.publicationId);
-      if (!entry || !entry.hasBody || !roots.some((root) => discovery.coveredBy(entry, root))) return [];
-      return [{ entry, snippet: hit.snippet }];
-    });
-    const tags = discovery.tagsOf(hits.map(({ entry }) => entry.publicationId));
-    const results = hits.map(({ entry, snippet }) => ({ ...entry, tags: tags.get(entry.publicationId) ?? [], snippet }));
+      return entry?.hasBody ? [{ ...entry, snippet: hit.snippet }] : [];
+    }));
+    const more = next ? `<a class="blog-more" rel="next" href="/search?q=${encodeURIComponent(query)}&amp;before=${next}">下一页</a>` : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: query ? `搜索：${query}` : '搜索', html: null,
       showSiteName: true,
-      blog: { section: 'search', note: query ? `找到 ${results.length} 篇文章` : '搜索标题、正文和标签。' },
-      listing: searchForm(query) + (query ? searchResults(results, query) : ''),
+      blog: { section: 'search', note: query ? `本页找到 ${results.length} 篇文章` : '搜索标题、正文和标签。' },
+      listing: searchForm(query) + (query ? searchResults(results, query) : '') + more,
     }));
   });
 
@@ -255,7 +251,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     if (!post) {
       const historical = aliasPattern.test(alias)
         ? findPostAlias.get(alias) as { alias: string; status: string } | undefined : undefined;
-      if (historical?.status === 'active') {
+      if (historical?.status === 'active' && findPost.get(historical.alias)) {
         // 旧别名永久跳转；文章撤下或回到草稿后不再跳转，按不可用处理。
         // 直接写 Location 而不走 reply.redirect，避免不同 Fastify 版本参数顺序差异。
         return reply.code(301).header('location', `/blog/${encodeURIComponent(historical.alias)}`).send();
@@ -274,27 +270,26 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       }));
     }
     if (!post.indexable) reply.header('x-robots-tag', 'noindex');
-    // 1 万篇时 entries() 是单次请求里最重的查询；这里只取一次，导航和可见性过滤共用。
-    const entries = discovery.entries();
-    const roots = discovery.roots();
-    const current = entries.find((entry) => entry.alias === alias);
-    const root = current && roots.find((entry) => discovery.coveredBy(current, entry));
+    const current = discovery.entryByPublication(post.publicationId);
+    const root = current && discovery.roots().find(entry => discovery.coveredBy(current, entry));
     let afterArticle = '';
     if (root) {
-      // 重叠根按首页配置顺序选择，同一文章从任何入口访问都得到一致的前后篇。
-      const articles = [...walkBlogTree(blogTree(entries.filter((entry) => discovery.coveredBy(entry, root))))]
-        .filter(({ entry }) => entry.hasBody);
-      const index = articles.findIndex(({ entry }) => entry.alias === alias);
-      const node = articles[index];
-      if (node) afterArticle = articleNavigation(root, node, articles[index - 1]?.entry, articles[index + 1]?.entry);
+      const navigation = discovery.directory(root).links.get(post.publicationId);
+      if (navigation) afterArticle = articleNavigation(root, navigation.node, navigation.previous, navigation.next);
     }
     const body = prepareArticleHtml(post.html);
     // 反链、相关文章和块引用预览都只用当前可见的公开文章（D81）。
-    const publicEntriesList = entries.filter((entry) => entry.hasBody
-      && roots.some((scope) => discovery.coveredBy(entry, scope)));
-    const visible = new Map(withTags(publicEntriesList).map((entry) => [entry.publicationId, entry]));
-    const backlinks = backlinkIds(db, post.publicationId, 10).flatMap((id) => visible.get(id) ?? []);
-    const related = [...relatedIds(db, post.publicationId, 5)]
+    const visible = new Map<string, NonNullable<typeof current>>();
+    const references = refTargets(db, collectRefIds(post.html));
+    const backIds = backlinkIds(db, post.publicationId, 10);
+    const relatedScores = relatedIds(db, post.publicationId, 5);
+    const ids = new Set([...backIds, ...relatedScores.keys(), ...[...references.values()].map(target => target.publicationId)]);
+    for (const id of ids) {
+      const entry = discovery.entryByPublication(id);
+      if (entry?.hasBody) visible.set(id, entry);
+    }
+    const backlinks = backIds.flatMap((id) => visible.get(id) ?? []);
+    const related = [...relatedScores]
       .flatMap(([id, shared]) => {
         const entry = visible.get(id);
         return entry ? [{ entry, shared }] : [];
@@ -302,7 +297,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       .sort((a, b) => b.shared - a.shared || (b.entry.publishedAt ?? 0) - (a.entry.publishedAt ?? 0))
       .slice(0, 3).map(({ entry }) => entry);
     const previews: Record<string, RefPreview> = {};
-    for (const [refId, target] of refTargets(db, collectRefIds(post.html))) {
+    for (const [refId, target] of references) {
       const entry = visible.get(target.publicationId);
       if (!entry || target.publicationId === post.publicationId) continue;
       previews[refId] = { title: entry.title, url: blogUrl(entry.alias), text: target.text };
@@ -325,7 +320,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       keywords: discovery.tagsOf([post.publicationId]).get(post.publicationId) ?? [],
       author: config.authorName ?? page.siteName ?? defaultTitle,
       publishedAt: current?.publishedAt,
-      updatedAt: current?.updatedAt,
+      updatedAt: current?.revisedAt ?? current?.publishedAt,
     };
     // 局部关系图放在反链列表上方：有反链才有关系可画，图数据由 /api/graph/:alias 现取（W6）。
     const backlinkGraph = backlinks.length
@@ -335,7 +330,9 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
       headings: body.headings,
-      blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}) },
+      blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}),
+        note: [current?.publishedAt && '首发 ' + new Date(current.publishedAt).toISOString().slice(0,10),
+          current?.revisedAt && '修订 ' + new Date(current.revisedAt).toISOString().slice(0,10)].filter(Boolean).join(' · ') },
       features: body.features, showSiteName: true, meta,
       ...(backlinkGraph ? { extraStyle: graphStyles } : {}),
       // 包一层容器，桌面上整段跟正文同列，右栏只留目录。
