@@ -161,6 +161,18 @@ it('发布历史按版本倒序列出，未登录不可读取', async () => {
   const publicationId = publicationOf(docA);
 
   expect((await app.inject(`/api/history/${publicationId}`)).statusCode).toBe(401);
+  const path = '/admin/history?publication=' + publicationId;
+  expect((await app.inject(path)).headers.location).toBe('/auth/github?next=history&publication=' + publicationId);
+  expect((await app.inject('/admin/history?publication=https://outside.test')).headers.location).toBe('/auth/github?next=history');
+  expect((await app.inject('/admin/history?batches')).headers.location).toBe('/auth/github?next=history-batches');
+  const page = await app.inject({ url: path, headers: { cookie } });
+  expect(page.headers['cache-control']).toBe('no-store');
+  expect(page.headers['referrer-policy']).toBe('no-referrer');
+  expect(page.body).toContain('发布历史');
+  expect(page.body).not.toContain('第一版正文');
+  expect((await app.inject('/api/history/recent')).statusCode).toBe(401);
+  const recent = await app.inject({ url: '/api/history/recent', headers: { cookie } });
+  expect(recent.json().data.items).toEqual([expect.objectContaining({ publicationId, title: '文章甲', kind: 'post' })]);
   const response = await history(publicationId);
   expect(response.statusCode).toBe(200);
   const { revisions, retention } = response.json().data;
@@ -309,6 +321,15 @@ it('整体恢复先核对文章、目录和导航，过期确认不部分写入�
   expect(db.prepare('SELECT sibling_order FROM posts WHERE alias = ?').pluck().get('new-address')).toBe(1);
   expect(db.prepare('SELECT paused FROM history_pauses WHERE scope = ?').pluck().get('blog')).toBe(1);
   expect(db.prepare('SELECT SUM(auto_update_paused) FROM posts').pluck().get()).toBe(0);
+  const state = async () => (await app.inject({ url: '/api/device/posts/' + docB, headers: { authorization: device.authorization } })).json().data;
+  expect(await state()).toMatchObject({ readable: true, autoUpdatePaused: false, blogPaused: true });
+  db.prepare('UPDATE blog_roots SET enabled = 0').run();
+  expect((await state()).readable).toBe(false);
+  expect((await app.inject('/blog/new-address')).body).not.toContain('乙第1版');
+  const resume = await app.inject({ method: 'POST', url: '/api/history/blog/resume', headers: { cookie, origin },
+    payload: { version: result.json().data.pause.version } });
+  expect(resume.json().data.paused).toBe(false);
+  expect((await state()).blogPaused).not.toBe(true);
   expect((await applyBatch(job, fresh.confirmation)).statusCode).toBe(409);
 });
 
@@ -353,6 +374,10 @@ it('恢复后插件读到暂停状态，手动恢复后清除标记', async () =
   expect((await state(docA)).json().data).toMatchObject({ documentId: docA, status: 'active', autoUpdatePaused: false });
   expect((await restore(oldRevision)).statusCode).toBe(200);
   expect((await state(docA)).json().data).toMatchObject({ autoUpdatePaused: true });
+  const stale = await app.inject({ method: 'POST', url: '/api/device/posts/' + docA + '/resume',
+    headers: { authorization: device.authorization }, payload: { revisionId: oldRevision } });
+  expect(stale.statusCode).toBe(409);
+  expect((await state(docA)).json().data.autoUpdatePaused).toBe(true);
 
   const resumed = await app.inject({ method: 'POST', url: `/api/device/posts/${docA}/resume`,
     headers: { authorization: device.authorization } });

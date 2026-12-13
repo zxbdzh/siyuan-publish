@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { documentIdSchema, managementScope } from '@siyuan-publish/shared';
-import { documentProtection, protectionVersion, setDocumentProtection } from '../publish/document-protection.js';
+import { documentProtection, historyPause, protectionVersion, setDocumentProtection } from '../publish/document-protection.js';
+import { readableBlogPost } from '../publish/blog-discovery.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
@@ -210,15 +211,16 @@ export function registerDeviceAuthRoutes(
 
   // 与读者打开文章的条件对齐：在线目录没有正文，也不能提示为可读文章。
   const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused,
-      p.id AS publicationId, r.title, r.id AS revisionId, r.created_at AS updatedAt, COALESCE(po.status = 'active' AND r.state = 'active' AND r.has_body = 1, 0) AS readable
+      p.id AS publicationId, r.title, r.id AS revisionId, r.created_at AS updatedAt, COALESCE(po.status = 'active' AND r.state = 'active' AND r.has_body = 1 AND ${readableBlogPost}, 0) AS readable
     FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
+    JOIN documents d ON d.id = p.document_id
     LEFT JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE p.document_id = ? ORDER BY p.updated_at DESC LIMIT 1`);
   const resumePost = db.prepare(`UPDATE posts SET auto_update_paused = 0
     WHERE publication_id = (SELECT p.id FROM publications p WHERE p.kind = 'post' AND p.document_id = ?
       ORDER BY p.updated_at DESC LIMIT 1)`);
 
-  type PostStateRow = { alias: string; status: string; autoUpdatePaused: number;
+  type PostStateRow = { alias: string; status: string; autoUpdatePaused: number; revisionId: string | null;
     publicationId: string; title: string | null; readable: number };
   type PostStateResult = { ok: true; state: PostStateRow } | { ok: false; reply: FastifyReply };
 
@@ -244,15 +246,21 @@ export function registerDeviceAuthRoutes(
     const result = devicePostState(request, reply, request.params.documentId);
     if (!result.ok) return result.reply;
     return ok(request, { documentId: request.params.documentId, ...result.state,
+      ...(historyPause(db, 'blog').paused && { blogPaused: true }),
       autoUpdatePaused: result.state.autoUpdatePaused === 1, readable: result.state.readable === 1 });
   });
 
   /** 作者检查完源笔记后手动恢复自动更新；只清暂停标记，不触发发布。 */
-  app.post<{ Params: { documentId: string } }>('/api/device/posts/:documentId/resume', async (request, reply) => {
+  app.post<{ Params: { documentId: string }; Body: { revisionId?: string } }>('/api/device/posts/:documentId/resume', async (request, reply) => {
     const result = devicePostState(request, reply, request.params.documentId);
     if (!result.ok) return result.reply;
+    // 另一端可能已经再次恢复；新插件只能解除自己刚核对过的版本，旧插件仍支持空请求。
+    if (request.body?.revisionId !== undefined && request.body.revisionId !== result.state.revisionId) {
+      return fail(request, reply, 409, 'PROTECTION_STALE', '线上版本已变化，请重新核对后再恢复自动更新。');
+    }
     resumePost.run(request.params.documentId);
     return ok(request, { documentId: request.params.documentId, ...result.state, autoUpdatePaused: false,
+      ...(historyPause(db, 'blog').paused && { blogPaused: true }),
       readable: result.state.readable === 1 });
   });
 

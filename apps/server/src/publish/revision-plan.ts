@@ -9,7 +9,7 @@ import { checkManualShareExclusions } from './share-workflows.js';
 type Access = {
   kind: 'post' | 'share'; publicationId: string; documentId: string; title: string; seq: number;
   currentId: string; currentTitle: string; currentSeq: number; count: number | null; currentCount: number | null;
-  visibility: string; passwordHash: string | null; shortId: string; alias: string; expiresAt: number | null;
+  remark: string | null; visibility: string; passwordHash: string | null; shortId: string; alias: string; expiresAt: number | null;
   burnedAt: number | null; burn: number; revokedAt: number | null; active: number; allowed: number;
   hasBody: number; currentBody: number; paused: number;
 };
@@ -51,7 +51,7 @@ export function revisionPlan(db: AppDatabase, id: string, shareUrl: string | und
     r.title AS currentTitle, r.id AS currentId, r.seq AS currentSeq, r.has_body AS currentBody,
     r.share_directory_count AS currentCount, r.title_image AS currentCover,
     s.visibility, s.password_hash AS passwordHash, s.short_id AS shortId, s.expires_at AS expiresAt,
-    s.burned_at AS burnedAt, s.burn_after_read AS burn, s.revoked_at AS revokedAt, w.version AS policy,
+    s.burned_at AS burnedAt, s.burn_after_read AS burn, s.revoked_at AS revokedAt, w.version AS policy, w.remark,
     po.alias, po.auto_update_paused AS paused, po.indexable, po.discoverable, ${readableBlogPost} AS allowed,
     (r.state = 'active' AND (po.status = 'active' OR s.publication_id IS NOT NULL)) AS active
     FROM revisions old JOIN publications p ON p.id = old.publication_id JOIN documents d ON d.id = p.document_id
@@ -79,7 +79,7 @@ export function revisionPlan(db: AppDatabase, id: string, shareUrl: string | und
     : !!access.hasBody && !!access.allowed);
   const url = share ? shareLink(shareUrl, access.shortId) : '/blog/' + encodeURIComponent(access.alias);
   const { publicationId, kind, currentId, title, currentTitle, currentSeq, seq, expiresAt } = access;
-  const plan = { publicationId, kind, currentId, revisionId: id, title, currentTitle, currentSeq, seq, expiresAt, url, readable,
+  const plan = { publicationId, kind, remark: access.remark, currentId, revisionId: id, title, currentTitle, currentSeq, seq, expiresAt, url, readable,
     burn: !!access.burn, visibility: access.visibility ?? 'public', ...diff, assets };
   // 密码摘要和策略只加入签名，不随预览返回。改密或重新选择成员后原确认立即失效。
   return { ...plan, confirmation: historyConfirmation(db, [id, access, plan, current, next, historyPause(db, publicationId)]) };

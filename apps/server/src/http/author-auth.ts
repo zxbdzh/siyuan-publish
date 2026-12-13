@@ -117,7 +117,10 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
     const verifierHash = hashToken(verifier);
     // 只允许回到站内固定页面，回调不接受任意跳转地址；博客根目录页只放行校验过的来源参数。
     const source = readBlogRootSource(request.query);
+    const publication = z.string().uuid().safeParse(request.query.publication);
     const destination = request.query.next === 'devices' ? '/admin/devices'
+      : request.query.next === 'history-batches' ? '/admin/history?batches'
+      : request.query.next === 'history' ? '/admin/history' + (publication.success ? '?publication=' + publication.data : '')
       : request.query.next === 'blog-roots'
         ? `/admin/blog-roots${source ? `?${blogRootSourceQuery(source)}` : ''}` : '/admin';
     pending.set(hashToken(state), { verifierHash, expiresAt: now + STATE_TTL_SECONDS * 1000, destination, ipKey });
@@ -227,6 +230,7 @@ export function registerAuthorAuthRoutes(app: FastifyInstance, db: AppDatabase, 
 <ul class="links">
 <li><a href="/admin/devices">设备授权与管理</a></li>
 <li><a href="/admin/blog-roots">博客根目录</a></li>
+<li><a href="/admin/history">发布历史</a></li>
 </ul>
 </section>
 <section aria-labelledby="account-title">

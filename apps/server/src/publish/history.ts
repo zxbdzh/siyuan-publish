@@ -6,6 +6,8 @@ import type { AppDatabase } from '../db.js';
 import { historyPause, setHistoryPause } from './document-protection.js';
 import { blogBatches, blogRestorePlan, restoreNavigation } from './blog-history.js';
 import { revisionPlan } from './revision-plan.js';
+import { z } from 'zod';
+import { historyPage } from '../http/history-page.js';
 import { pruneHistory } from './retention.js';
 import { copyShareDynamicScopes, saveDynamicScope } from './dynamic-scope.js';
 import { markMemberChanges } from './share-members.js';
@@ -33,8 +35,9 @@ type RevisionRow = {
 export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
   authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext, retention: number, dataDir: string,
   shareUrl: string | undefined) {
-  const getPublication = db.prepare(`SELECT id, kind, current_revision_id AS currentRevisionId
-    FROM publications WHERE id = ?`);
+  const getPublication = db.prepare(`SELECT p.id, p.kind, p.current_revision_id AS currentRevisionId, w.remark, po.auto_update_paused AS postPaused
+    FROM publications p LEFT JOIN share_workflows w ON w.publication_id = p.id
+    LEFT JOIN posts po ON po.publication_id = p.id WHERE p.id = ?`);
   const listRevisions = db.prepare(`SELECT r.id, r.seq, r.title, r.created_at AS createdAt, r.state,
       (p.current_revision_id = r.id) AS isCurrent
     FROM revisions r JOIN publications p ON p.id = r.publication_id
@@ -140,6 +143,31 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     return { status: 'restored' as const, publicationId: target.publicationId, revisionId: newId };
   }
 
+  app.get<{ Querystring: { publication?: string; batches?: string } }>('/admin/history', async (request, reply) => {
+    reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
+    const id = z.string().uuid().safeParse(request.query.publication);
+    if (!authorAuth.getAuthor(request)) {
+      if (!id.success && request.query.batches !== undefined) return reply.redirect('/auth/github?next=history-batches');
+      return reply.redirect('/auth/github?next=history' + (id.success ? '&publication=' + id.data : ''));
+    }
+    const nonce = randomBytes(16).toString('base64');
+    reply.header('content-security-policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
+    return reply.type('text/html; charset=utf-8').send(historyPage(nonce, id.success ? id.data : ''));
+  });
+
+  // 后台首页只给最近的入口和需要处理的暂停项。更久的历史可从插件的「已发布」直接定位。
+  app.get<{ Querystring: { offset?: string } }>('/api/history/recent', async (request, reply) => {
+    if (requireAuthor(request, reply)) return reply;
+    const offset = z.coerce.number().int().min(0).max(1_000_000).safeParse(request.query.offset ?? 0);
+    if (!offset.success) return fail(request, reply, 400, 'BAD_REQUEST', '页码无效。');
+    const items = db.prepare(`SELECT p.id AS publicationId, p.kind, r.title, w.remark, r.created_at AS createdAt,
+        COALESCE(h.paused, po.auto_update_paused, 0) AS paused
+      FROM publications p JOIN revisions r ON r.id = p.current_revision_id
+      LEFT JOIN share_workflows w ON w.publication_id = p.id
+      LEFT JOIN history_pauses h ON h.scope = p.id LEFT JOIN posts po ON po.publication_id = p.id
+      ORDER BY paused DESC, r.created_at DESC, p.id LIMIT 21 OFFSET ?`).all(offset.data);
+    return { code: 0, message: '', data: { items: items.slice(0, 20), hasMore: items.length > 20 }, requestId: request.id };
+  });
   app.get<{ Params: { publicationId: string } }>('/api/history/:publicationId', async (request, reply) => {
     if (requireAuthor(request, reply)) return reply;
     const publication = getPublication.get(request.params.publicationId) as
