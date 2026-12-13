@@ -4,6 +4,25 @@ export type ChangelogEntry = { version: string; zh_CN: string[]; en_US: string[]
 /** 新的版本写在最前面；版本号与 plugin.json 一致时，这一版才会被提示。 */
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.2.0',
+    zh_CN: [
+      '请先升级发布站，再升级插件。原链接可以继续使用。',
+      '同一篇笔记可以一次更新多个分享和博客。逐处预览，勾选要更新的版本，失败时只重试那一处。',
+      '写内部内容前，可从手机或桌面暂停本篇自动更新。等站点确认后再保存，单次不勾选博客不会关掉自动更新。',
+      '在发布中心查找旧链接、处理留言、查看访问统计。桌面端还可以编排博客专题，放在分享文末推荐。',
+      '更新博客时会跳过能确认没改过的文章。首页分开显示新文章和近期修订，中文搜索可以翻页。',
+      '手机上可以在整套分享里搜正文、跳到章节，下次打开还能接着读。密码分享的进度仅在本次解锁期间保留。',
+    ],
+    en_US: [
+      'Update the publishing site first, then the plugin. Existing links still work.',
+      'Update one document across several shares and your blog. Preview each version, choose where to publish, and retry only the destinations that failed.',
+      'Before saving private edits, pause automatic updates for this document on mobile or desktop. Wait for confirmation from the site. Leaving the blog unchecked only skips this update.',
+      'Find old links, manage comments and check visits in the Publishing center. On desktop, arrange blog topics and recommend them at the end of a share.',
+      'Blog updates skip articles the plugin can verify are unchanged. The home page separates new posts from revisions, and Chinese search results now have multiple pages.',
+      'On mobile, search across a collection, jump to a section and pick up where you left off. Progress in a protected share lasts only for the current unlocked session.',
+    ],
+  },
+  {
     version: '0.1.16',
     zh_CN: [
       '分享上限提高：一次分享的正文和附件合计最多 200 MiB，单个附件最多 64 MiB，博客不再单独按 100 MiB 限制。',
