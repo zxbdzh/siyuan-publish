@@ -21,6 +21,31 @@ export type Panel = Access & {
   notice: (message: string) => void;
 };
 
+export function showSiteSummary(root: HTMLElement, status: Awaited<ReturnType<PublishSite['getSiteStatus']>>, t: Translate) {
+  if (!status) { root.textContent = t('statusLegacy'); return; }
+  const row = (key: Parameters<Translate>[0], value: string, warn = false) => {
+    const line = element('div', 'syp-status-line');
+    line.append(element('span', '', t(key)), element('span', warn ? 'syp-status-warning' : '', value));
+    root.append(line);
+  };
+  const { autoDevice, freeBytes, minFreeBytes, readingStyles, backups } = status;
+  row('statusShareOrigin', status.shareOrigin ?? t('statusAutoUnknown'));
+  row('statusAutoDevice', !autoDevice ? t('statusNoAutoDevice') :
+    autoDevice.current ? t('statusThisDevice', { name: autoDevice.name }) : autoDevice.name);
+  const size = (bytes: number) => bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : Math.floor(bytes / 2 ** 20) + ' MiB';
+  const low = freeBytes !== null && freeBytes < minFreeBytes;
+  row('statusSpace', freeBytes === null ? t('statusAutoUnknown') :
+    low ? t('statusLowSpace', { free: size(freeBytes), reserve: size(minFreeBytes) }) : size(freeBytes), low);
+  row('statusStyles', t(readingStyles ? 'statusStylesReady' : 'statusStylesMissing'), !readingStyles);
+  if (!backups.length) row('statusBackups', t('statusBackupOff'));
+  for (const { target, state, lastSuccessAt } of backups) {
+    const label = t(({ none: 'statusBackupNone', running: 'statusBackupRunning',
+      complete: 'statusBackupComplete', failed: 'statusBackupFailed' } as const)[state]);
+    const time = lastSuccessAt === null ? '' : ' · ' + t('statusBackupSuccess', { time: new Date(lastSuccessAt).toLocaleString() });
+    row(target === 'local' ? 'statusBackupLocal' : 'statusBackupS3', label + time, state === 'failed');
+  }
+  row('statusChecked', new Date(status.checkedAt).toLocaleString());
+}
 export function manage(root: HTMLElement, scope: ManagementScope, access: Access, render: (panel: Panel) => void) {
   const { site, device, session, t, active, devices } = access;
   const view = element('div', 'syp-center-view');

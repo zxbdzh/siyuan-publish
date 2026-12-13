@@ -55,6 +55,11 @@ const host = vi.hoisted(() => {
     constructor(readonly options: { destroyCallback: () => void; title?: string; content?: string }) {
       dialogs.push(this);
       this.element.found = this.nodes;
+      this.element.setAll('[data-center-tab]', Array.from(options.content?.matchAll(/data-center-tab="([^"]+)"/g) ?? [], match => {
+        const button = new Element();
+        button.dataset.centerTab = match[1]!;
+        return button;
+      }));
       // 仅首页 HTML 有三个入口；其他 Dialog 不应被测试替身伪造这些按钮。
       if (options.content?.includes('data-home-document')) {
         const actions = [...options.content.matchAll(/data-home-action="([^"]+)"/g)].map(([, action]) => action!);
@@ -305,7 +310,36 @@ it('发布状态中心只显示本机可核实的信息', async () => {
   expect(panel.options.title).toBe(zh_CN.reviewCenter);
   expect(callsTo('/api/device/management')).toHaveLength(0);
   await vi.waitFor(() => expect(panel.element.querySelector('[data-status-job]').textContent).toBe(zh_CN.statusNoJob));
-  expect(panel.element.querySelector('[data-status-device]').textContent).toBe(zh_CN.statusDeviceBound);
+  expect(callsTo('/api/device/status')).toHaveLength(0);
+  const request = host.request.getMockImplementation()!;
+  let state = 'active';
+  host.request.mockImplementation(async (url, init) => {
+    if (!String(url).endsWith('/api/device/status')) return request(url, init);
+    if (state === 'offline') throw new Error('offline');
+    if (state === 'revoked') return Response.json({ code: 'DEVICE_REVOKED' }, { status: 401 });
+    return Response.json({ code: 0, data: { deviceId: device.deviceId, checkedAt: 5000, readingStyles: false,
+      autoDevice: { name: '合成设备', current: false }, freeBytes: 0, minFreeBytes: 256 * 1024 * 1024,
+      backups: [{ target: 'local', state: 'failed', lastSuccessAt: 1000 }, { target: 's3', state: 'none', lastSuccessAt: null }] } });
+  });
+  const row = (name: string) => panel.element.querySelector('[data-status-' + name + ']');
+  panel.element.querySelectorAll('[data-center-tab]').find(tab => tab.dataset.centerTab === 'site')!.click();
+  await vi.waitFor(() => expect(row('device').textContent).toBe(zh_CN.statusDeviceBound));
+  const summary = () => row('summary').children.flatMap(line => line.children.map(c => c.textContent)).join(' ');
+  expect(summary()).toContain('合成设备');
+  expect(summary()).toContain('空间不足');
+  expect(summary()).toContain('最近一次失败');
+  expect(summary()).toContain(new Date(1000).toLocaleString());
+  expect(summary()).toContain(zh_CN.statusBackupNone);
+  expect(summary()).toContain(zh_CN.statusStylesMissing);
+  state = 'offline';
+  row('refresh').click();
+  await vi.waitFor(() => expect(row('device').textContent).toBe(zh_CN.statusDeviceUnknown));
+  expect(summary()).not.toContain('合成设备');
+  expect(row('rebind').hidden).toBe(true);
+  state = 'revoked';
+  row('refresh').click();
+  await vi.waitFor(() => expect(row('device').textContent).toBe(zh_CN.errorSiteDeviceRevoked));
+  expect(row('rebind').hidden).toBe(false);
   await vi.waitFor(() => expect(panel.element.querySelector('[data-status-share]').textContent).toBe(zh_CN.statusAutoUnknown));
   await vi.waitFor(() => expect(panel.element.querySelector('[data-status-blog]').textContent).toBe(zh_CN.statusAutoUnknown));
   // 测试环境没有可用的健康接口，状态中心只说明无法连接，不编造版本。

@@ -11,7 +11,7 @@ import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
 import { renderTasks, showSharePreview } from './review-panel.js';
-import { manage, pager, showInbox, showStatistics, type Inbox } from './management.js';
+import { manage, pager, showInbox, showSiteSummary, showStatistics, type Inbox } from './management.js';
 import { showTopics } from './topics.js';
 import { updateHomeShare } from './home-share-update.js';
 import { createWorkflowSettings } from './share-workflow-settings.js';
@@ -27,7 +27,7 @@ import { buildSharePickerRows, filterSharePickerRows, reconcileSharePicker, setS
 import { createSiyuanTransport } from './siyuan-transport.js';
 import './index.css';
 import { formatMessage, type MessageKey } from './i18n.js';
-import { errorText as localizedErrorText } from './message-error.js';
+import { PluginMessageError, errorText as localizedErrorText } from './message-error.js';
 
 const labelKey = 'publish-current-document';
 // esbuild 构建时注入默认站点；测试环境没有该常量时回退为空字符串。
@@ -80,6 +80,7 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
       </div>
     </form>
     <p class="syp-status" data-connection-status role="status"></p>
+    <button type="button" class="b3-button b3-button--outline" data-setup hidden>${t('statusFinishSetup')}</button>
     <button class="b3-button b3-button--text" data-blog-navigation type="button">${buttonIcon('iconRoute')}${t('manageBlogNavigation')}</button>
     <p>${t('blogNavigationHint')}</p>
     <div class="syp-row"><span>${t('thisDevice')}</span><span data-device role="status"></span>
@@ -720,12 +721,17 @@ export default class SiyuanPublish extends Plugin {
       <div class="syp-record-actions"><button class="b3-button b3-button--outline" data-center-current>${this.t('reviewClosed')}</button></div>
       </div>
       <div class="syp-center-section" data-center-device hidden>
+      <div class="syp-home-heading"><strong>${this.t('centerDevice')}</strong>
+        <button class="b3-button b3-button--outline" type="button" data-status-refresh>${this.t('refreshRecords')}</button></div>
       <section class="syp-section">
         <div class="syp-status-line"><span>${this.t('statusSite')}</span><span data-status-site></span></div>
         <div class="syp-status-line"><span>${this.t('statusHealth')}</span><span data-status-health role="status"></span></div>
         <div class="syp-status-line"><span>${this.t('statusDevice')}</span><span data-status-device></span></div>
+        <button class="b3-button b3-button--outline" type="button" data-status-rebind hidden>${this.t('statusRebind')}</button>
+        <div data-status-summary></div>
       </section>
       <section class="syp-section">
+        <strong>${this.t('statusLocal')}</strong>
         <div class="syp-status-line"><span>${this.t('statusJob')}</span><span data-status-job role="status"></span></div>
         <div class="syp-status-line"><span>${this.t('statusBlogAuto')}</span><span data-status-blog role="status"></span></div>
         <div class="syp-status-line"><span>${this.t('statusShareAuto')}</span><span data-status-share role="status"></span></div>
@@ -745,7 +751,6 @@ export default class SiyuanPublish extends Plugin {
     const alive = () => this.dialog === dialog;
     const set = (selector: string, text: string) => { if (alive()) root.querySelector(selector)!.textContent = text; };
     set('[data-status-site]', origin || this.t('statusNoSite'));
-    set('[data-status-device]', device ? this.t('statusDeviceBound') : this.t('statusDeviceUnbound'));
     root.querySelector<HTMLButtonElement>('[data-status-close]')!.onclick = () => dialog.destroy();
     root.querySelector<HTMLButtonElement>('[data-status-published]')!.onclick =
       () => this.switchDialog(() => this.openPublished());
@@ -757,10 +762,63 @@ export default class SiyuanPublish extends Plugin {
     root.querySelector<HTMLButtonElement>('[data-center-settings]')!.onclick = () => this.switchDialog(() => this.open());
     root.querySelector<HTMLButtonElement>('[data-center-blog]')!.onclick = () => this.openBlogNavigation();
     const devices = () => origin ? this.openSitePage(origin, '/admin/devices') : showMessage(this.t('saveSiteAddressFirst'));
-    root.querySelector<HTMLButtonElement>('[data-center-devices]')!.onclick = devices;
+    const admin = root.querySelector<HTMLButtonElement>('[data-center-devices]')!;
+    admin.onclick = devices;
+    admin.hidden = !origin;
+    const refreshStatus = root.querySelector<HTMLButtonElement>('[data-status-refresh]')!;
+    refreshStatus.hidden = !origin;
+    const summary = root.querySelector<HTMLElement>('[data-status-summary]')!;
+    const rebind = root.querySelector<HTMLButtonElement>('[data-status-rebind]')!;
     const managed = root.querySelector<HTMLElement>('[data-center-managed]')!;
     const buttons = root.querySelectorAll<HTMLButtonElement>('[data-center-tab]');
     let generation = 0;
+    const checkStatus = async (current: number) => {
+      const active = () => alive() && generation === current &&
+        this.session.current.origin === origin && this.session.current.device === device;
+      summary.textContent = '';
+      rebind.hidden = true;
+      set('[data-status-device]', this.t(device ? 'statusDeviceChecking' : 'statusDeviceUnbound'));
+      if (!origin) { set('[data-status-health]', this.t('statusHealthNoSite')); return; }
+      refreshStatus.disabled = true;
+      set('[data-status-health]', this.t('testingConnection'));
+      // 健康检查是公开接口，版本可读不能证明设备仍有授权。
+      const health = async () => {
+        let value = this.t('statusHealthFail');
+        try {
+          const response = await this.transport(`${origin}/healthz`, { method: 'GET', credentials: 'omit',
+            redirect: 'error', signal: AbortSignal.timeout(8_000) });
+          const info = response.ok ? await response.json() as { status?: unknown; version?: unknown } : undefined;
+          if (info?.status === 'ok' && typeof info.version === 'string') value = this.t('statusHealthOk', { version: info.version });
+        } catch { /* 单独显示健康检查失败，保留其他可核实结果。 */ }
+        if (active()) set('[data-status-health]', value);
+      };
+      const authorization = async () => {
+        if (!device) return;
+        try {
+          const status = await new PublishSite(origin, this.transport).getSiteStatus(device);
+          if (!active()) return;
+          set('[data-status-device]', this.t('statusDeviceBound'));
+          showSiteSummary(summary, status, (key, args) => this.t(key, args));
+        } catch (error) {
+          if (!active()) return;
+          const invalid = error instanceof SiteError && ['DEVICE_REVOKED', 'AUTH_REQUIRED'].includes(error.code);
+          set('[data-status-device]', this.t(invalid ? error.key : 'statusDeviceUnknown'));
+          if (!invalid) summary.textContent = this.errorText(error);
+          rebind.hidden = !invalid;
+          rebind.onclick = () => {
+            if (!active() || !invalid || this.busy || this.blogBusy) return;
+            try { this.session.forgetDevice(); } catch (e) { summary.textContent = this.errorText(e); return; }
+            this.pending = undefined;
+            this.pendingShareAuto = undefined;
+            this.pairing = undefined;
+            this.checkedOrigin = undefined;
+            this.switchDialog(() => this.open());
+          };
+        }
+      };
+      await Promise.all([health(), authorization()]);
+      if (active()) refreshStatus.disabled = false;
+    };
     const select = (tab: keyof typeof tabs) => {
       const current = ++generation;
       for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.centerTab === tab));
@@ -768,7 +826,8 @@ export default class SiyuanPublish extends Plugin {
       root.querySelector<HTMLElement>('[data-center-device]')!.hidden = tab !== 'site';
       managed.hidden = tab === 'tasks' || tab === 'site';
       managed.textContent = '';
-      if (tab === 'tasks' || tab === 'site') return;
+      if (tab === 'site') { void checkStatus(current); return; }
+      if (tab === 'tasks') return;
       if (!origin || !device) { managed.textContent = this.t('bindDeviceFirst'); return; }
       // 只在进入对应分区时核对单项授权，切走后不让迟到的响应重新显示管理数据。
       manage(managed, tab, {
@@ -784,6 +843,7 @@ export default class SiyuanPublish extends Plugin {
       });
     };
     for (const button of buttons) button.onclick = () => select(button.dataset.centerTab as keyof typeof tabs);
+    refreshStatus.onclick = () => select('site');
     select(back ? 'comments' : 'tasks');
     const tasks = root.querySelector<HTMLElement>('[data-recent-tasks]')!;
     const reload = root.querySelector<HTMLButtonElement>('[data-reload-tasks]')!;
@@ -813,16 +873,6 @@ export default class SiyuanPublish extends Plugin {
       } catch { set('[data-status-job]', this.t('statusJobUnknown')); }
     } else set('[data-status-job]', this.t('statusNoJob'));
 
-    // 站点健康只取公开接口的版本与状态；失败时不推断服务端数据状态。
-    if (origin) {
-      try {
-        const response = await this.transport(`${origin}/healthz`, { method: 'GET' });
-        const health = response.ok ? await response.json().catch(() => undefined) as
-          { status?: unknown; version?: unknown } | undefined : undefined;
-        set('[data-status-health]', health?.status === 'ok' && typeof health.version === 'string'
-          ? this.t('statusHealthOk', { version: health.version }) : this.t('statusHealthFail'));
-      } catch { set('[data-status-health]', this.t('statusHealthFail')); }
-    } else set('[data-status-health]', this.t('statusHealthNoSite'));
 
     // 后台自动更新只认当前站点与设备的记录；其余情况显示无法确认。
     const identity = origin && device ? { origin, deviceId: device.deviceId } : undefined;
@@ -1610,6 +1660,7 @@ export default class SiyuanPublish extends Plugin {
     const bind = get<HTMLButtonElement>('[data-bind]');
     const testConnection = get<HTMLButtonElement>('[data-test-connection]');
     const connectionStatus = get('[data-connection-status]');
+    const setup = get<HTMLButtonElement>('[data-setup]');
     const connection = get('[data-connection]');
     get<HTMLButtonElement>('[data-blog-navigation]').onclick = () => this.openBlogNavigation();
     const action = get<HTMLButtonElement>('[data-action]');
@@ -2587,6 +2638,7 @@ export default class SiyuanPublish extends Plugin {
 
     root.addEventListener('syp-update', render);
     address.addEventListener('input', () => {
+      setup.hidden = true;
       connectionStatus.textContent = address.value === this.checkedOrigin ? this.t('connectionAvailable') : '';
       clearReview();
       render();
@@ -2625,6 +2677,7 @@ export default class SiyuanPublish extends Plugin {
     });
     testConnection.onclick = () => void run(async () => {
       connectionStatus.textContent = this.t('testingConnection');
+      setup.hidden = true;
       this.checkedOrigin = undefined;
       try {
         const site = new PublishSite(address.value, this.transport);
@@ -2635,6 +2688,11 @@ export default class SiyuanPublish extends Plugin {
         connectionStatus.textContent = this.t('connectionAvailable');
       } catch (error) {
         connectionStatus.textContent = this.errorText(error);
+        if (alive() && error instanceof PluginMessageError && error.key === 'errorSitePairingUnavailable') {
+          const site = new PublishSite(address.value, this.transport);
+          setup.hidden = false;
+          setup.onclick = () => this.openSitePage(site.origin, '/setup');
+        }
       }
     });
     bind.onclick = () => void run(async () => {

@@ -1,5 +1,5 @@
 import { parseUrl, publishOrigin, type PublishTransport } from './publish-transport.js';
-import { managementState, visitStatistics, managedPublication, managedComment, type ManagementScope } from '@siyuan-publish/shared';
+import { deviceStatusSchema, managementState, visitStatistics, managedPublication, managedComment, type ManagementScope } from '@siyuan-publish/shared';
 import { topicIndex, topicPreview, topicEditor, topicCandidates, recommendationList, type TopicDraft, type TopicTarget } from '@siyuan-publish/shared';
 import { postAliasSchema, destinationPageSchema, readerReviewSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
@@ -174,6 +174,20 @@ export class PublishSite {
     if (data.id !== device.deviceId) throw new SiteError('INVALID_RESPONSE');
   }
 
+  async getSiteStatus(device: Device) {
+    try {
+      const result = deviceStatusSchema.safeParse(await this.request('/api/device/status',
+        { headers: this.authorization(device), signal: AbortSignal.timeout(8_000) }));
+      if (!result.success || result.data.deviceId !== device.deviceId ||
+        (result.data.shareOrigin !== undefined && !isSiteOrigin(result.data.shareOrigin))) throw new SiteError('INVALID_RESPONSE');
+      return result.data;
+    } catch (error) {
+      // 只有旧站缺少接口时才退回原有的授权核对。断网和撤权不能沿用本机绑定结果。
+      if (!(error instanceof SiteError) || error.status !== 404) throw error;
+      await this.checkDevice(device);
+      return null;
+    }
+  }
   async getDevice(device: Device): Promise<DeviceState> {
     const { id, name, platform, autoPublish, epoch, protectionVersion } = await this.request('/api/device/me',
       { headers: this.authorization(device) });

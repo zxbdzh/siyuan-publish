@@ -51,6 +51,28 @@ const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';
 const device = { deviceId, deviceToken };
 
+it('只接受本机的站点摘要，旧站改查原有设备授权，断网或撤权不降级', async () => {
+  const status = { deviceId, autoDevice: null, checkedAt: 1, freeBytes: null, minFreeBytes: 0,
+    shareOrigin: 'https://read.example.test', readingStyles: true, backups: [] };
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: status }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { ...status, deviceId: deviceId.replace(/1$/, '2') } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { ...status, shareOrigin: 'https://read.example.test/p/code' } }))
+    .mockResolvedValueOnce(new Response('', { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { id: deviceId } }))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ code: 'DEVICE_REVOKED' }, { status: 401 }));
+  const site = new PublishSite('https://blog.example.test', request);
+  await expect(site.getSiteStatus(device)).resolves.toEqual(status);
+  expect(request.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error',
+    headers: { authorization: 'Bearer ' + deviceToken } });
+  await expect(site.getSiteStatus(device)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  await expect(site.getSiteStatus(device)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  await expect(site.getSiteStatus(device)).resolves.toBeNull();
+  await expect(site.getSiteStatus(device)).rejects.toMatchObject({ code: 'UNREACHABLE' });
+  await expect(site.getSiteStatus(device)).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+  expect(request.mock.calls.filter(([url]) => String(url).endsWith('/api/device/me'))).toHaveLength(1);
+});
 it('分享读者预览按需取一篇，不发送其它篇目、附件原件、密码和授权设置', async () => {
   const source = { documentId: '20261204120000-doc0001', notebookId: 'book', title: '预览文章', hpath: '/预览文章',
     sourceUpdatedAt: 1, html: '正文', assets: [{ path: 'assets/cover.png', blob: new Blob(['本机图片'], { type: 'image/png' }) }] };

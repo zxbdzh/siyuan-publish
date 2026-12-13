@@ -192,6 +192,9 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-status-center .syp-status-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 13px; }
 .syp-status-center .syp-status-line > span:first-child { flex: none; color: var(--b3-theme-on-surface); }
 .syp-status-center .syp-status-line > span:last-child { text-align: end; overflow-wrap: anywhere; }
+.syp-status-warning { color: var(--b3-theme-error, #b43b29); }
+.syp-status-center [data-status-summary] { display: grid; gap: 8px; }
+.syp-status-center [data-status-summary]:empty { display: none; }
 
 /* 管理分享内容：整窗选择器。宿主标题栏已有分隔线，这里不再重复画顶部边线。 */
 .syp-picker {
@@ -350,6 +353,7 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
   .syp-status-center button, .syp-status-center .syp-record-actions button { min-height: 44px; }
   .syp-center-nav { display: flex; flex-wrap: wrap; border: none; padding: 0; }
   .syp-center-nav button, .syp-center-tools button { padding-inline: 8px; }
+  .syp-status-center .syp-status-line > span:first-child { max-width: 40%; }
   .syp-center-section { min-height: 0; }
   .syp-center-columns .syp-center-list { max-height: 18dvh; }
 }
