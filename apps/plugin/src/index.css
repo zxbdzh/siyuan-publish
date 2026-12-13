@@ -263,18 +263,18 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 }
 .syp-top-publish[data-protection="paused"]::after { border-radius: 1px; background: var(--b3-theme-on-surface); }
 .syp-home, .syp-status-center { grid-template-columns: minmax(0, 1fr); }
+.syp-home:has(> .syp-home-nav) { row-gap: 8px; }
 .syp-protection { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   background: var(--b3-theme-surface); border-radius: var(--b3-border-radius, 5px); padding: 8px 10px; }
 .syp-protection > :first-child { flex: 1 1 175px; }
 .syp-protection.is-paused { color: var(--b3-theme-primary); }
-.syp-home-link { grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 12px; padding-block: 10px; }
+.syp-home-link { grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 12px; padding-block: 8px; }
 .syp-home-link .syp-record-actions { align-items: start; margin: 0; }
 .syp-home-info { display: grid; gap: 3px; }
 .syp-home-info .syp-home-heading { justify-content: start; }
 .syp-home summary { cursor: pointer; padding: 5px 6px; }
 .syp-home-more[open] { max-width: 175px; }
 .syp-home-more[open] .syp-record-actions { display: grid; }
-.syp-home-nav [data-review-multiple] { order: 2; margin-inline-start: auto; }
 .syp-review-option { display: flex; align-items: center; gap: 10px; padding: 12px 4px; cursor: pointer; }
 .syp-review-option + .syp-review-option, .syp-review-item + .syp-review-item { border-block-start: 1px solid var(--b3-border-color); }
 .syp-dialog .syp-review-option input { flex: none; width: 17px; height: 17px; accent-color: var(--b3-theme-primary); }
@@ -366,7 +366,6 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
   .syp-home-link { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .syp-home .syp-record-actions button, .syp-home button, .syp-home summary { min-height: 44px; box-sizing: border-box; }
   .syp-home summary { padding-block: 10px; }
-  .syp-home-nav [data-review-multiple] { width: 100%; }
   .syp-home-more[open] { max-width: 100%; }
   .syp-home-more[open] .syp-record-actions { display: flex; }
   .syp-review-footer button { flex: auto; }

@@ -20,7 +20,10 @@ const setLabel = (button: HTMLElement, text: string) => {
 export function documentHomeMarkup(t: Translate) {
   return `<div class="syp-dialog syp-home" data-home>
     <div class="syp-home-heading"><p class="syp-document" data-home-document></p>
-      <button type="button" class="b3-button b3-button--text" data-home-action="status">${icon('iconTaskInProgress')}${t('reviewCenter')}</button></div>
+      <div class="syp-actions">
+        <button type="button" class="b3-button b3-button--text" data-home-action="status">${icon('iconTaskInProgress')}${t('reviewCenter')}</button>
+        <button class="b3-button" data-review-multiple disabled type="button">${t('reviewMulti')}</button>
+      </div></div>
     <div class="syp-protection" data-protection role="status">${t('reviewUnknown')}</div>
     <section class="syp-home-section"><div class="syp-home-heading"><h3>${t('homeDirectLinks')}</h3>
       <button class="b3-button" data-home-action="share" type="button">${icon('iconForward')}${t('homeNewShare')}</button></div>
@@ -34,7 +37,6 @@ export function documentHomeMarkup(t: Translate) {
     <p data-home-status role="status" aria-live="polite"></p>
     <nav class="syp-home-nav" aria-label="${t('publishHome')}">
       <button class="b3-button b3-button--text" data-home-action="published" type="button">${icon('iconFiles')}${t('published')}</button>
-      <button class="b3-button" data-review-multiple disabled type="button">${t('reviewMulti')}</button>
       <button class="b3-button b3-button--text" data-home-settings type="button">${icon('iconSettings')}${t('publishSettings')}</button>
       <button class="b3-button b3-button--text" data-home-changelog type="button">${icon('iconSparkles')}${t('whatsNew')}</button>
     </nav></div>`;
