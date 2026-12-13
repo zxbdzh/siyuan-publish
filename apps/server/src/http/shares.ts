@@ -158,7 +158,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
   // 作者预览历史版本时，只按该版本引用的资源放行，不改变匿名读取的当前版本边界。
   const findRevisionAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
-    WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
+    JOIN revisions r ON r.id = ra.revision_id
+    LEFT JOIN shares s ON s.publication_id = r.publication_id
+    WHERE ra.revision_id = ? AND a.hash = ? AND s.burned_at IS NULL LIMIT 1`);
   const revoke = db.prepare('UPDATE shares SET revoked_at = COALESCE(revoked_at, ?) WHERE publication_id = ?');
   // 条件更新让同时确认的浏览器只有一个能成为首读者。
   const burnShareNow = db.prepare(`UPDATE shares SET burned_at = ? WHERE short_id = ? AND burned_at IS NULL

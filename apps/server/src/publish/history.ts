@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDatabase } from '../db.js';
+import { historyPause, setHistoryPause } from './document-protection.js';
 import { copyShareDynamicScopes, saveDynamicScope } from './dynamic-scope.js';
 import { markMemberChanges } from './share-members.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
@@ -18,7 +19,7 @@ type RevisionRow = {
   id: string; publicationId: string; kind: 'share' | 'post'; seq: number; title: string; html: string;
   digest: string; summary: string | null; sourceUpdatedAt: number | null; plainText: string | null;
   hasBody: number; autoSummary: string | null; currentRevisionId: string | null; maxSeq: number;
-  directoryCount: number | null;
+  directoryCount: number | null; titleImage: string | null; tagJson: string | null;
 };
 
 /**
@@ -37,12 +38,13 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
   const getRevision = db.prepare(`SELECT r.id, r.publication_id AS publicationId, p.kind, r.seq, r.title, r.html,
       r.digest, r.summary, r.source_updated_at AS sourceUpdatedAt, r.plain_text AS plainText,
       r.has_body AS hasBody, r.auto_summary AS autoSummary, r.share_directory_count AS directoryCount,
+      r.title_image AS titleImage, r.post_tags_json AS tagJson,
       p.current_revision_id AS currentRevisionId,
       (SELECT MAX(seq) FROM revisions WHERE publication_id = r.publication_id) AS maxSeq
     FROM revisions r JOIN publications p ON p.id = r.publication_id WHERE r.id = ?`);
   const insertRevision = db.prepare(`INSERT INTO revisions (id, publication_id, seq, title, html, digest, summary,
-      source_updated_at, created_at, created_by_device_id, state, plain_text, has_body, auto_summary, share_directory_count)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?)`);
+      source_updated_at, created_at, created_by_device_id, state, plain_text, has_body, auto_summary, share_directory_count, title_image, post_tags_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?, ?, ?, ?)`);
   const copyAssets = db.prepare(`INSERT INTO revision_assets (revision_id, asset_hash, logical_path)
     SELECT ?, asset_hash, logical_path FROM revision_assets WHERE revision_id = ?`);
   const copySnapshots = db.prepare(`INSERT INTO av_snapshots (revision_id, av_id, view_type, columns_json, rows_json)
@@ -86,7 +88,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     const now = Date.now();
     const newId = randomUUID();
     insertRevision.run(newId, target.publicationId, target.maxSeq + 1, target.title, target.html, target.digest,
-      target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary, target.directoryCount);
+      target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary, target.directoryCount, target.titleImage, target.tagJson);
     // 附件引用整行复制；文件在内容库中按哈希共享，恢复不需要重新写入。
     copyAssets.run(newId, revisionId);
     copySnapshots.run(newId, revisionId);
@@ -94,6 +96,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
       copyShareDocuments.run(newId, revisionId);
       markMemberChanges(db, newId, target.currentRevisionId);
       copyShareDynamicScopes(db, revisionId, newId);
+      setHistoryPause(db, target.publicationId, true);
     } else {
       saveDynamicScope(db, newId, undefined, revisionId);
     }
@@ -101,6 +104,13 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     switchRevision.run(newId, now, target.publicationId);
     if (target.kind === 'post') {
       pausePost.run(now, target.publicationId);
+      // 旧版本未记录标签时保留现有关系，不能因为缺失历史数据清掉作者的标签。
+      if (target.tagJson !== null) {
+        db.prepare('DELETE FROM post_tags WHERE publication_id = ?').run(target.publicationId);
+        db.prepare('INSERT OR IGNORE INTO tags (name) SELECT value FROM json_each(?)').run(target.tagJson);
+        db.prepare('INSERT INTO post_tags (publication_id, tag_id) SELECT ?, id FROM tags WHERE name IN (SELECT value FROM json_each(?))')
+          .run(target.publicationId, target.tagJson);
+      }
       // 文章被撤下时恢复只换内容，不改变公开状态，也不把索引重新加回公开范围。
       if ((postStatus.get(target.publicationId) as string | undefined) === 'active') {
         if (target.hasBody) saveInteractions(db, target.publicationId, target.html);
@@ -121,12 +131,27 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     const publication = getPublication.get(request.params.publicationId) as
       { id: string; kind: string; currentRevisionId: string | null } | undefined;
     if (!publication) return fail(request, reply, 404, 'NOT_FOUND', '找不到该发布对象。');
+    const pause = historyPause(db, publication.id);
+    const burned = publication.kind === 'share' && db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?')
+      .pluck().get(publication.id) !== null;
     const revisions = (listRevisions.all(publication.id, HISTORY_LIMIT) as Array<{
       id: string; seq: number; title: string; createdAt: number; state: string; isCurrent: number }>)
-      .map((row) => ({ ...row, isCurrent: row.isCurrent === 1, restorable: row.isCurrent !== 1 }));
-    return { code: 0, message: '', data: { ...publication, retention: HISTORY_LIMIT, revisions }, requestId: request.id };
+      .map((row) => ({ ...row, isCurrent: row.isCurrent === 1, restorable: !burned && row.isCurrent !== 1 }));
+    return { code: 0, message: '', data: { ...publication, retention: HISTORY_LIMIT, revisions, pause, burned }, requestId: request.id };
   });
 
+  app.post<{ Params: { scope: string }; Body: { version?: number } }>('/api/history/:scope/resume',
+    { bodyLimit: 1024 }, async (request, reply) => {
+      if (requireAuthor(request, reply)) return reply;
+      const { scope } = request.params;
+      const result = db.transaction(() => {
+        const pause = historyPause(db, scope);
+        if (!pause.paused || pause.version !== request.body?.version) return;
+        return setHistoryPause(db, scope, false);
+      }).immediate();
+      if (!result) return fail(request, reply, 409, 'PROTECTION_STALE', '暂停状态已变化，请重新核对。');
+      return { code: 0, message: '', data: result, requestId: request.id };
+    });
   app.post<{ Params: { revisionId: string } }>('/api/history/:revisionId/restore', async (request, reply) => {
     if (requireAuthor(request, reply)) return reply;
     const result = db.transaction(() => restoreOne(request.params.revisionId))();

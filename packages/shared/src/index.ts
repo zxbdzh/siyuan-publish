@@ -371,6 +371,7 @@ export const destinationPageSchema = z.object({
     publicationId: z.string().uuid(), revisionId: z.string().uuid(), rootDocumentId: documentIdSchema,
     notebookId: z.string().min(1).max(128), rootTitle: z.string(), remark: z.string().max(200),
     shareUrl: z.string(), visibility: z.enum(['link', 'public', 'password']), burnAfterRead: z.boolean(),
+    historyPaused: z.boolean().optional(),
     position: z.number().int().nonnegative(), memberCount: z.number().int().positive(),
     updatedAt: z.number().int().nonnegative(), memberUpdatedAt: z.number().int().nonnegative().nullable(),
     latestFailure: z.unknown(),

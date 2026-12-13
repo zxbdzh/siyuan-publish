@@ -31,7 +31,7 @@ function addDevice() {
   return { id, authorization: `Bearer ${token}` };
 }
 
-type Doc = { id: string; title: string; hpath: string; body: Buffer; assets: Array<{ path: string; bytes: Buffer; mime: string }> };
+type Doc = { id: string; title: string; tags?: string[]; titleImage?: string; hpath: string; body: Buffer; assets: Array<{ path: string; bytes: Buffer; mime: string }> };
 
 function doc(id: string, title: string, text: string, assets: Doc['assets'] = []): Doc {
   const image = assets[0] ? `<img src="${assets[0].path}" alt="配图">` : '';
@@ -46,6 +46,7 @@ function manifest(docs: readonly Doc[], jobId = randomUUID()) {
     documents: docs.map((entry) => ({
       documentId: entry.id, title: entry.title, hpath: entry.hpath, htmlPath: `docs/${entry.id}.html`,
       digest: digest(entry.body), sourceUpdatedAt: 1000,
+      tags: entry.tags, titleImage: entry.titleImage,
       assets: entry.assets.map((asset) => ({ path: asset.path, size: asset.bytes.length,
         hash: digest(asset.bytes), mime: asset.mime })),
     })),
@@ -210,15 +211,19 @@ it('恢复生成新版本并把阅读页切回旧正文，评论保持不动', a
 
 it('恢复版本后附件按该版本的资源地址可读，搜索索引跟随恢复正文', async () => {
   const old = doc(docA, '文章甲', '旧图正文', [{ path: 'assets/old.png', bytes: pngOld, mime: 'image/png' }]);
-  await publish([old]);
+  await publish([{ ...old, tags: ['原来标签'], titleImage: 'assets/old.png' }]);
   const fresh = doc(docA, '文章甲', '新图正文', [{ path: 'assets/new.png', bytes: pngNew, mime: 'image/png' }]);
-  await publish([fresh]);
+  await publish([{ ...fresh, tags: ['新标签'], titleImage: 'assets/new.png' }]);
   const publicationId = publicationOf(docA);
   const oldRevision = (await history(publicationId)).json().data.revisions[1].id as string;
 
   expect((await restore(oldRevision)).statusCode).toBe(200);
   const page = await app.inject(`/blog/${docA}`);
   expect(page.body).toContain('旧图正文');
+  expect(db.prepare('SELECT title_image FROM revisions WHERE id = (SELECT current_revision_id FROM publications WHERE id = ?)')
+    .pluck().get(publicationId)).toBe('assets/old.png');
+  expect(db.prepare('SELECT name FROM tags JOIN post_tags ON tags.id = post_tags.tag_id WHERE publication_id = ?')
+    .pluck().all(publicationId)).toEqual(['原来标签']);
   const assetPath = /\/assets\/[0-9a-f]{64}\/[^"']+/.exec(page.body)?.[0];
   expect(assetPath).toBeTruthy();
   expect((await app.inject(assetPath!)).statusCode).toBe(200);

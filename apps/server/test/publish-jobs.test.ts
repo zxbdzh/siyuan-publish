@@ -546,7 +546,24 @@ it('固定分享恢复历史版本后，继续沿用该版人工确认的动态�
   expect(restored.statusCode).toBe(200);
   const auto = autoFixture(restored.json().data.revisionId, queryScope);
   auto.documents[0]!.title = '恢复后自动更新';
-  expect(await publishShare(auto)).toMatchObject({ shareUrl: original.shareUrl });
+  // 手动恢复之后，不允许后台拿新的基线立即覆盖，也不能影响同源的另一条链接。
+  const sibling = await publishShare({ ...first, jobId: randomUUID() });
+  expect((await upload(auto)).json().code).toBe('HISTORY_PAUSED');
+  const other = autoFixture(sibling.revisionId, queryScope);
+  other.documents[0]!.title = '另一条分享仍可自动更新';
+  expect(await publishShare(other)).toMatchObject({ shareUrl: sibling.shareUrl });
+  const headers = { cookie: `__Host-siyuan-session=${token}`, origin: config.siteUrl, 'content-type': 'application/json' };
+  const id = restored.json().data.publicationId;
+  const pause = (await app.inject({ url: '/api/history/' + id, headers })).json().data.pause;
+  expect(pause.paused).toBe(true);
+  const resume = (version: number) => app.inject({ method: 'POST', url: '/api/history/' + id + '/resume',
+    headers, payload: { version } });
+  expect((await resume(0)).statusCode).toBe(409);
+  const resumed = await resume(pause.version);
+  expect(resumed.statusCode).toBe(200);
+  expect((await upload(auto)).json().code).toBe('PROTECTION_STALE');
+  const fresh = { ...auto, protectionVersion: resumed.json().data.version };
+  expect(await publishShare(fresh)).toMatchObject({ shareUrl: original.shareUrl });
 });
 
 it('固定分享不会接受清单动态范围未覆盖的数据库快照', async () => {

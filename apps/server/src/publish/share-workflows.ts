@@ -311,6 +311,7 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
   // 首屏只返回当前成员，详情点击时再对整套成员与跟随策略进行完整校验。
   const summaries = db.prepare(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
       r.id AS revisionId, r.title AS rootTitle, r.created_at AS updatedAt, s.visibility,
+      (SELECT paused FROM history_pauses WHERE scope = p.id) AS historyPaused,
       CASE WHEN sd.document_id IS NULL THEN r.created_at ELSE sd.changed_at END AS memberUpdatedAt,
       COALESCE(sd.position, 0) AS position, COALESCE(NULLIF(r.share_directory_count, 0), 1) AS memberCount,
       s.burn_after_read AS burnAfterRead, '/p/' || s.short_id AS shareUrl, COALESCE(w.remark, '') AS remark
@@ -330,8 +331,9 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     const id = documentIdSchema.safeParse(request.params.documentId);
     const after = publicationIdSchema.optional().safeParse(request.query.after);
     if (!id.success || !after.success) return fail(request, reply, 400, 'BAD_REQUEST', '文档或翻页位置无效。');
-    const rows = summaries.all(id.data, Date.now(), after.data ?? '', id.data) as Array<{ publicationId: string; burnAfterRead: number }>;
+    const rows = summaries.all(id.data, Date.now(), after.data ?? '', id.data) as Array<{ publicationId: string; burnAfterRead: number; historyPaused: number | null }>;
     const shares = rows.slice(0, 50).map(row => ({ ...row, burnAfterRead: !!row.burnAfterRead,
+      historyPaused: !!row.historyPaused,
       latestFailure: latestFailure(row.publicationId) }));
     return { code: 0, message: '', requestId: request.id, data: { shares, shareOrigin: shareOriginOf(shareUrl),
       next: rows.length > 50 ? shares.at(-1)!.publicationId : null, verifiedAt: Date.now() } };

@@ -143,6 +143,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   const withdrawRevision = db.prepare("UPDATE revisions SET state = 'withdrawn' WHERE id = ?");
   const restoreRevision = db.prepare("UPDATE revisions SET state = 'active' WHERE id = ?");
   const saveTitleImage = db.prepare('UPDATE revisions SET title_image = ? WHERE id = ?');
+  const saveRevisionTags = db.prepare('UPDATE revisions SET post_tags_json = ? WHERE id = ?');
   // 老文章第一次重发时补建块索引；之后只有正文变化才重建。
   const hasInteractions = db.prepare('SELECT 1 FROM post_blocks WHERE publication_id = ? LIMIT 1').pluck();
   // 按笔记本取当前文章，路径前缀在内存里比较，避免 hpath 中的 % 被 LIKE 当成通配符。
@@ -676,6 +677,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       if (current?.revisionId) supersede.run(current.revisionId);
       switchRevision.run(revisionId, now, publicationId);
       savePostContent.run(now, publicationId);
+      saveRevisionTags.run(JSON.stringify(tags), revisionId);
       clearTags.run(publicationId);
       for (const tag of tags) {
         addTag.run(tag);
@@ -759,7 +761,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         const html = await preparePost(job, manifest, folder, doc);
         const metadata = blogBodyMetadata(html);
         const result = commitPost.immediate(job, manifest, doc, html, metadata, !keepMissing);
-        if (result === 'DOCUMENT_PAUSED' || result === 'PROTECTION_STALE' || result === 'BASE_CONFLICT' || result === 'DYNAMIC_SCOPE_EXPANDED') {
+        if (result === 'DOCUMENT_PAUSED' || result === 'HISTORY_PAUSED' || result === 'PROTECTION_STALE' || result === 'BASE_CONFLICT' || result === 'DYNAMIC_SCOPE_EXPANDED') {
           failed.run(result, protectionMessages[result], Date.now(), job.id);
           return;
         }

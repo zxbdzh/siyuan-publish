@@ -237,6 +237,10 @@ it('清理后分享历史不可预览或恢复，正文派生数据与动态范�
     headers: { cookie: authorCookie, origin: 'https://publish.example.test', 'content-type': 'application/json' }, payload: {} });
   expect(restoreBeforeCleanup.statusCode).toBe(409);
   expect(restoreBeforeCleanup.json().code).toBe('SHARE_BURNED');
+  const asset = db.prepare('SELECT asset_hash FROM revision_assets WHERE revision_id = ?').pluck().get(revisionId);
+  expect(asset).toBeTruthy();
+  expect((await app.inject({ url: `/assets/${asset}/photo.png?preview=${revisionId}`,
+    headers: { cookie: authorCookie } })).statusCode).toBe(404);
 
   db.prepare('UPDATE shares SET burned_at = ? WHERE publication_id = ?')
     .run(Date.now() - BURN_SESSION_MS - 1_000, publicationId);
