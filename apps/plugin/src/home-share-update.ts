@@ -14,7 +14,7 @@ export async function updateHomeShare(options: {
 }) {
   const { target, share, whole, site, device, transport, untitled, active } = options;
   if (!active()) return false;
-  const epoch = (await site.getDevice(device)).epoch;
+  const { epoch, protectionVersion } = await site.getDevice(device);
   if (!active()) return false;
   // 精确匹配地址和发布对象，避免同篇文档多条链接串用；只更新按钮必须仍对应线上成员。
   const latest = (await site.listRelatedShares(device, target.id)).find((s) => s.publicationId === share.publicationId && s.shareUrl === share.shareUrl);
@@ -41,7 +41,7 @@ export async function updateHomeShare(options: {
     if (!active()) return false;
     options.track(batch.jobId);
     try {
-      await site.submitShare(device, batch, { previewEpoch: epoch });
+      await site.submitShare(device, batch, { previewEpoch: epoch, protectionVersion });
       const deadline = Date.now() + 120_000;
       do {
         if (!active()) return false;

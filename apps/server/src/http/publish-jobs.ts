@@ -14,6 +14,7 @@ import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, isAutomatic
 import { checkAutoPost } from '../publish/auto-post.js';
 import { checkAutoShare } from '../publish/auto-share.js';
 import { checkShareChange, shareChangeErrorMessage, shareChangeErrorStatus } from '../publish/share-change.js';
+import { checkProtection, protectionMessages } from '../publish/document-protection.js';
 
 const jobIdSchema = z.string().uuid();
 const keySchema = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -120,6 +121,8 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           // 校验和入队在同一事务里，避免上传期间切换设备让旧预览以新轮次受理。
           // 未发送预览轮次的旧客户端仍由服务端在受理时盖章（DESIGN 6.4）。
           if (previewEpoch.data !== undefined && previewEpoch.data !== epoch) return { stale: true };
+          const protection = checkProtection(db, manifest);
+          if (protection) return { protection };
           const autoError = manifest.protocol === AUTO_SHARE_PROTOCOL_VERSION
             ? checkAutoShare(db, deviceId, epoch, manifest, Date.now())
             : automatic ? checkAutoPost(db, deviceId, manifest.deviceEpoch, manifest.target, manifest.documents[0]!) : undefined;
@@ -145,6 +148,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
           return { job: { jobId, state: 'queued', digest } };
         }).immediate();
         if (result.auth) return authFailure(request, reply, result.auth.status);
+        if (result.protection) return fail(request, reply, 409, result.protection, protectionMessages[result.protection]);
         if (result.autoError) {
           const status = result.autoError === 'FORBIDDEN' ? 403 : result.autoError === 'NOT_FOUND' ? 404
             : result.autoError === 'DEVICE_REVOKED' ? 401 : 409;

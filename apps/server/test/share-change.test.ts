@@ -122,6 +122,40 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
+it('手机暂停后拒绝另一设备的在途更新、旧整套任务和嵌入来源，恢复不会复活暂停前的任务', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+  const phone = addDevice();
+  const url = '/api/device/protection/' + childId;
+  const headers = { authorization: phone.authorization };
+  const change = (paused: boolean, version: number) =>
+    app.inject({ url, method: 'POST', headers, payload: { paused, version } });
+  expect((await app.inject(url)).statusCode).toBe(401);
+  expect((await app.inject({ url, headers })).json().data).toMatchObject({ documentId: childId, paused: false, version: 0 });
+  const job = replaceChild(first.publicationId, first.revisionId, childV2);
+  const parts = [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }];
+  // 受理后立即用手机暂停，在队列下一次切换版本前提交。
+  expect((await upload(job, parts)).statusCode).toBe(202);
+  const state = (await change(true, 0)).json().data;
+  expect(state).toMatchObject({ paused: true, version: 1 });
+  expect((await change(false, 0)).statusCode).toBe(409);
+  expect(await finished(job.jobId)).toMatchObject({ state: 'failed', errorCode: 'DOCUMENT_PAUSED' });
+  expect((await upload({ ...treeManifest(), baseRevisionId: first.revisionId }, treeParts)).json().code).toBe('DOCUMENT_PAUSED');
+  const dependency = replaceChild(first.publicationId, first.revisionId, childV2, { documentId,
+    dynamicScope: [{ ...queryScope[0]!, sourceIds: [childId] }], confirmedScope: true });
+  expect((await upload(dependency, parts)).json().code).toBe('DOCUMENT_PAUSED');
+  expect((await change(false, state.version)).json().data).toMatchObject({ paused: false, version: 2 });
+  expect((await upload({ ...job, jobId: randomUUID() }, parts)).json().code).toBe('PROTECTION_STALE');
+  expect((await app.inject({ method: 'POST', url: api + '/' + job.jobId + '/retry',
+    headers: { authorization: authorDevice.authorization } })).statusCode).toBe(202);
+  expect(await finished(job.jobId)).toMatchObject({ state: 'failed', errorCode: 'PROTECTION_STALE' });
+  expect((await app.inject(new URL(first.shareUrl).pathname + '?doc=' + childId)).body).toContain('子文档第一版');
+  const refreshed = { ...job, jobId: randomUUID(), protectionVersion: 2 };
+  expect((await upload(refreshed, parts)).statusCode).toBe(202);
+  expect(await finished(refreshed.jobId)).toMatchObject({ state: 'done', documentCount: 2 });
+});
+
 it('replace 只替换目标成员，保留目录顺序、主文档正文和线上资源', async () => {
   const initial = treeManifest();
   expect((await upload(initial, treeParts)).statusCode).toBe(202);

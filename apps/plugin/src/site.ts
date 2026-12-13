@@ -17,7 +17,7 @@ function isSiteOrigin(value: string): boolean {
     (url.protocol === 'https:' || (url.protocol === 'http:' && localHosts.includes(url.hostname)));
 }
 export type Device = { deviceId: string; deviceToken: string };
-export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number };
+export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number; protectionVersion?: number };
 export type PreviewEntry = { documentId: string; title: string; alias: string };
 export type BatchPreview = { epoch: number; firstPublish?: boolean; added: PreviewEntry[];
   modified: (PreviewEntry & { currentTitle: string; change?: 'title' | 'content' | 'address' | 'multiple' })[]; withdrawn: PreviewEntry[] };
@@ -68,6 +68,8 @@ const siteMessages: Record<string, { key?: MessageKey; fallback: string }> = {
   EPOCH_STALE: { key: 'errorSiteEpochStale', fallback: '自动发布设备已切换，请重新发布。' },
   DYNAMIC_SCOPE_EXPANDED: { key: 'backgroundScopeExpanded', fallback: '动态内容范围扩大，请预览确认后重新发布。网站保留上一版。' },
   BASE_CONFLICT: { key: 'errorSiteBaseConflict', fallback: '内容已被更新，请重新发布。' },
+  DOCUMENT_PAUSED: { key: 'errorDocumentPaused', fallback: '本篇或引用的文档已暂停自动更新。' },
+  PROTECTION_STALE: { key: 'errorProtectionStale', fallback: '自动更新状态已变化，请刷新并重新导出。' },
   PUBLISH_JOB_CONFLICT: { key: 'errorSitePublishJobConflict', fallback: '原上传内容已不可用，请重新发布。' },
   NOT_FOUND: { key: 'errorSiteNotFound', fallback: '发布站尚未找到这条任务。' },
   POLL_TIMEOUT: { key: 'errorSitePollTimeout', fallback: '发布站仍在处理，可再次查询结果。' },
@@ -164,13 +166,16 @@ export class PublishSite {
   }
 
   async getDevice(device: Device): Promise<DeviceState> {
-    const { id, name, platform, autoPublish, epoch } = await this.request('/api/device/me',
+    const { id, name, platform, autoPublish, epoch, protectionVersion } = await this.request('/api/device/me',
       { headers: this.authorization(device) });
     if (id !== device.deviceId || typeof name !== 'string' || typeof platform !== 'string' ||
       typeof autoPublish !== 'boolean' || !Number.isSafeInteger(epoch) || (epoch as number) < 0) {
       throw new SiteError('INVALID_RESPONSE');
     }
-    return { id: device.deviceId, name, platform, autoPublish, epoch: epoch as number };
+    if (protectionVersion !== undefined && (typeof protectionVersion !== 'number' ||
+        !Number.isSafeInteger(protectionVersion) || protectionVersion < 0)) throw new SiteError('INVALID_RESPONSE');
+    return { id: device.deviceId, name, platform, autoPublish, epoch: epoch as number,
+      ...(protectionVersion === undefined ? {} : { protectionVersion }) };
   }
 
   async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>,
@@ -239,7 +244,12 @@ export class PublishSite {
   }
 
   async submitShare(device: Device, { jobId, form }: PreparedShare,
-    options: { previewEpoch?: number; noWithdraw?: boolean } = {}) {
+    options: { previewEpoch?: number; noWithdraw?: boolean; protectionVersion?: number | undefined } = {}) {
+    if (options.protectionVersion !== undefined) {
+      const raw = form.get('manifest');
+      if (typeof raw !== 'string') throw new SiteError('INVALID_MANIFEST');
+      form.set('manifest', JSON.stringify({ ...JSON.parse(raw), protectionVersion: options.protectionVersion }));
+    }
     const query = new URLSearchParams();
     if (options.previewEpoch !== undefined) query.set('previewEpoch', String(options.previewEpoch));
     // 仅更新/自动更新不撤下清单外的旧文章，撤下仍由作者手动预览确认。

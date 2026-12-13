@@ -1213,7 +1213,7 @@ export default class SiyuanPublish extends Plugin {
       const site = new PublishSite(origin, this.transport);
       // 先确认设备仍有效再导出：撤销后不必等整棵树导完才报错。
       enterStage('blogStageDeviceBeforeExport');
-      await site.getDevice(device);
+      const beforeExport = await site.getDevice(device);
       const sources = [];
       for (const [index, doc] of docs.entries()) {
         showMessage(this.t('exportProgress', { current: index + 1, total: docs.length, title: doc.title }));
@@ -1323,7 +1323,7 @@ export default class SiyuanPublish extends Plugin {
       this.session.track(batch.jobId);
       showMessage(this.t('uploadingContent'));
       enterStage('blogStageUpload');
-      await site.submitShare(device, batch, { previewEpoch: preview.epoch, noWithdraw: updatesOnly });
+      await site.submitShare(device, batch, { previewEpoch: preview.epoch, noWithdraw: updatesOnly, protectionVersion: beforeExport.protectionVersion });
       // 站点拒绝旧轮次的任务时，不把这次预览记为已完成接管确认。
       if (takeover) localStorage.setItem(epochKey, String(me.epoch));
       enterStage('blogStageResult');
@@ -2474,6 +2474,7 @@ export default class SiyuanPublish extends Plugin {
           const untitled = this.t('untitledDocument');
           const progress = (current: number, total: number) => say(this.t('shareExportProgress', { current, total }));
           memberErrors = [];
+          const { protectionVersion } = await site.getDevice(device);
           const result = update
             ? await exportSelectedShareDocuments(target.id, target.notebookId,
               selectedMemberList(selectedMembers), update.hasDirectory, transport, untitled,
@@ -2490,7 +2491,7 @@ export default class SiyuanPublish extends Plugin {
           const { sources, target: batchTarget } = result;
           // 单篇导出可能没有携带内部路径，读回路径才能标出继承自上级的博客草稿。
           draftMembers = await readReviewDrafts(sources, transport);
-          const batch = await prepareShareBatch(sources, batchTarget, device, access, undefined, baseRevisionId);
+          const batch = await prepareShareBatch(sources, batchTarget, device, access, undefined, baseRevisionId, undefined, protectionVersion);
           if (!alive() || controller.signal.aborted) return;
           reviewed = batch;
           reviewedSources = sources;
@@ -2557,6 +2558,7 @@ export default class SiyuanPublish extends Plugin {
           const untitled = this.t('untitledDocument');
           const progress = (current: number, total: number) => say(this.t('shareExportProgress', { current, total }));
           memberErrors = [];
+          const { protectionVersion } = await site.getDevice(device);
           const result = await exportSelectedShareDocuments(documentId, notebookId, reconciled.members,
             latest.hasDirectory, transport, untitled, progress,
             (title, error) => memberErrors.push(this.t('shareMemberUnreadable', { title, error: this.errorText(error) })));
@@ -2569,7 +2571,7 @@ export default class SiyuanPublish extends Plugin {
             return false;
           }
           draftMembers = await readReviewDrafts(result.sources, transport);
-          const batch = await prepareShareBatch(result.sources, result.target, device, undefined, undefined, latest.revisionId);
+          const batch = await prepareShareBatch(result.sources, result.target, device, undefined, undefined, latest.revisionId, undefined, protectionVersion);
           if (!alive() || controller.signal.aborted) return false;
           // 摘要、树状态与下一次重算统一以最新线上清单为基线。
           shares = shares.map((item) => item.shareUrl === latest.shareUrl ? latest : item);

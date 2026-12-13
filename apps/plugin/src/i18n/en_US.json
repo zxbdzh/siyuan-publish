@@ -327,6 +327,8 @@
   "errorSiteExportFailed": "The publishing site could not process the document or its attachments. Check the document and try again.",
   "errorSiteEpochStale": "The auto-publishing device has changed. Publish again.",
   "errorSiteBaseConflict": "The content has changed. Publish again.",
+  "errorDocumentPaused": "This document or one of its sources is paused. Review it before updating manually.",
+  "errorProtectionStale": "Automatic update settings changed. Refresh and export again.",
   "errorSitePublishJobConflict": "The original upload is no longer available. Publish again.",
   "errorSiteNotFound": "The publishing site could not find this task.",
   "errorSitePollTimeout": "The publishing site is still processing. Check the result again later.",

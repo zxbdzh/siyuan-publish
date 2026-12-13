@@ -78,7 +78,7 @@ export function createAutoPostRunner(site: PublishSite, device: Device, transpor
             signal.throwIfAborted();
             pending.set(row.id, batch.jobId);
             try {
-              await site.submitShare(device, batch, { noWithdraw: true });
+              await site.submitShare(device, batch, { noWithdraw: true, protectionVersion: state.protectionVersion });
             } catch (error) {
               if (!(error instanceof SiteError) || !['UNREACHABLE', 'INVALID_RESPONSE'].includes(error.code)) pending.delete(row.id);
               throw error;

@@ -187,10 +187,10 @@ export function createAutoShareRunner(site: PublishSite, device: Device, transpo
     const wanted = new Set(work.documentIds);
     // 启动/重连的常规核对只用于清理过期待确认；没有保存或可信新建时绝不提交任何公开内容。
     if (!entries.length || (!wanted.size && !work.creations.length && !work.reconcile)) return;
-    let epoch: number | undefined;
+    let state: Awaited<ReturnType<PublishSite['getDevice']>> | undefined;
     let retry: unknown;
 
-    const epochNow = async () => epoch ??= (await site.getDevice(device)).epoch;
+    const epochNow = async () => (state ??= await site.getDevice(device)).epoch;
     const loadShare = async (entry: AutoShareEntry) => {
       const shares = await site.listRelatedShares(device, entry.documentId);
       return shares.find((share) => share.publicationId.toLowerCase() === entry.publicationId.toLowerCase());
@@ -353,6 +353,8 @@ export function createAutoShareRunner(site: PublishSite, device: Device, transpo
             change = { publicationId: latest.publicationId, action: 'replace' };
           }
           // 新站只导出这一篇；服务端继承其他成员和线上资源。
+          // 在读取源稿之前取得检查序号，避免给暂停前的内容补盖恢复后的序号。
+          const epoch = await epochNow();
           const source = await exportDocument(documentId, entry.notebookId, transport, false, '无标题');
           signal.throwIfAborted();
           if (action.kind === 'append') {
@@ -369,13 +371,13 @@ export function createAutoShareRunner(site: PublishSite, device: Device, transpo
             await report({ kind: 'pending', publicationId: entry.publicationId, documentId, code: 'MOVE_UNCONFIRMED' });
             continue;
           }
-          const batch = await prepareShareChange(source, device, latest.revisionId, await epochNow(), change);
+          const batch = await prepareShareChange(source, device, latest.revisionId, epoch, change);
           const finalFlags = await stillEnabled(entry);
           signal.throwIfAborted();
           if (action.kind === 'append') {
             if (!finalFlags?.follow || !work.creations.includes(action.creation)) continue;
           } else if (!finalFlags?.body) continue;
-          await site.submitShare(device, batch);
+          await site.submitShare(device, batch, { protectionVersion: state?.protectionVersion });
           await waitJob(batch.jobId, latest.shareUrl);
           await report({ kind: 'ok', publicationId: entry.publicationId, documentId });
         } catch (error) {

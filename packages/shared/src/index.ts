@@ -32,6 +32,8 @@ export const API_ERROR_CODES = [
   'DEVICE_REVOKED',
   'EPOCH_STALE',
   'BASE_CONFLICT',
+  'DOCUMENT_PAUSED',
+  'PROTECTION_STALE',
   'DYNAMIC_SCOPE_EXPANDED',
   'SPACE_INSUFFICIENT',
   'EXPORT_FAILED',
@@ -214,6 +216,8 @@ export const publishManifestSchema = z
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
+    // 只有导出前读到的检查序号才能随任务重试，恢复自动更新不会让旧稿变新。
+    protectionVersion: z.number().int().nonnegative().safe().optional(),
     kind: z.enum(['share', 'post']),
     target: publishTargetSchema,
     baseRevisionId: z.string().nullable(),

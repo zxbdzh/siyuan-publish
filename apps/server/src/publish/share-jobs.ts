@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { checkProtection, protectionMessages } from './document-protection.js';
 import { checkAutoPost } from './auto-post.js';
 import { checkAutoShare, readShareMembers } from './auto-share.js';
 import { checkShareChange, getShareChangeTarget, shareChangeErrorMessage } from './share-change.js';
@@ -350,6 +351,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       failed.run('EPOCH_STALE', '自动发布设备已切换，请重新发布。', now, job.id);
       return;
     }
+    const protection = checkProtection(db, manifest);
+    if (protection) {
+      failed.run(protection, protectionMessages[protection], now, job.id);
+      return;
+    }
     const automatic = manifest.protocol === AUTO_SHARE_PROTOCOL_VERSION;
     if (automatic) {
       const error = checkAutoShare(db, job.deviceId, epoch, manifest, now);
@@ -593,6 +599,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     if (!enabledDevice.get(job.deviceId)) return undefined;
     // 每篇都在自己的事务里再校验一次：接管发生在批次中途时，后续篇不得继续覆盖。
     if (job.deviceEpoch !== epochOf()) return 'stale' as const;
+    const protection = checkProtection(db, manifest, [doc]);
+    if (protection) return protection;
     if (isAutomaticPostProtocol(manifest.protocol)) {
       const error = checkAutoPost(db, job.deviceId, manifest.deviceEpoch, manifest.target, doc);
       if (error) return error === 'EPOCH_STALE' ? 'stale' as const : error === 'BASE_CONFLICT' ? 'conflict' as const
@@ -730,6 +738,10 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         const html = await preparePost(job, manifest, folder, doc);
         const metadata = blogBodyMetadata(html);
         const result = commitPost.immediate(job, manifest, doc, html, metadata, !keepMissing);
+        if (result === 'DOCUMENT_PAUSED' || result === 'PROTECTION_STALE') {
+          failed.run(result, protectionMessages[result], Date.now(), job.id);
+          return;
+        }
         if (result === 'stale') { stale = true; break; }
         if (result === 'conflict') { conflict = true; break; }
         if (result === 'dynamic-scope') {

@@ -327,6 +327,8 @@
   "errorSiteExportFailed": "发布站未能处理正文或附件，请检查文档后重试。",
   "errorSiteEpochStale": "自动发布设备已切换，请重新发布。",
   "errorSiteBaseConflict": "内容已被更新，请重新发布。",
+  "errorDocumentPaused": "本篇或引用的文档已暂停自动更新，请预览后手动更新。",
+  "errorProtectionStale": "自动更新状态已变化，请刷新并重新导出。",
   "errorSitePublishJobConflict": "原上传内容已不可用，请重新发布。",
   "errorSiteNotFound": "发布站尚未找到这条任务。",
   "errorSitePollTimeout": "发布站仍在处理，可再次查询结果。",

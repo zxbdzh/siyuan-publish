@@ -26,7 +26,7 @@ export function prepareShare(source: SourceDocument, device: Device, jobId = new
 
 export async function prepareShareBatch(sources: readonly SourceDocument[], target: PublishManifest['target'], device: Device,
   access?: ShareAccessInput, jobId = newJobId(), baseRevisionId: string | null = null,
-  automaticEpoch?: number): Promise<PreparedShare & { manifest: PublishManifest }> {
+  automaticEpoch?: number, protectionVersion?: number): Promise<PreparedShare & { manifest: PublishManifest }> {
   const settings = shareAccessInputSchema.optional().safeParse(access);
   if (!settings.success || (baseRevisionId !== null && access !== undefined) ||
       !sources.some(({ documentId }) => documentId === target.documentId) ||
@@ -62,7 +62,7 @@ export async function prepareShareBatch(sources: readonly SourceDocument[], targ
   }
   const manifest = publishManifestSchema.safeParse({
     protocol: automaticEpoch !== undefined ? AUTO_SHARE_PROTOCOL_VERSION : settings.data || !single ? SHARE_PROTOCOL_VERSION : PROTOCOL_VERSION,
-    jobId, deviceId: device.deviceId, deviceEpoch: automaticEpoch ?? 0, kind: 'share', target,
+    jobId, deviceId: device.deviceId, deviceEpoch: automaticEpoch ?? 0, protectionVersion, kind: 'share', target,
     baseRevisionId,
     sourceUpdatedAt: Math.max(0, ...documents.map((doc) => doc.sourceUpdatedAt)), documents,
   });

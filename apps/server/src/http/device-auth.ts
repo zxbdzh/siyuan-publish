@@ -1,4 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { documentIdSchema } from '@siyuan-publish/shared';
+import { documentProtection, protectionVersion, setDocumentProtection } from '../publish/document-protection.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
@@ -176,6 +178,24 @@ export function registerDeviceAuthRoutes(
     return ok(request, { deviceId: result.deviceId, deviceToken: result.deviceToken });
   });
 
+  const protectionInput = z.object({ paused: z.boolean(), version: z.number().int().nonnegative().safe() }).strict();
+  app.route<{ Params: { documentId: string } }>({
+    method: ['GET', 'POST'], url: '/api/device/protection/:documentId', bodyLimit: 4096,
+    handler: async (request, reply) => {
+      noStore(reply);
+      const auth = authenticateDevice(db, request.headers.authorization);
+      if (auth.status !== 'authenticated') return fail(request, reply, 401,
+        auth.status === 'revoked' ? 'DEVICE_REVOKED' : 'AUTH_REQUIRED', '请重新核对设备授权。');
+      const id = documentIdSchema.safeParse(request.params.documentId);
+      if (!id.success) return fail(request, reply, 400, 'BAD_REQUEST', '文档 ID 无效。');
+      if (request.method !== 'POST') return ok(request, documentProtection(db, id.data));
+      const input = protectionInput.safeParse(request.body);
+      if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请先核对本篇自动更新状态。');
+      const result = setDocumentProtection(db, id.data, input.data.version, input.data.paused);
+      return result ? ok(request, result) : fail(request, reply, 409, 'PROTECTION_STALE', '其他设备已修改状态，请刷新。');
+    },
+  });
+
   app.get('/api/device/me', async (request, reply) => {
     noStore(reply);
     const result = authenticateDevice(db, request.headers.authorization);
@@ -184,7 +204,7 @@ export function registerDeviceAuthRoutes(
     db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(Date.now(), result.device.id);
     // epoch 跟随设备接管递增，插件据此判断是否需要先展示差异并确认（D24）。
     const epoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck().get() as number | undefined;
-    return ok(request, { ...result.device, epoch: epoch ?? 0 });
+    return ok(request, { ...result.device, epoch: epoch ?? 0, protectionVersion: protectionVersion(db) });
   });
 
   // 与读者打开文章的条件对齐：在线目录没有正文，也不能提示为可读文章。
