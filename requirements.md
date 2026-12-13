@@ -214,3 +214,7 @@
 ## 当前阶段
 
 第 1—36 轮、设计批准轮和实现计划批准轮已确认，共 D01—D141。隔离验证已完成并记录于 [verification-report.md](./verification-report.md)：导出产物、Neo 主题资源、公式渲染和 FTS5 中文检索均有结论，数据库视图确认需要发布端另行生成静态快照。完整设计文档 [DESIGN.md](./DESIGN.md) v1 与实现计划 [PLAN.md](./PLAN.md) v1 均已获批准。M0 已完成 workspace、共享协议、服务骨架、数据库迁移和生产部署目录，构建、类型检查、测试与 lint 通过；Docker 守护进程未运行，镜像构建、容器内启动和 GitHub Actions 首次运行仍待补验。性能数字仍为待测验收目标；同步事件投递、Docker 内行为和真实 Neo 页面外观仍待验证。
+
+## 下个大版本的补充决定
+
+2026-12-13 已确认[插件、Share 与 Blog 的整体升级设计](./docs/superpowers/specs/2026-12-13-publish-upgrade-design.md)及[验收范围](./docs/superpowers/specs/2026-12-13-publish-upgrade-acceptance.md)。D119 描述首版手机范围。下个大版本增加手机查任务、暂停本篇自动更新和手动更新多处，仍只允许桌面设备负责自动发布。设计确认不代表已经实现或通过验收。

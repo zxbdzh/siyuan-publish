@@ -6,6 +6,7 @@
 
 - [需求访谈](./requirements.md)：记录已确认的产品决定与待讨论边界。
 - [领域术语表](./GLOSSARY.md)：统一产品领域用语。
+- [下个大版本的三端升级设计](./docs/superpowers/specs/2026-12-13-publish-upgrade-design.md)和[工程与验收说明](./docs/superpowers/specs/2026-12-13-publish-upgrade-acceptance.md)记录插件、Share 和 Blog 的目标体验与待验证指标。
 - [同步事件调研](./sync-hook-research.md)：记录思源官方同步事件的源码核查及实测边界。
 - [完整设计](./DESIGN.md)：架构、数据模型、发布流程、接口、失败场景与验收清单（已批准）。
 - [实现计划](./PLAN.md)：M0—M5 里程碑、任务拆分、测试策略与交付顺序（已批准）。
