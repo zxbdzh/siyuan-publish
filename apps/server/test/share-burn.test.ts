@@ -164,7 +164,7 @@ it('确认之前只给说明页，点过之后才看到正文', async () => {
     .toEqual(expect.any(Number));
 });
 
-it('两个浏览器同时确认只有一个能读，12 小时整即使还没清理也不能取正文、目录或图', async () => {
+it('两人同时确认只有一人能读，站点重启保留原会话，满 12 小时立即拒绝正文、目录和图片', async () => {
   const { path, publicationId } = await publishShare({ visibility: 'link', burnAfterRead: true }, 'tree');
   const claim = () => app.inject({ method: 'POST', url: path + '/burn',
     headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: '' });
@@ -174,6 +174,13 @@ it('两个浏览器同时确认只有一个能读，12 小时整即使还没清�
   const cookie = String(responses.find(r => r.statusCode === 303)!.headers['set-cookie']).split(';')[0]!;
   const burnedAt = db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(publicationId) as number;
   const end = burnedAt + BURN_SESSION_MS;
+  // 用原目录重启并执行启动清理，首位读者的会话和原截止时间都应保留。
+  await app.close();
+  db.close();
+  db = await openDatabase(dataDir);
+  app = buildApp({ config, db, setupToken: 'fixture-restart', logger: false, startBurnCleanupScheduler: true });
+  expect((await app.inject(path)).statusCode).toBe(410);
+  expect((await claim()).statusCode).toBe(410);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(end - 1);
   try {
     const read = () => app.inject({ url: path, headers: { cookie } });
