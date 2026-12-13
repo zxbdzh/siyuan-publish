@@ -1,5 +1,6 @@
 import { parseUrl, publishOrigin, type PublishTransport } from './publish-transport.js';
 import { managementState, visitStatistics, managedPublication, managedComment, type ManagementScope } from '@siyuan-publish/shared';
+import { topicIndex, topicPreview, topicEditor, topicCandidates, recommendationList, type TopicDraft, type TopicTarget } from '@siyuan-publish/shared';
 import { postAliasSchema, destinationPageSchema, readerReviewSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError, pluginError } from './message-error.js';
@@ -788,6 +789,58 @@ export class PublishSite {
     }
   }
 
+  async topics(token: string) {
+    const result = topicIndex.safeParse(await this.manage(token, '/api/topics'));
+    if (!result.success) throw new SiteError('INVALID_RESPONSE');
+    return result.data;
+  }
+
+  async topicArticles(token: string, root: string, query: string, offset: number, all = false) {
+    const params = new URLSearchParams({ root, query, offset: String(offset), ...(all && { all: '1' }) });
+    const result = topicCandidates.safeParse(await this.manage(token, '/api/topics/articles?' + params));
+    if (!result.success || result.data.articles.length > (all ? 10000 : 20) ||
+        (all && result.data.articles.length !== result.data.count) ||
+        new Set(result.data.articles.map(entry => entry.id)).size !== result.data.articles.length) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return result.data;
+  }
+
+  async editTopic(token: string, id: string | null, save?: { version: number; draft: TopicDraft }) {
+    if (id !== null && !uuidPattern.test(id)) throw new SiteError('INVALID_RESPONSE');
+    const result = topicEditor.safeParse(save
+      ? await this.manage(token, '/api/topics/save', 'POST', { id, ...save })
+      : await this.manage(token, '/api/topics/' + id));
+    if (!result.success || (id && id !== result.data.id) || (save && result.data.version !== save.version + 1)) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return result.data;
+  }
+
+  async previewTopic(token: string, id: string) {
+    if (!uuidPattern.test(id)) throw new SiteError('INVALID_RESPONSE');
+    const result = topicPreview.safeParse(await this.manage(token, '/api/topics/' + id + '/preview'));
+    if (!result.success || !result.data.proof) throw new SiteError('INVALID_RESPONSE');
+    return result.data;
+  }
+
+  async publishTopic(token: string, id: string, version: number, proof: string | null) {
+    if (!uuidPattern.test(id)) throw new SiteError('INVALID_RESPONSE');
+    const result = await this.manage(token, '/api/topics/' + id + (proof === null ? '/hide' : '/publish'),
+      'POST', proof === null ? { version } : { version, proof });
+    if (result.id !== id || result.version !== version + 1) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  async recommendations(token: string, query: string, offset: number, invalid: boolean) {
+    const result = recommendationList.safeParse(await this.manage(token, '/api/topics/links', 'POST', { query, offset, invalid }));
+    if (!result.success) throw new SiteError('INVALID_RESPONSE');
+    return result.data;
+  }
+
+  async recommend(token: string, id: string, previous: TopicTarget, target: TopicTarget) {
+    const result = await this.manage(token, '/api/topics/recommend', 'POST', { id, previous, target });
+    if (result.id !== id || JSON.stringify(result.target) !== JSON.stringify(target)) throw new SiteError('INVALID_RESPONSE');
+  }
   async statistics(token: string, days: number, offset: number, publicationId?: string) {
     const query = new URLSearchParams({ days: String(days), offset: String(offset) });
     if (publicationId) query.set('publicationId', publicationId);

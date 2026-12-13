@@ -12,6 +12,7 @@ import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './
 import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
 import { renderTasks } from './review-panel.js';
 import { manage, pager, showInbox, showStatistics, type Inbox } from './management.js';
+import { showTopics } from './topics.js';
 import { updateHomeShare } from './home-share-update.js';
 import { createWorkflowSettings } from './share-workflow-settings.js';
 import { verifyLocalBackground } from './background-verify.js';
@@ -701,7 +702,7 @@ export default class SiyuanPublish extends Plugin {
     if (this.dialog) return;
     const { origin, device, jobId } = this.session.current;
     const inbox: Inbox = back ?? { status: 'pending', offset: 0 };
-    const tabs = { tasks: 'centerTasks', comments: 'centerFeedback', stats: 'centerStats', site: 'centerDevice' } as const;
+    const tabs = { tasks: 'centerTasks', comments: 'centerFeedback', stats: 'centerStats', topics: 'centerTopics', site: 'centerDevice' } as const;
     const dialog = new Dialog({ title: this.t('reviewCenter'), width: 'min(1000px, 94vw)', content: `<div class="syp-dialog syp-status-center">
       <nav class="syp-center-nav" aria-label="${this.t('reviewCenter')}">
         ${Object.entries(tabs).map(([key, label]) => `<button type="button" class="b3-button b3-button--text" data-center-tab="${key}">${this.t(label)}</button>`).join('')}
@@ -772,7 +773,11 @@ export default class SiyuanPublish extends Plugin {
         t: (key, args) => this.t(key, args), error: err => this.errorText(err), confirm: msg => this.confirmAction(msg),
         open: id => this.openExternal(`siyuan://blocks/${id}`),
         review: (target, id, from) => this.switchDialog(() => this.openHome(target, [id], from)),
-      }, panel => tab === 'comments' ? showInbox(panel, inbox) : showStatistics(panel));
+      }, panel => {
+        if (tab === 'comments') showInbox(panel, inbox);
+        else if (tab === 'topics') showTopics(panel, getFrontend().includes('mobile'));
+        else showStatistics(panel);
+      });
     };
     for (const button of buttons) button.onclick = () => select(button.dataset.centerTab as keyof typeof tabs);
     select(back ? 'comments' : 'tasks');

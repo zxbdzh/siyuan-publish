@@ -49,6 +49,28 @@ const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';
 const device = { deviceId, deviceToken };
 
+it('专题编排按草稿版本核对结果，不接受其他专题的回执或截断的候选列表', async () => {
+  const token = 'm'.repeat(43);
+  const draft = { title: '山野', order: 0, members: [deviceId], start: deviceId };
+  const article = { id: deviceId, title: '山径', alias: 'hill' };
+  const success = (data: object) => Response.json({ code: 0, data });
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(success({ id: deviceId, version: 1, draft, articles: [article] }))
+    .mockResolvedValueOnce(success({ id: deviceId, version: 1, draft, articles: [article] }))
+    .mockResolvedValueOnce(success({ articles: [article], count: 2 }))
+    .mockResolvedValueOnce(success({ id: '00000000-0000-4000-8000-000000000077', version: 2 }))
+    .mockResolvedValueOnce(success({ shares: [], hasMore: false }));
+  const site = new PublishSite('https://share.example.test', send);
+  expect((await site.editTopic(token, null, { version: 0, draft })).draft).toEqual(draft);
+  await expect(site.editTopic(token, deviceId, { version: 1, draft })).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  await expect(site.topicArticles(token, '', '', 0, true)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  await expect(site.publishTopic(token, deviceId, 1, 'proof')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  await site.recommendations(token, '仅团队可见', 0, true);
+  expect(String(send.mock.calls[4]![0])).toMatch(/\/api\/topics\/links$/);
+  expect(JSON.parse(String(send.mock.calls[4]![1]?.body))).toEqual({ query: '仅团队可见', offset: 0, invalid: true });
+  expect(send.mock.calls.every(([, options]) => new Headers(options?.headers).get('authorization') === 'Bearer ' + token)).toBe(true);
+});
+
 it('管理凭据单项申请后才能使用，撤权时不重放回复或借用作者登录态', async () => {
   const token = 'm'.repeat(43);
   const send = vi.fn<typeof fetch>()
