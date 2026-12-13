@@ -104,7 +104,7 @@ export function showReview(view: HTMLElement, options: {
       const confirm = action(options.resume ? t('reviewSubmitResume') : t('reviewConfirm', { count: plan.items.length }),
         () => void submit(), true);
       const update = () => {
-        confirm.disabled = !options.resume && (!!plan.failures.size || plan.items.some(i => i.preview.expanded && !i.confirmedScope));
+        confirm.disabled = !!plan.failures.size || (!options.resume && plan.items.some(i => i.preview.expanded && !i.confirmedScope));
       };
       const finished = new Set<string>();
       const statuses = new Map<string, HTMLElement>();

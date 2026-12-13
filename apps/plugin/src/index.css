@@ -351,6 +351,7 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-task-list { overflow: auto; max-height: 32vh; }
 .syp-task-list button { justify-self: start; }
 @media (max-width: 580px) {
+  .syp-protection > :first-child { flex-basis: 100%; }
   .syp-home-link { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .syp-home .syp-record-actions button, .syp-home button, .syp-home summary { min-height: 44px; box-sizing: border-box; }
   .syp-home summary { padding-block: 10px; }

@@ -50,7 +50,7 @@ export type PublishRecord = { publicationId: string; kind: 'share' | 'post'; doc
   visibility?: 'link' | 'public' | 'password'; hasPassword?: boolean; expiresAt?: number | null;
   burnAfterRead?: boolean; burnedAt?: number | null; alias?: string; remark?: string };
 /** 博客文章的自动更新状态；恢复历史版本后插件据此显示暂停。 */
-export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean;
+export type PostState = { documentId: string; alias: string; status: string; autoUpdatePaused: boolean; blogPaused?: boolean;
   publicationId?: string; title?: string; readable?: boolean; revisionId?: string; updatedAt?: number };
 export type JobStatus = { state: 'queued' | 'running' }
   | { state: 'done'; shareUrl: string; unchanged?: boolean; documentCount?: number | null }
@@ -74,6 +74,7 @@ const siteMessages: Record<string, { key?: MessageKey; fallback: string }> = {
   DYNAMIC_SCOPE_EXPANDED: { key: 'backgroundScopeExpanded', fallback: '动态内容范围扩大，请预览确认后重新发布。网站保留上一版。' },
   BASE_CONFLICT: { key: 'errorSiteBaseConflict', fallback: '内容已被更新，请重新发布。' },
   DOCUMENT_PAUSED: { key: 'errorDocumentPaused', fallback: '本篇或引用的文档已暂停自动更新。' },
+  HISTORY_PAUSED: { key: 'errorHistoryPaused', fallback: '恢复历史后已暂停，请在发布历史中核对。' },
   PROTECTION_STALE: { key: 'errorProtectionStale', fallback: '自动更新状态已变化，请刷新并重新导出。' },
   PUBLISH_JOB_CONFLICT: { key: 'errorSitePublishJobConflict', fallback: '原上传内容已不可用，请重新发布。' },
   NOT_FOUND: { key: 'errorSiteNotFound', fallback: '发布站尚未找到这条任务。' },
@@ -298,9 +299,16 @@ export class PublishSite {
   }
 
   /** 作者检查完源笔记后手动恢复自动更新。 */
-  async resumeAutoUpdate(device: Device, documentId: string): Promise<PostState> {
+  async resumeAutoUpdate(device: Device, documentId: string, revisionId?: string): Promise<PostState> {
     if (!documentIdPattern.test(documentId)) throw new SiteError('INVALID_RESPONSE');
-    return this.parsePostState(await this.postAction(`/api/device/posts/${documentId}/resume`, device));
+    const result = this.parsePostState(await this.request(`/api/device/posts/${documentId}/resume`, {
+      method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+      body: JSON.stringify({ revisionId }),
+    }));
+    if (result.documentId !== documentId || result.autoUpdatePaused || (revisionId && result.revisionId !== revisionId)) {
+      throw new SiteError('PROTECTION_STALE');
+    }
+    return result;
   }
 
   async protection(device: Device, documentId: string, change?: { version: number; paused: boolean }) {
@@ -341,6 +349,7 @@ export class PublishSite {
     return review.data;
   }
   private parsePostState(data: Record<string, unknown>): PostState {
+    if (data.blogPaused !== undefined && typeof data.blogPaused !== 'boolean') throw new SiteError('INVALID_RESPONSE');
     const { documentId, alias, status, autoUpdatePaused, publicationId, title, readable } = data;
     if (typeof documentId !== 'string' || !documentIdPattern.test(documentId) || typeof alias !== 'string' ||
       typeof status !== 'string' || typeof autoUpdatePaused !== 'boolean') throw new SiteError('INVALID_RESPONSE');
@@ -351,7 +360,7 @@ export class PublishSite {
       throw new SiteError('INVALID_RESPONSE');
     }
     const { revisionId, updatedAt } = data;
-    return { documentId, alias, status, autoUpdatePaused, publicationId, readable, ...(typeof title === 'string' ? { title } : {}),
+    return { documentId, alias, status, autoUpdatePaused, publicationId, readable, ...(data.blogPaused && { blogPaused: true }), ...(typeof title === 'string' ? { title } : {}),
       ...(typeof revisionId === 'string' && uuidPattern.test(revisionId) && typeof updatedAt === 'number' &&
           Number.isSafeInteger(updatedAt) ? { revisionId, updatedAt } : {}) };
   }

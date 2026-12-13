@@ -104,7 +104,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
   const labels = new Map<string, HTMLElement>();
   let state: Awaited<ReturnType<PublishSite['protection']>> | undefined;
   let automatic: Awaited<ReturnType<HomeActions['automatic']>>;
-  let blogPaused = false;
+  let blogPaused = false, readingShares = true, readingBlog = true;
   let cursor: string | undefined;
   let legacy = false, updating = false, reviewing = false, busy = false, incomplete = false;
   let generation = 0, blogGeneration = 0, protectionGeneration = 0;
@@ -115,15 +115,19 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     const names: string[] = [];
     const affected: string[] = [];
     for (const item of rows.values()) {
-      const enabled = automatic && (item.kind === 'post' ? automatic.blog && !blogPaused : automatic.shares.has(item.publicationId));
+      const enabled = !item.historyPaused && automatic && (item.kind === 'post' ? automatic.blog : automatic.shares.has(item.publicationId));
       const label = labels.get(item.publicationId);
-      if (label) label.textContent = [item.access, enabled === undefined ? '' : t(enabled ? state?.paused ? 'reviewNowPaused' : 'reviewAuto' : 'reviewFixed')].filter(Boolean).join(' · ');
+      if (label) label.textContent = [item.access, item.historyPaused ? t('historySharePaused') :
+        enabled === undefined ? '' : t(enabled ? state?.paused ? 'reviewNowPaused' : 'reviewAuto' : 'reviewFixed')].filter(Boolean).join(' · ');
       if (enabled) names.push(item.name);
       if (enabled !== false) affected.push(item.publicationId);
     }
+    // 自动目录也会收录尚未首发的文章。查询完成前不能误报为固定版本。
+    if (automatic?.blog && !blogPaused && !names.includes(t('reviewPublic'))) names.push(t('reviewPublic'));
+    const uncertain = !automatic || readingShares || readingBlog || incomplete || !!cursor;
+    const messageAfterResume = () => names.length ? t('reviewAutomatic', { names: names.join('、') }) : t('reviewFixed');
     const message = state?.paused ? t('reviewPaused') :
-      !state || !automatic ? t('reviewUnknown') : incomplete || cursor ? t('reviewRiskPartial') :
-      names.length ? t('reviewAutomatic', { names: names.join('、') }) : t('reviewFixed');
+      !state || !automatic || readingShares || readingBlog ? t('reviewUnknown') : uncertain ? t('reviewRiskPartial') : messageAfterResume();
     actions.indicator(message);
     protection.classList.toggle('is-paused', !!state?.paused);
     protection.replaceChildren(element('span', '', message));
@@ -136,9 +140,10 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
           return;
         }
         protection.replaceChildren(element('p', '', t('reviewResumeNote') + ' ' +
-          t(incomplete || cursor || !automatic ? 'reviewUnavailable' : 'reviewFixed')), action(t('cancel'), risk),
+          (uncertain ? t('reviewUnavailable') : messageAfterResume())), action(t('cancel'), risk),
           action(t('reviewSubmitResume'), () => void changeProtection(previous), true));
       });
+      toggle.disabled = previous.paused && (readingShares || readingBlog);
       protection.append(toggle);
     }
     protection.append(action(t('refreshRecords'), () => void refresh()));
@@ -160,7 +165,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     } finally { busy = false; risk(); }
   }
 
-  function review(selected: string[] = [], resume?: NonNullable<typeof state>) {
+  function review(selected: string[] = [], resume?: NonNullable<typeof state> | string) {
     if (!available() || updating || busy) return;
     const valid = selected.filter(id => rows.has(id));
     if (valid.length !== selected.length) { homeStatus.textContent = t('sharePolicyChanged'); return; }
@@ -180,7 +185,14 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
         actions.signal.removeEventListener('abort', cancel);
         reviewing = false;
         view.replaceChildren(...content);
-        await changeProtection(resume);
+        if (typeof resume === 'string') {
+          busy = true;
+          try {
+            await site.resumeAutoUpdate(device, target.id, resume);
+            homeStatus.textContent = t('historyPostResumed');
+          } catch (reason) { homeStatus.textContent = actions.error(reason); }
+          finally { busy = false; await refresh(); }
+        } else await changeProtection(resume);
       } } : {}),
       close: (next) => {
         cancel();
@@ -217,7 +229,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     details.append(element('summary', '', t('reviewMore')));
     const tell = (text: string) => { if (available()) feedback.textContent = text; };
     if (!old && share.notebookId === target.notebookId) rows.set(publicationId, { kind: 'share', publicationId,
-      revisionId: share.revisionId, url, name, access, burn: share.burnAfterRead, count: memberCount, position });
+      revisionId: share.revisionId, url, name, access, historyPaused: !!share.historyPaused, burn: share.burnAfterRead, count: memberCount, position });
     async function detail() {
       const current = old ?? (await site.listRelatedShares(device, target.id, publicationId)).find(item => item.publicationId === publicationId);
       if (!current || current.revisionId !== share.revisionId || current.shareUrl !== share.shareUrl) throw new SiteError('BASE_CONFLICT');
@@ -245,6 +257,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       if (!details.open || details.childElementCount > 1) return;
       const tools = element('div', 'syp-record-actions');
       tools.append(directLink ? update : copy);
+      if (!old) tools.append(link(t('historyVersions'), site.origin + '/admin/history?publication=' + publicationId));
       details.append(tools);
       try {
         const current = await detail();
@@ -266,6 +279,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
 
   async function readShares(after?: string) {
     const request = ++generation;
+    readingShares = true;
     const current = () => available() && generation === request;
     reload.hidden = more.hidden = true;
     if (!after) {
@@ -299,14 +313,17 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
         reload.hidden = false;
         return;
       }
+    } finally {
+      if (current()) { readingShares = false; risk(); }
     }
     directStatus.textContent = direct.childElementCount || cursor ? '' : t('homeNoDirect');
     containingStatus.textContent = containing.childElementCount || cursor ? '' : t('homeNoContaining');
-    risk();
   }
 
   async function readBlog() {
     const request = ++blogGeneration;
+    readingBlog = true;
+    blogPaused = false;
     blogStatus.textContent = t('homeBlogLoading');
     blogLinks.replaceChildren(button(t('blogDocumentSettings'), actions.blogSettings, false, 'iconSettings'));
     blogAction.onclick = originalBlog;
@@ -317,17 +334,24 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       if (!available() || request !== blogGeneration) return;
       blogStatus.textContent = t(!post ? 'homeBlogUnpublished' : post.readable ? 'homeBlogOnline' :
         post.status === 'withdrawn' ? 'recordStatusWithdrawn' : 'homeBlogUnknown');
+      blogPaused = !!(post?.blogPaused || post?.autoUpdatePaused);
+      if (post?.blogPaused) blogStatus.append(' ', t('historyBlogPaused'));
+      if (post?.autoUpdatePaused) blogStatus.append(post.blogPaused ? ' · ' : ' ', t('historyPostPaused'));
+      if (post?.revisionId && post.publicationId) {
+        blogLinks.append(link(t('historyVersions'), site.origin + '/admin/history?publication=' + post.publicationId));
+        blogLinks.append(link(t('historyBlog'), site.origin + '/admin/history?batches'));
+      }
       if (post?.readable && postAliasSchema.safeParse(post.alias).success) {
         const url = site.origin + '/blog/' + encodeURIComponent(post.alias);
-        blogPaused = post.autoUpdatePaused;
-        if (blogPaused) blogStatus.append(' · ', t('autoUpdatePaused'));
-        if (post.updatedAt) blogStatus.append(' ', t('reviewAt', { time: new Date(post.updatedAt).toLocaleString() }));
+        if (post.updatedAt) blogStatus.append(blogPaused ? ' · ' : ' ', t('reviewAt', { time: new Date(post.updatedAt).toLocaleString() }));
         blogLinks.prepend(link(t('homeReadBlog'), url));
         setLabel(blogAction, t('reviewOne'));
         const id = post.publicationId;
         if (post.revisionId && id) {
           rows.set(id, { kind: 'post', publicationId: id, revisionId: post.revisionId, url, name: t('reviewPublic'),
-            access: post.alias, count: 1, position: 0 });
+            access: post.alias, historyPaused: blogPaused, count: 1, position: 0 });
+          const revision = post.revisionId;
+          if (post.autoUpdatePaused) blogLinks.append(action(t('historyResumePost'), () => review([id], revision)));
           blogAction.onclick = () => review([id]);
         } else blogAction.onclick = actions.updateBlog;
       }
@@ -335,8 +359,9 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       if (!available() || request !== blogGeneration) return;
       incomplete = true;
       blogStatus.textContent = actions.error(reason);
-      blogLinks.append(action(t('refreshRecords'), () => void readBlog()));
+      blogLinks.append(action(t('refreshRecords'), () => void refresh()));
     }
+    readingBlog = false;
     risk();
   }
 

@@ -274,9 +274,9 @@ export default class SiyuanPublish extends Plugin {
       if (state.paused) { this.indicate(target.id, this.t('reviewPaused')); return; }
       const auto = await this.automaticFor(target, site, device);
       if (!auto || request !== this.indicatorRequest) return;
-      const page = await site.destinations(device, target.id);
-      const names = page.shares.filter(item => auto.shares.has(item.publicationId)).map(item => item.remark || item.rootTitle);
-      if (auto.blog) names.push(this.t('reviewPublic'));
+      const [page, post] = await Promise.all([site.destinations(device, target.id), auto.blog && site.getPostState(device, target.id)]);
+      const names = page.shares.filter(item => !item.historyPaused && auto.shares.has(item.publicationId)).map(item => item.remark || item.rootTitle);
+      if (post !== false && !post?.blogPaused && !post?.autoUpdatePaused) names.push(this.t('reviewPublic'));
       if (request === this.indicatorRequest) this.indicate(target.id, page.next ? this.t('reviewRiskPartial') :
         names.length ? this.t('reviewAutomatic', { names: names.join('、') }) : this.t('reviewFixed'));
     } catch { /* 离线或旧站不把上篇文档的自动配置留给当前文档。 */ }
@@ -1016,7 +1016,7 @@ export default class SiyuanPublish extends Plugin {
         offset = start;
         list.textContent = '';
         category.hidden = search.hidden = limited;
-        for (const record of records) list.append(this.recordRow(record, { site, device, reload: () => void load(start, true) }));
+        for (const record of records) list.append(this.recordRow(record, { site, device, history: !limited, reload: () => void load(start, true) }));
         list.scrollTop = scroll;
         pages.append(pager((key, args) => this.t(key, args), start, 20, hasMore, next => void load(next)));
         status.textContent = limited ? this.t('publishedOld') : !records.length
@@ -1033,7 +1033,7 @@ export default class SiyuanPublish extends Plugin {
   }
 
   /** 单条记录只暴露当前状态允许的动作，避免对已撤销项再次执行撤下。 */
-  private recordRow(record: PublishRecord, action: { site: PublishSite; device: Device; reload: () => void }): HTMLElement {
+  private recordRow(record: PublishRecord, action: { site: PublishSite; device: Device; history: boolean; reload: () => void }): HTMLElement {
     const { site, device, reload } = action;
     const statusKeys: Record<PublishRecord['status'], MessageKey> = {
       active: 'recordStatusActive', expired: 'recordStatusExpired',
@@ -1095,6 +1095,9 @@ export default class SiyuanPublish extends Plugin {
       add('updateContent', () => this.switchDialog(() => void this.publishTree(
         { kind: 'doc', id: record.documentId, notebookId: record.notebookId }, 'update', true)));
       add('withdrawPost', () => void this.withdrawPublishedPost(record, site, device, reload));
+    }
+    if (action.history && record.status !== 'burned') {
+      add('historyVersions', () => this.openSitePage(site.origin, '/admin/history?publication=' + record.publicationId));
     }
     row.append(head, buttons);
     return row;
@@ -2223,16 +2226,18 @@ export default class SiyuanPublish extends Plugin {
     const refreshPostState = async (): Promise<void> => {
       const { origin, device } = this.session.current;
       if (!target || !device || !origin) { if (alive()) autoUpdateRow.hidden = true; return; }
-      // 站点暂停说明这一篇为什么停更；后台状态说明目录为什么整体没上线，两种原因不同时成立。
+      // 历史暂停和后台错误可以同时存在，只有单篇暂停才能在这里解除。
       const background = await this.backgroundStatusText({ kind: 'doc', id: target.id, notebookId: target.notebookId });
       try {
         const state = await new PublishSite(origin, this.transport).getPostState(device, target.id);
         if (!alive()) return;
         const paused = state?.autoUpdatePaused === true;
-        autoUpdateRow.hidden = !paused && !background;
-        autoUpdateText.textContent = paused ? this.t('autoUpdatePaused') : background ?? '';
+        resumeAutoUpdate.hidden = !paused;
+        autoUpdateRow.hidden = !paused && !state?.blogPaused && !background;
+        autoUpdateText.textContent = [paused && this.t('historyPostPaused'), state?.blogPaused && this.t('historyBlogPaused'), background].filter(Boolean).join(' · ');
       } catch {
         if (!alive()) return;
+        resumeAutoUpdate.hidden = true;
         autoUpdateRow.hidden = !background;
         autoUpdateText.textContent = background ?? '';
       }
@@ -2909,7 +2914,14 @@ export default class SiyuanPublish extends Plugin {
       const { origin, device } = this.session.current;
       if (!target || !device || !origin) return;
       say(this.t('resumingAutoUpdate'));
-      await new PublishSite(origin, this.transport).resumeAutoUpdate(device, target.id);
+      const site = new PublishSite(origin, this.transport);
+      const state = await site.getPostState(device, target.id);
+      if (!state?.autoUpdatePaused || !alive()) return refreshPostState();
+      if (state.revisionId) {
+        this.switchDialog(() => this.openHome(target));
+        return;
+      }
+      await site.resumeAutoUpdate(device, target.id);
       if (alive()) { autoUpdateRow.hidden = true; say(this.t('autoUpdateResumed')); }
     });
     get<HTMLButtonElement>('[data-copy]').onclick = async () => {

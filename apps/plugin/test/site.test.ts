@@ -343,6 +343,17 @@ it('预览请求失败时保留服务端错误或网络错误', async () => {
   await expect(site.previewBatch(device, manifest)).rejects.toMatchObject({ code: 'UNREACHABLE' });
 });
 
+it('解除单篇历史暂停需要匹配刚核对的版本，整个博客的暂停独立保留', async () => {
+  const state = { documentId: '20261204120000-doc0001', alias: 'post', status: 'active', title: '项目手册',
+    autoUpdatePaused: false, blogPaused: true, readable: true, updatedAt: 10,
+    publicationId: '00000000-0000-4000-8000-000000000002', revisionId: '00000000-0000-4000-8000-000000000003' };
+  const transport = vi.fn<typeof fetch>(async () => Response.json({ code: 0, data: state }));
+  const site = new PublishSite('https://example.test', transport);
+  expect(await site.resumeAutoUpdate(device, state.documentId, state.revisionId)).toMatchObject(state);
+  expect(JSON.parse(String(transport.mock.calls[0]![1]?.body))).toEqual({ revisionId: state.revisionId });
+  await expect(site.resumeAutoUpdate(device, state.documentId, '00000000-0000-4000-8000-000000000004'))
+    .rejects.toMatchObject({ code: 'PROTECTION_STALE' });
+});
 it('读取文章自动更新状态，文档不是文章时返回 null，并可手动恢复', async () => {
   const payload = { documentId: '20261204120000-doc0001', alias: 'post', status: 'active', autoUpdatePaused: true };
   const transport = vi.fn<typeof fetch>()

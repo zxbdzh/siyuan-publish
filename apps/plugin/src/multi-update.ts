@@ -7,7 +7,7 @@ import { SiteError, type Device, type PublishSite } from './site.js';
 import { freezeDocument } from './siyuan-document.js';
 
 export type Destination = { kind: 'share' | 'post'; publicationId: string; revisionId: string;
-  burn?: boolean; name: string; access: string; url: string; count: number; position: number };
+  burn?: boolean; historyPaused?: boolean; name: string; access: string; url: string; count: number; position: number };
 type Batch = PreparedShare & { manifest: PublishManifest };
 export type Reviewed = { destination: Destination; batch: Batch; preview: ReaderReview; confirmedScope: boolean };
 export type UpdateTask = Pick<Destination, 'publicationId' | 'kind'> & { group: string; jobId: string;

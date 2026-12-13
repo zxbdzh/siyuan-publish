@@ -357,10 +357,13 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
   // 默认「可访问」只显示有效分享和在线文章。
   await vi.waitFor(() => expect(list.children).toHaveLength(2));
   expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 2 条');
-  expect(labels(list.children[0]!)).toEqual(['复制链接', '更新内容', '改分享设置', '撤销分享']);
+  expect(labels(list.children[0]!)).toEqual(['复制链接', '更新内容', '改分享设置', '撤销分享', '版本历史']);
   expect(meta(list.children[0]!)).toBe('分享 · 有效 · 仅链接');
-  expect(labels(list.children[1]!)).toEqual(['复制链接', '更新内容', '下线文章']);
+  expect(labels(list.children[1]!)).toEqual(['复制链接', '更新内容', '下线文章', '版本历史']);
   expect(meta(list.children[1]!)).toBe('博客 · 有效');
+
+  list.children[0]!.children[1]!.children.at(-1)!.click();
+  expect(openedLinks.at(-1)?.href).toBe('https://share.example.test/admin/history?publication=00000000-0000-4000-8000-000000000011');
 
   // 标题即链接；剪贴板不可用时可以从打开的页面手动复制。
   expect(list.children[0]!.children[0]!.children[0]!.href)
@@ -379,9 +382,9 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
   await vi.waitFor(() => expect(list.children).toHaveLength(3));
   expect(dialog.element.querySelector('[data-records-status]').textContent).toBe('共 3 条');
   expect(list.children.map(meta)).toEqual(['分享 · 已过期 · 仅链接', '分享 · 已撤销 · 仅链接', '博客 · 已下线']);
-  expect(labels(list.children[0]!)).toEqual(['复制链接', '改分享设置']);
-  expect(labels(list.children[1]!)).toEqual(['复制链接', '恢复分享']);
-  expect(labels(list.children[2]!)).toEqual(['复制链接']);
+  expect(labels(list.children[0]!)).toEqual(['复制链接', '改分享设置', '版本历史']);
+  expect(labels(list.children[1]!)).toEqual(['复制链接', '恢复分享', '版本历史']);
+  expect(labels(list.children[2]!)).toEqual(['复制链接', '版本历史']);
 
   // 恢复分享直接调用接口并刷新列表。
   list.children[1]!.children[1]!.children[1]!.click();
