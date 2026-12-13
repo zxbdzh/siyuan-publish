@@ -88,13 +88,14 @@ const host = vi.hoisted(() => {
   return { Element, Dialog, Plugin, dialogs, menuHandlers, petal, getTopBar: () => topBar,
     getActiveEditor: () => activeEditor, setActiveEditor: (value: unknown) => { activeEditor = value; },
     showMessage: vi.fn(), request: vi.fn<typeof fetch>(),
+    frontend: vi.fn(() => 'desktop'),
     readDraft: vi.fn(async (_id: string) => false), setDraft: vi.fn(async (_id: string, _draft: boolean) => undefined),
     exportSelected: vi.fn(), previewShare: vi.fn(), fetchDrafts: vi.fn(async () => new Set<string>()) };
 });
 
 vi.mock('siyuan', () => ({
   Plugin: host.Plugin, Dialog: host.Dialog, showMessage: host.showMessage,
-  getActiveEditor: () => host.getActiveEditor(), getFrontend: () => ['desktop'],
+  getActiveEditor: () => host.getActiveEditor(), getFrontend: host.frontend,
 }));
 vi.mock('../src/siyuan-transport.js', () => ({ createSiyuanTransport: () => host.request }));
 vi.mock('../src/blog-draft.js', () => ({ readDraft: host.readDraft, setDraft: host.setDraft }));
@@ -159,6 +160,7 @@ const callsTo = (path: string) => host.request.mock.calls.filter(([url]) => Stri
 
 beforeEach(() => {
   vi.clearAllMocks();
+  host.frontend.mockReturnValue('desktop');
   host.setActiveEditor(undefined);
   host.dialogs.length = 0;
   me = { ...me, autoPublish: true, epoch: 3 };
@@ -1326,6 +1328,20 @@ it('新建分享仅核对后开放读者预览，密码单独复制且不落入�
   expect(get('#syp-password').value).toBe('');
   expect(JSON.stringify([...storage])).not.toContain('sample-private-pass');
 });
+it.each(['mobile', 'browser-mobile'])('手机端 %s 可以手动分享和发布博客，不引导本机后台更新', async frontend => {
+  host.frontend.mockReturnValue(frontend);
+  const labels: string[] = [];
+  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [target],
+    menu: { addItem: (item: { label: string }) => labels.push(item.label) } } });
+  expect(labels).toContain(zh_CN.publishBlogTree);
+  expect(labels).not.toContain(zh_CN.enableAutoUpdate);
+  const panel = newSharePanel();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').disabled).toBe(false));
+  expect(panel.element.querySelector('[data-share-auto-group]').hidden).toBe(true);
+  panel.element.querySelector('[data-action]').click();
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
 it.each([false, true])('新建分享勾选 %s 只在发布成功后为该链接登记自动更新', async (enabled) => {
   const panel = newSharePanel();
   const stored = [{ origin: 'https://share.example.test', deviceId: device.deviceId,
@@ -1336,8 +1352,12 @@ it.each([false, true])('新建分享勾选 %s 只在发布成功后为该链接�
   expect(panel.element.querySelector('[data-share-auto-row]').hidden).toBe(false);
   expect(checkbox.checked).toBe(false);
   expect(panel.element.querySelector('[data-share-auto-status]').textContent).toBe(zh_CN.shareAutoStateUnknown);
+  expect(panel.element.querySelector('[data-config-help]').hidden).toBe(true);
+  expect(panel.element.querySelector('[data-share-auto-status]').hidden).toBe(true);
   checkbox.checked = enabled;
   (checkbox as unknown as HTMLInputElement).onchange?.(new Event('change'));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-config-help]').hidden).toBe(!enabled));
+  expect(panel.element.querySelector('[data-share-auto-status]').hidden).toBe(!enabled);
   expect(host.petal.get(autoSharesFile)).toEqual(stored);
   panel.element.querySelector('[data-action]').click();
   await vi.waitFor(() => expect(panel.element.querySelector('[data-action]').textContent).toContain('确认'));

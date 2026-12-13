@@ -345,14 +345,16 @@ export default class SiyuanPublish extends Plugin {
       // 「更新博客」与「发布」分开：更新只上线新增和修改，清单外旧文章留待作者确认撤下。
       event.detail.menu.addItem({ label: this.t('updateBlog'), icon: 'iconRefresh',
         click: () => void this.publishTree(target, 'update') });
-      let autoItem: HTMLElement | undefined;
-      event.detail.menu.addItem({ label: this.t('enableAutoUpdate'), icon: 'iconClock',
-        bind: (element: HTMLElement) => { autoItem = element; },
-        click: () => void this.toggleAutoUpdate(target) });
-      void this.readAutoUpdate(target).then((enabled) => {
-        const label = autoItem?.querySelector('.b3-menu__label');
-        if (label) label.textContent = this.t(enabled ? 'disableAutoUpdate' : 'enableAutoUpdate');
-      }).catch(() => {});
+      if (!getFrontend().includes('mobile')) {
+        let autoItem: HTMLElement | undefined;
+        event.detail.menu.addItem({ label: this.t('enableAutoUpdate'), icon: 'iconClock',
+          bind: (element: HTMLElement) => { autoItem = element; },
+          click: () => void this.toggleAutoUpdate(target) });
+        void this.readAutoUpdate(target).then((enabled) => {
+          const label = autoItem?.querySelector('.b3-menu__label');
+          if (label) label.textContent = this.t(enabled ? 'disableAutoUpdate' : 'enableAutoUpdate');
+        }).catch(() => {});
+      }
       if (target.kind !== 'doc') return;
       // 思源只在事件同步阶段生成菜单 DOM，草稿状态稍后回填到已绑定的菜单项。
       let draft: boolean | undefined;
@@ -618,7 +620,7 @@ export default class SiyuanPublish extends Plugin {
         const stored = await this.loadData(autoSharesFile);
         if (!alive()) throw new SiteError('AUTH_REQUIRED');
         await this.saveData(autoSharesFile, setAutoShareFlags(stored, entry, { body, follow }));
-      }, setup: (root) => this.bindBackgroundVerification(root, device, site.origin),
+      }, mobile: getFrontend().includes('mobile'), setup: (root) => this.bindBackgroundVerification(root, device, site.origin),
       close: () => { if (this.workflowDialog === settings) this.workflowDialog = undefined; },
       done: (updated, additions) => {
         settings.destroy();
@@ -1763,8 +1765,8 @@ export default class SiyuanPublish extends Plugin {
       const entry = shareAutoEntry();
       const share = selectedShare();
       autoGroup.hidden = true;
-      autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = true;
-      if (!alive()) return;
+      configHelp.hidden = autoShareRow.hidden = autoShareStatus.hidden = copyBackground.hidden = true;
+      if (!alive() || getFrontend().includes('mobile')) return;
       // 内核状态文件是密钥是否可用的唯一依据；只有当前站点+设备的记录才算数。
       const status = await this.loadData(autoShareStatusFile).catch(() => undefined);
       if (!alive() || request !== shareAutoRequest) return;
@@ -1785,7 +1787,8 @@ export default class SiyuanPublish extends Plugin {
       };
       if (creatingShare() && target && this.session.current.device) {
         showGroup();
-        autoShareRow.hidden = autoShareStatus.hidden = false;
+        autoShareRow.hidden = false;
+        autoShareStatus.hidden = !newShareAuto;
         copyBackground.hidden = false;
         autoShare.checked = newShareAuto;
         autoShare.disabled = this.busy;
@@ -1793,7 +1796,7 @@ export default class SiyuanPublish extends Plugin {
         autoShareStatus.textContent = this.t(secretReady ? 'shareAutoStateReady' :
           localResult === 'other-device' || shareStatus.kind === 'other-device' ? 'shareAutoStateOtherDevice' :
           localResult === 'unconfigured' ? 'shareAutoStateUnconfigured' : 'shareAutoStateUnknown');
-        setConfigHelp(!secretReady);
+        if (newShareAuto) setConfigHelp(!secretReady);
         return;
       }
       if (!share) return;
@@ -1832,7 +1835,7 @@ export default class SiyuanPublish extends Plugin {
       if (creatingShare()) {
         // 新建时只记意愿，发布成功并核对返回的链接后才写入授权。
         newShareAuto = autoShare.checked;
-        if (newShareAuto) configHelp.open = true;
+        refreshShareAuto();
         return;
       }
       const entry = shareAutoEntry();

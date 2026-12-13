@@ -13,6 +13,7 @@ export function createWorkflowSettings(share: WorkflowShare, options: {
   readFlags: () => Promise<{ body: boolean; follow: boolean }>;
   writeFlags: (body: boolean, follow: boolean) => Promise<void>;
   setup: (root: HTMLElement) => void;
+  mobile: boolean;
   done: (share: WorkflowShare, additions: string[]) => void; close: () => void; error: (error: unknown) => string;
 }) {
   const { t } = options;
@@ -20,7 +21,7 @@ export function createWorkflowSettings(share: WorkflowShare, options: {
   const dialog = new Dialog({ title: t('homeLinkSettings'), width: 'min(610px, 94vw)', content: `<div class="syp-dialog syp-workflow-settings">
     <p class="syp-document" data-workflow-title></p>
     <label>${t('homeRemark')}<input class="b3-text-field" maxlength="200" data-workflow-remark></label>
-    <section class="syp-section"><label class="syp-check-row"><input type="checkbox" data-workflow-body>${t('homeBodyOnSave')}</label>
+    <section class="syp-section"><label class="syp-check-row" data-workflow-body-row><input type="checkbox" data-workflow-body>${t('homeBodyOnSave')}</label>
     <label class="syp-check-row"><input type="checkbox" data-workflow-follow>${t('homeFollowNew')}</label>
     <p class="syp-record-meta">${t('homeFollowHint')}</p>
     <label data-workflow-scope-row>${t('shareScope')} <select class="b3-select" data-workflow-scope>
@@ -97,7 +98,8 @@ export function createWorkflowSettings(share: WorkflowShare, options: {
   }
   async function refresh() {
     const request = ++generation;
-    exclusions.hidden = get('[data-workflow-scope-row]').hidden = get('[data-workflow-local-row]').hidden = !follow.checked;
+    exclusions.hidden = get('[data-workflow-scope-row]').hidden = !follow.checked;
+    get('[data-workflow-local-row]').hidden = options.mobile || !follow.checked;
     get('[data-workflow-retry]').hidden = true;
     status.textContent = ''; impact.textContent = ''; save.disabled = busy || !flagsLoaded;
     if (!follow.checked) { snapshot = undefined; currentScope = undefined; return; }
@@ -121,8 +123,10 @@ export function createWorkflowSettings(share: WorkflowShare, options: {
   get('[data-workflow-title]').textContent = shareDisplayName(share);
   remark.value = share.remark; follow.checked = share.workflow.enabled; scopeInput.value = share.workflow.scope;
   body.disabled = follow.disabled = local.disabled = save.disabled = true;
-  options.setup(root);
-  void options.readFlags().then((flags) => {
+  // 跟随规则属于整条分享，本机后台配置只由桌面端维护。
+  get('[data-workflow-body-row]').hidden = setup.hidden = options.mobile;
+  if (!options.mobile) options.setup(root);
+  void (options.mobile ? Promise.resolve({ body: false, follow: false }) : options.readFlags()).then((flags) => {
     if (!active()) return;
     body.checked = flags.body; local.checked = flags.follow; flagsLoaded = true;
     body.disabled = follow.disabled = local.disabled = false; void refresh();
@@ -159,7 +163,7 @@ export function createWorkflowSettings(share: WorkflowShare, options: {
         original = { ...original, remark: state.remark, workflow: state.workflow };
       }
       if (!active()) return;
-      await options.writeFlags(localBody, localFollow);
+      if (!options.mobile) await options.writeFlags(localBody, localFollow);
       if (active()) options.done(original, additions);
     } catch (error) { if (active()) status.textContent = options.error(error); }
     finally {
