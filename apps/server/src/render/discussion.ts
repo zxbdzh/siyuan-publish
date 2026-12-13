@@ -83,8 +83,8 @@ export const discussionScript = String.raw`(function(){
         for (const row of data.comments) {
           const item = document.createElement('section'), head = document.createElement('div');
           if (row.isAuthor) head.append(node('strong','作者','author'));
-          else head.append(node('small','访客 · '));
-          head.append(node('b',row.nickname), node('small','　' + new Date(row.createdAt).toLocaleDateString() + (row.seq ? ' · 第 ' + row.seq + ' 版' : '')));
+          else head.append(node('small','访客 · '),node('b',row.nickname));
+          head.append(node('small','　' + new Date(row.createdAt).toLocaleDateString() + (row.seq ? ' · 第 ' + row.seq + ' 版' : '')));
           item.append(head,node('p',row.body));
           if (row.parentId) item.className = 'response'; else roots.set(row.id,item);
           (roots.get(row.parentId) || list).append(item);

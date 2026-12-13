@@ -21,6 +21,8 @@ const host = vi.hoisted(() => {
     removeAttribute(name: string) { if (name === 'disabled') this.disabled = false; }
     // 替身不渲染图标：真实 DOM 的按钮会插入 svg，这里只要调用不抛错。
     insertAdjacentHTML() {}
+    after() {}
+    classList = { toggle() {} };
     href = '';
     clicked = false;
     checked = false;
@@ -38,6 +40,7 @@ const host = vi.hoisted(() => {
     querySelectorAll(selector: string) { return this.all.get(selector) ?? []; }
     setAll(selector: string, items: Element[]) { this.all.set(selector, items); }
     append(...children: Element[]) { this.children.push(...children); }
+    replaceChildren(...children: Element[]) { this.children = children; }
     prepend(...children: Element[]) { this.children.unshift(...children); }
     select() {}
     click() { this.clicked = true; this.onclick?.(); }
@@ -73,7 +76,7 @@ const host = vi.hoisted(() => {
     addCommand() {}
     loadData(name: string) { return Promise.resolve(petal.get(name)); }
     saveData(name: string, data: unknown) { petal.set(name, data); return Promise.resolve(); }
-    eventBus = { on: (name: string, handler: (event: unknown) => void) => { menuHandlers[name] = handler; } };
+    eventBus = { off: (name: string) => { delete menuHandlers[name]; }, on: (name: string, handler: (event: unknown) => void) => { menuHandlers[name] = handler; } };
   }
   // 活动编辑器由各用例注入，首页要据此显示当前文档标题。
   let activeEditor: unknown;
@@ -116,10 +119,11 @@ vi.mock('../src/siyuan-document.js', () => ({
   }),
   exportSelectedShareDocuments: (...args: unknown[]) => host.exportSelected(...args),
   previewShareDocuments: (...args: unknown[]) => host.previewShare(...args),
-  exportDocument: async () => {
+  freezeDocument: async () => {
     onExport?.();
-    return { documentId: '20261204120000-doc0001', notebookId: 'notebook', title: '笔记',
-      hpath: '/笔记', treePath: '/20261204120000-doc0001', html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1760000000000 };
+    return { path: `/${target.id}.sy`, unchanged: async () => true, raw: '{}',
+      blog: { documentId: target.id, notebookId: 'notebook', title: '笔记',
+        hpath: '/笔记', treePath: `/${target.id}`, html: '<p>正文</p>', assets: [], sourceUpdatedAt: 1760000000000 } };
   },
 }));
 
@@ -150,6 +154,7 @@ const callsTo = (path: string) => host.request.mock.calls.filter(([url]) => Stri
 
 beforeEach(() => {
   vi.clearAllMocks();
+  host.setActiveEditor(undefined);
   host.dialogs.length = 0;
   me = { ...me, autoPublish: true, epoch: 3 };
   preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
@@ -289,10 +294,9 @@ it('草稿状态读取失败后可从菜单重试', async () => {
 
 it('发布状态中心只显示本机可核实的信息', async () => {
   host.getTopBar()!.callback();
-  const home = host.dialogs.at(-1)!;
-  home.homeButtons().find((button) => button.dataset.homeAction === 'status')!.click();
   const panel = host.dialogs.at(-1)!;
-  expect(panel.options.title).toBe('发布状态');
+  expect(panel.options.title).toBe(zh_CN.reviewCenter);
+  expect(callsTo('/api/device/management')).toHaveLength(0);
   await vi.waitFor(() => expect(panel.element.querySelector('[data-status-job]').textContent).toBe(zh_CN.statusNoJob));
   expect(panel.element.querySelector('[data-status-device]').textContent).toBe(zh_CN.statusDeviceBound);
   await vi.waitFor(() => expect(panel.element.querySelector('[data-status-share]').textContent).toBe(zh_CN.statusAutoUnknown));
@@ -302,40 +306,22 @@ it('发布状态中心只显示本机可核实的信息', async () => {
     .toBe(zh_CN.statusHealthFail));
 });
 
-it('顶栏缺文档时提示先打开，博客导航仍可从设置进入', async () => {
+it('未打开文档时顶栏进入发布中心，仍能访问设置和博客导航', async () => {
   expect(host.getTopBar()?.callback).toBeTypeOf('function');
   host.getTopBar()!.callback();
-  let home = host.dialogs.at(-1)!;
-  expect(home.options.title).toBe('发布');
-  expect(home.element.querySelector('[data-home-document]').textContent)
-    .toBe('当前没有打开的文档。');
-  expect(home.homeButtons().map((button) => button.dataset.homeAction)).toEqual(['share', 'blog', 'published', 'status']);
-
-  // 设置是次要入口，不混进首页三个主要动作里。
-  home.element.querySelector('[data-home-settings]')!.click();
+  const home = host.dialogs.at(-1)!;
+  expect(home.options.title).toBe(zh_CN.reviewCenter);
+  expect(home.element.querySelector('[data-center-current]').hidden).toBe(true);
+  expect(home.homeButtons()).toHaveLength(0);
+  home.element.querySelector('[data-center-settings]').click();
   expect(host.dialogs.at(-1)?.options.title).toBe('思源发布站');
   expect(host.dialogs.at(-1)?.options.content).toContain('发布站地址');
   host.dialogs.at(-1)!.element.querySelector('[data-blog-navigation]').click();
   expect(openedLinks.at(-1)?.href).toBe('https://share.example.test/admin/blog-roots');
-  // 关闭设置面板后再回首页，验证首页其余入口。
   host.dialogs.at(-1)!.destroy();
-
   host.getTopBar()!.callback();
-  home = host.dialogs.at(-1)!;
-  home.homeButtons()[0]!.click();
-  expect(home.element.querySelector('[data-home-status]').textContent).toBe('请先打开要发布的文档。');
-  home.destroy();
-
-  host.getTopBar()!.callback();
-  home = host.dialogs.at(-1)!;
-  home.homeButtons()[1]!.click();
-  expect(home.element.querySelector('[data-home-status]').textContent).toBe('请先打开要发布的文档。');
   expect(callsTo('/api/publish/preview')).toHaveLength(0);
-  home.destroy();
-
-  host.getTopBar()!.callback();
-  home = host.dialogs.at(-1)!;
-  home.homeButtons()[2]!.click();
+  host.dialogs.at(-1)!.element.querySelector('[data-status-published]').click();
   expect(host.dialogs.at(-1)?.options.title).toBe('已发布');
   // W6：列表默认只拉「可访问」记录，空列表给出明确的下一步提示。
   await vi.waitFor(() => expect(host.dialogs.at(-1)?.element.querySelector('[data-records-status]').textContent)
@@ -361,7 +347,7 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
     post('00000000-0000-4000-8000-000000000015', 'withdrawn'),
   ];
   host.getTopBar()!.callback();
-  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  host.dialogs.at(-1)!.element.querySelector('[data-status-published]').click();
   const dialog = host.dialogs.at(-1)!;
   const list = dialog.element.querySelector('[data-records]');
   type Row = InstanceType<typeof host.Element>;
@@ -432,7 +418,7 @@ it('快速切回可访问时，较慢的历史请求不会覆盖当前列表', a
     share('00000000-0000-4000-8000-000000000022', 'revoked', 2),
     share('00000000-0000-4000-8000-000000000023', 'revoked', 3)];
   host.getTopBar()!.callback();
-  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  host.dialogs.at(-1)!.element.querySelector('[data-status-published]').click();
   const dialog = host.dialogs.at(-1)!;
   const list = dialog.element.querySelector('[data-records]') as InstanceType<typeof host.Element>;
   const filter = dialog.element.querySelector('[data-records-filter]');
@@ -461,7 +447,7 @@ it('从已发布列表更新博客只导出选中的文章', async () => {
   // 线上误报首发时，单条记录更新仍须走“仅新增和修改”，不能弹首发确认并放开撤下。
   firstPublish = true;
   host.getTopBar()!.callback();
-  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  host.dialogs.at(-1)!.element.querySelector('[data-status-published]').click();
   const list = host.dialogs.at(-1)!.element.querySelector('[data-records]') as InstanceType<typeof host.Element>;
   await vi.waitFor(() => expect(list.children).toHaveLength(1));
   list.children[0]!.children[1]!.children[1]!.click();
@@ -484,7 +470,7 @@ it('从分享记录更新只认所选链接，不替换成同文档的其他分�
   documentShares = [{ revisionId: '00000000-0000-4000-8000-000000000099',
     shareUrl: `https://share.example.test/p/${'B'.repeat(22)}`, hasDirectory: false }];
   host.getTopBar()!.callback();
-  host.dialogs.at(-1)!.homeButtons()[2]!.click();
+  host.dialogs.at(-1)!.element.querySelector('[data-status-published]').click();
   const records = host.dialogs.at(-1)!.element.querySelector('[data-records]') as InstanceType<typeof host.Element>;
   await vi.waitFor(() => expect(records.children).toHaveLength(1));
   records.children[0]!.children[1]!.children[1]!.click();
@@ -501,7 +487,7 @@ it('打开文档时首页显示标题，分享入口带入该文档', () => {
   host.getTopBar()!.callback();
   const home = host.dialogs.at(-1)!;
   expect(home.element.querySelector('[data-home-document]').textContent).toBe('当前文档：笔记');
-  home.homeButtons()[0]!.click();
+  home.homeButtons().find(button => button.dataset.homeAction === 'share')!.click();
   expect(host.dialogs.at(-1)?.options.title).toBe('思源发布站');
   expect(host.dialogs.at(-1)?.element.querySelector('[data-title]').textContent).toBe('笔记');
   host.setActiveEditor(undefined);
@@ -595,8 +581,9 @@ it('确认前保持忙碌并阻止重复发布，逐组展示标题，确认后�
   await plugin.publishTree(target);
   expect(callsTo('/api/device/me')).toHaveLength(2);
   const dialog = host.dialogs[0]!;
-  const sections = dialog.nodes.get('[data-preview]')!.children;
-  expect(sections.map((section) => section.children[0]!.textContent)).toEqual(['新增 1 篇', '修改 1 篇', '撤下 1 篇', '不变 0 篇']);
+  const [summary, ...sections] = dialog.nodes.get('[data-preview]')!.children;
+  expect(summary!.textContent).toContain('扫描 1');
+  expect(sections.map((section) => section.children[0]!.textContent)).toEqual(['新增 1 篇', '修改 1 篇', '撤下 1 篇']);
   expect(sections.slice(0, 3).map((section) => section.children[1]!.children[0]!.textContent))
     .toEqual(['<新标题>', '旧标题 → <新标题>（正文、附件或文章信息有变化）', '<新标题>']);
   dialog.click('[data-confirm]');
@@ -653,7 +640,7 @@ it('手动设备首发列出发布项和跳过原因，取消后重试才上传�
   ];
   const start = async (dialogCount: number) => {
     const item = host.dialogs[dialogCount - 1]!;
-    const sections = item.nodes.get('[data-preview]')!.children;
+    const sections = item.nodes.get('[data-preview]')!.children.slice(1);
     return sections.map((section) => section.children[1]!.children.map(({ textContent }) => textContent));
   };
   const canceled = plugin.publishTree(target);

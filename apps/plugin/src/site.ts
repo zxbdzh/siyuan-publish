@@ -733,12 +733,13 @@ export class PublishSite {
       ...(data && { 'content-type': 'application/json' }) }, ...(data && { body: JSON.stringify(data) }) });
   }
 
-  async comments(token: string, filter: { status: string; publicationId?: string; documentId?: string }, offset: number) {
+  async comments(token: string, filter: { status: string; focus?: string; publicationId?: string; documentId?: string }, offset: number) {
     const query = new URLSearchParams({ ...filter, offset: String(offset) });
-    const { comments, hasMore } = await this.manage(token, '/api/management/comments?' + query);
+    const { comments, hasMore, offset: start } = await this.manage(token, '/api/management/comments?' + query);
     const parsed = managedComment.array().max(20).safeParse(comments);
     if (!parsed.success || typeof hasMore !== 'boolean') throw new SiteError('INVALID_RESPONSE');
-    return { comments: parsed.data, hasMore };
+    if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0) throw new SiteError('INVALID_RESPONSE');
+    return { comments: parsed.data, hasMore, offset: start };
   }
 
   async commentPages(token: string, query: string, offset: number) {

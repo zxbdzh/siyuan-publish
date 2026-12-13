@@ -11,6 +11,7 @@ import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
 import { renderTasks } from './review-panel.js';
+import { manage, showInbox, showStatistics, type Inbox } from './management.js';
 import { updateHomeShare } from './home-share-update.js';
 import { createWorkflowSettings } from './share-workflow-settings.js';
 import { verifyLocalBackground } from './background-verify.js';
@@ -316,6 +317,7 @@ export default class SiyuanPublish extends Plugin {
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
       this.openHome(documentTarget(context?.protyle ?? getActiveEditor()?.protyle, this.t('currentDocument')));
     } });
+    this.addCommand({ langKey: 'reviewCenter', langText: this.t('reviewCenter'), callback: () => void this.openStatus() });
     // 旧版本的自动更新开关存在浏览器本机，升级后搬到内核读取的目录清单。
     void this.migrateAutoUpdate();
     // 文档树右键是博客日常入口；事件可能由思源多次触发，回调必须可重入。
@@ -529,15 +531,18 @@ export default class SiyuanPublish extends Plugin {
     this.openHome(documentTarget(getActiveEditor()?.protyle, this.t('currentDocument')));
   }
 
-  private openHome(target?: DocumentTarget, retry: string[] = []) {
+  private openHome(target?: DocumentTarget, retry: string[] = [], back?: Inbox) {
     if (!target) { void this.openStatus(); return; }
     const lifecycle = new AbortController();
     if (this.dialog) return;
-    const dialog = new Dialog({ title: this.t('publishHome'), content: documentHomeMarkup((key, params) => this.t(key, params)), width: 'min(740px, 94vw)',
+    const returnLink = back ? `<button type="button" class="b3-button b3-button--text syp-comment-back" data-return-comment>← ${this.t('centerBack')}</button>` : '';
+    const dialog = new Dialog({ title: this.t('publishHome'), content: returnLink + documentHomeMarkup((key, params) => this.t(key, params)), width: 'min(740px, 94vw)',
       // 思源可能延后回调；旧首页关闭不能清除刚打开的分享面板。
       destroyCallback: () => { lifecycle.abort(); if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
+    if (back) root.querySelector<HTMLButtonElement>('[data-return-comment]')!.onclick =
+      () => this.switchDialog(() => void this.openStatus(back));
     root.querySelector<HTMLElement>('[data-home-document]')!.textContent = target
       ? this.t('currentDocumentWithTitle', { title: target.title })
       : this.t('noCurrentDocument');
@@ -692,18 +697,24 @@ export default class SiyuanPublish extends Plugin {
    * 发布状态中心：只展示当前站点和设备能核实的信息。
    * 不把站点内容记录当任务历史，也不为无法确认的状态编造最近成功时间。
    */
-  private async openStatus() {
+  private async openStatus(back?: Inbox) {
     if (this.dialog) return;
     const { origin, device, jobId } = this.session.current;
-    const dialog = new Dialog({ title: this.t('reviewCenter'), width: 'min(920px, 94vw)', content: `<div class="syp-dialog syp-status-center">
+    const inbox: Inbox = back ?? { status: 'pending', offset: 0 };
+    const tabs = { tasks: 'centerTasks', comments: 'centerFeedback', stats: 'centerStats', site: 'centerDevice' } as const;
+    const dialog = new Dialog({ title: this.t('reviewCenter'), width: 'min(1000px, 94vw)', content: `<div class="syp-dialog syp-status-center">
+      <nav class="syp-center-nav" aria-label="${this.t('reviewCenter')}">
+        ${Object.entries(tabs).map(([key, label]) => `<button type="button" class="b3-button b3-button--text" data-center-tab="${key}">${this.t(label)}</button>`).join('')}
+        <button class="b3-button b3-button--text" data-status-published type="button">${this.t('published')}</button>
+        <button class="b3-button b3-button--text" data-center-blog>${this.t('manageBlogNavigation')}</button>
+      </nav>
+      <div class="syp-center-section" data-center-tasks>
       <div class="syp-home-heading"><strong>${this.t('reviewRecent')}</strong>
         <button type="button" class="b3-button b3-button--outline" data-reload-tasks>${this.t('refreshRecords')}</button></div>
       <div class="syp-task-list" data-recent-tasks></div>
-      <div class="syp-record-actions">
-        <button class="b3-button" data-center-current>${this.t('reviewClosed')}</button>
-        <button class="b3-button b3-button--text" data-center-blog>${this.t('manageBlogNavigation')}</button>
-        <button class="b3-button b3-button--text" data-center-settings>${this.t('publishSettings')}</button>
+      <div class="syp-record-actions"><button class="b3-button b3-button--outline" data-center-current>${this.t('reviewClosed')}</button></div>
       </div>
+      <div class="syp-center-section" data-center-device hidden>
       <section class="syp-section">
         <div class="syp-status-line"><span>${this.t('statusSite')}</span><span data-status-site></span></div>
         <div class="syp-status-line"><span>${this.t('statusHealth')}</span><span data-status-health role="status"></span></div>
@@ -714,8 +725,13 @@ export default class SiyuanPublish extends Plugin {
         <div class="syp-status-line"><span>${this.t('statusBlogAuto')}</span><span data-status-blog role="status"></span></div>
         <div class="syp-status-line"><span>${this.t('statusShareAuto')}</span><span data-status-share role="status"></span></div>
       </section>
+        <div class="syp-record-actions">
+          <button class="b3-button b3-button--outline" data-center-devices>${this.t('centerGo')}</button>
+          <button class="b3-button b3-button--outline" data-center-settings>${this.t('publishSettings')}</button>
+        </div>
+      </div>
+      <div class="syp-center-section" data-center-managed hidden></div>
       <div class="syp-actions">
-        <button class="b3-button b3-button--text" data-status-published type="button">${buttonIcon('iconFiles')}${this.t('published')}</button>
         <button class="b3-button b3-button--outline" data-status-close type="button">${buttonIcon('iconClose')}${this.t('close')}</button>
       </div>
     </div>`, destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
@@ -735,6 +751,31 @@ export default class SiyuanPublish extends Plugin {
     current.onclick = () => this.switchDialog(() => this.openHome(here));
     root.querySelector<HTMLButtonElement>('[data-center-settings]')!.onclick = () => this.switchDialog(() => this.open());
     root.querySelector<HTMLButtonElement>('[data-center-blog]')!.onclick = () => this.openBlogNavigation();
+    const devices = () => origin ? this.openSitePage(origin, '/admin/devices') : showMessage(this.t('saveSiteAddressFirst'));
+    root.querySelector<HTMLButtonElement>('[data-center-devices]')!.onclick = devices;
+    const managed = root.querySelector<HTMLElement>('[data-center-managed]')!;
+    const buttons = root.querySelectorAll<HTMLButtonElement>('[data-center-tab]');
+    let generation = 0;
+    const select = (tab: keyof typeof tabs) => {
+      const current = ++generation;
+      for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.centerTab === tab));
+      root.querySelector<HTMLElement>('[data-center-tasks]')!.hidden = tab !== 'tasks';
+      root.querySelector<HTMLElement>('[data-center-device]')!.hidden = tab !== 'site';
+      managed.hidden = tab === 'tasks' || tab === 'site';
+      managed.textContent = '';
+      if (tab === 'tasks' || tab === 'site') return;
+      if (!origin || !device) { managed.textContent = this.t('bindDeviceFirst'); return; }
+      // 只在进入对应分区时核对单项授权，切走后不让迟到的响应重新显示管理数据。
+      manage(managed, tab, {
+        site: new PublishSite(origin, this.transport), device, session: this.session, devices,
+        active: () => alive() && current === generation && this.session.current.device === device,
+        t: (key, args) => this.t(key, args), error: err => this.errorText(err), confirm: msg => this.confirmAction(msg),
+        open: id => this.openExternal(`siyuan://blocks/${id}`),
+        review: (target, id, from) => this.switchDialog(() => this.openHome(target, [id], from)),
+      }, panel => tab === 'comments' ? showInbox(panel, inbox) : showStatistics(panel));
+    };
+    for (const button of buttons) button.onclick = () => select(button.dataset.centerTab as keyof typeof tabs);
+    select(back ? 'comments' : 'tasks');
     const tasks = root.querySelector<HTMLElement>('[data-recent-tasks]')!;
     const reload = root.querySelector<HTMLButtonElement>('[data-reload-tasks]')!;
     if (device && origin) {
@@ -1320,6 +1361,7 @@ export default class SiyuanPublish extends Plugin {
       const batchTarget = { ...root, ...(alias ? { alias } : {}), ...(single ? { single: true } : {}) };
       const config = globalThis.window?.siyuan?.config as { system?: { kernelVersion?: string }; export?: unknown; lang?: string };
       const plan = await reviewBlogTree({ docs, order, target: batchTarget, device, site, storage: localStorage,
+        onPreview: () => enterStage('blogStagePreview'),
         update: mode === 'update', epoch: beforeExport.epoch, transport: this.transport, untitled: this.t('untitledDocument'),
         format: config?.system?.kernelVersion ? JSON.stringify([config.system.kernelVersion, config.export, config.lang]) : '',
         progress: (doc, current, total) => {

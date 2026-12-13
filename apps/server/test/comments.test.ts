@@ -143,6 +143,16 @@ it('作者回复直接通过审核，并挂在顶层评论下', async () => {
   expect(comments).toHaveLength(2);
   const authorReply = comments.find((comment: { isAuthor: boolean }) => comment.isAuthor);
   expect(authorReply).toMatchObject({ parentId: id, nickname: 'author', body: '谢谢留言' });
+  const reader = await app.inject({ url: `/api/comments?publicationId=${publicationId}&reader=1` });
+  expect(reader.json().data.comments.find((c: { isAuthor: boolean }) => c.isAuthor).nickname).toBe('作者');
+
+  const add = db.prepare("INSERT INTO comments (id,publication_id,nickname,body,status,created_at) VALUES (?,?,'读者','较新问题','approved',?)");
+  for (let n = 0; n < 23; n++) add.run(randomUUID(), publicationId, Date.now() + n + 1);
+  const focused = await asAuthor('GET', '/api/management/comments?status=approved&focus=' + id);
+  expect(focused.json().data).toMatchObject({ offset: 20, comments: expect.arrayContaining([expect.objectContaining({ id })]) });
+  await asAuthor('PATCH', '/api/comments/' + id, { status: 'deleted' });
+  expect((await asAuthor('PATCH', '/api/comments/' + id, { status: 'approved' })).statusCode).toBe(404);
+  expect((await asAuthor('GET', '/api/management/comments?status=approved&focus=' + id)).statusCode).toBe(409);
 });
 
 it('蜜罐字段被填写时静默丢弃', async () => {

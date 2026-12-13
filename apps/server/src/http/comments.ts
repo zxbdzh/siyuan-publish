@@ -159,25 +159,40 @@ export function registerCommentRoutes(app: FastifyInstance, db: AppDatabase,
     // 旧的整套留言只在资料集入口另列，不把它们放进某一篇的对话。
     const hasLegacy = !legacy && current.kind === 'share' && current.documentId === page(publicationId)?.documentId &&
       !!listApproved.get(publicationId,null,0);
-    return ok(request, { comments:rows.slice(0,40).map(publicView), hasLegacy, hasMore:rows.length>40 });
+    return ok(request, { comments:rows.slice(0,40).map(row => {
+      const item = publicView(row);
+      // 新阅读页用站点标记作者，不需要下发作者的登录名。
+      if (reader && item.isAuthor) item.nickname = '作者';
+      return item;
+    }), hasLegacy, hasMore:rows.length>40 });
   }
   for (const url of ['/api/comments','/p/:shortId/comments']) {
     app.post(url, { bodyLimit:16_384 }, submit);
     app.get(url, read);
   }
 
-  const filters = z.object({ publicationId:publicationIdSchema.optional(), documentId:documentIdSchema.optional(),
+  const filters = z.object({ focus: z.string().uuid().optional(), publicationId:publicationIdSchema.optional(), documentId:documentIdSchema.optional(),
     status:z.enum(['approved','pending','hidden']).default('pending'), offset }).strict();
   app.get('/api/management/comments', async (request,reply) => {
     if (requireAuthor(request,reply)) return reply;
     const parsed = filters.safeParse(request.query);
     if (!parsed.success) return fail(request,reply,400,'BAD_REQUEST','请检查筛选条件。');
-    const { publicationId,documentId,status,offset } = parsed.data;
-    const rows = db.prepare(`SELECT ${fields} FROM comments c WHERE c.status = ?
-      ${publicationId ? 'AND c.publication_id = ?' : ''} ${documentId ? 'AND c.document_id = ?' : ''}
-      ORDER BY c.created_at DESC,c.id LIMIT 21 OFFSET ?`)
-      .all(status,...[publicationId,documentId].filter(Boolean),offset) as CommentRow[];
-    return ok(request,{ hasMore:rows.length>20, comments:rows.slice(0,20).map(row => {
+    const { publicationId, documentId, status, focus } = parsed.data;
+    const where = `FROM comments c WHERE c.status = ?
+      ${publicationId ? 'AND c.publication_id = ?' : ''} ${documentId ? 'AND c.document_id = ?' : ''}`;
+    const params = [status, ...[publicationId, documentId].filter(Boolean)];
+    let offset = parsed.data.offset;
+    // 审核后或改稿返回时，较新的留言可能把原条目推到别页。按同一排序找回它所在的页。
+    if (focus) {
+      const row = db.prepare(`SELECT created_at AS at ${where} AND c.id = ?`).get(...params, focus) as { at: number } | undefined;
+      if (!row) return stale(request, reply);
+      const before = db.prepare(`SELECT count(*) ${where} AND (c.created_at > ? OR (c.created_at = ? AND c.id < ?))`)
+        .pluck().get(...params, row.at, row.at, focus) as number;
+      offset = Math.floor(before / 20) * 20;
+    }
+    const rows = db.prepare(`SELECT ${fields} ${where} ORDER BY c.created_at DESC,c.id LIMIT 21 OFFSET ?`)
+      .all(...params,offset) as CommentRow[];
+    return ok(request,{ offset, hasMore:rows.length>20, comments:rows.slice(0,20).map(row => {
       const current = page(row.publicationId,row.documentId)!;
       const { alias, burn, ...detail } = current;
       return { ...detail, ...authorView(row), canReply:current.enabled && current.readable && visible(row),
@@ -211,7 +226,7 @@ export function registerCommentRoutes(app: FastifyInstance, db: AppDatabase,
     const input = moderateInput.safeParse(request.body);
     if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请提供有效的审核状态。');
     const comment = findComment.get(request.params.id) as CommentRow | undefined;
-    if (!comment) return fail(request, reply, 404, 'NOT_FOUND', '评论不存在。');
+    if (!comment || comment.status === 'deleted') return fail(request, reply, 404, 'NOT_FOUND', '评论不存在。');
     const now = Date.now();
     moderate.run(input.data.status, input.data.status === 'approved' ? now : null, comment.id);
     const current = page(comment.publicationId,comment.documentId);

@@ -29,6 +29,7 @@ export async function reviewBlogTree(options: {
   docs: BlogTreeRow[]; order: Map<string, number>; target: PostBatchTarget; device: Device; epoch: number;
   site: Pick<PublishSite, 'origin' | 'previewBatch'>; transport: PublishTransport; update: boolean; untitled: string;
   storage: Pick<Storage, 'getItem' | 'setItem'>; format: string; progress: (row: BlogTreeRow, n: number, total: number) => void;
+  onPreview?: () => void;
 }) {
   const { docs, order, target, device, epoch, site, transport, storage, update, format } = options;
   if (docs.length > MAX_POST_DOCUMENTS) throw new SiteError('UPLOAD_TOO_LARGE');
@@ -79,9 +80,11 @@ export async function reviewBlogTree(options: {
     const batch = await preparePostBatch(sources, target, device);
     const documents = new Map(batch.manifest.documents.map(doc => [doc.documentId, doc]));
     // 预览始终按完整范围比对；缓存行没有 HTML 文件，绝不塞进真正上传的清单。
+    options.onPreview?.();
     const preview = await site.previewBatch(device, { target: batch.manifest.target,
       documents: docs.map(row => documents.get(row.id) ?? cached.get(row.id)!) }, { noWithdraw: update, metadata: true });
-    if (preview.epoch !== epoch) throw new SiteError('EPOCH_STALE');
+    // 接管会使先前设备的摘要失效。整批已导出时由调用方再次核对最新轮次并要求确认。
+    if (preview.epoch !== epoch && cached.size) throw new SiteError('EPOCH_STALE');
     return { preview, batch, sources };
   }
   let plan = await compare();
