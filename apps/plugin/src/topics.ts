@@ -1,6 +1,6 @@
 import type { TopicDraft, TopicTarget } from '@siyuan-publish/shared';
-import { pager, toggle, type Panel } from './management.js';
-import { action, element } from './review-panel.js';
+import { pager, type Panel } from './management.js';
+import { action, element, toggle, fitPreview } from './review-panel.js';
 import type { PublishSite } from './site.js';
 
 type Index = Awaited<ReturnType<PublishSite['topics']>>;
@@ -225,11 +225,7 @@ export function showTopics(panel: Panel, mobile: boolean) {
         toggle(t('topicPhone'),narrow, () => { narrow=true; display(); }),
         toggle(t('topicWide'),!narrow, () => { narrow=false; display(); }));
       frame.title = t(home ? 'topicHome' : 'topicPage');
-      const width = narrow ? 390 : 1100;
-      const zoom = Math.min(1, container.clientWidth / width);
-      frame.style.width = width + 'px';
-      frame.style.zoom = String(zoom);
-      frame.style.height = Math.floor(container.clientHeight / zoom) + 'px';
+      fitPreview(frame, narrow);
       // 使用同一份站点布局，禁止脚本、外部资源、跳转和统计。解析模板不会主动请求其中的图片。
       const template = element('template');
       template.innerHTML = home ? result.home : result.page;

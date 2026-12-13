@@ -274,10 +274,11 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 .syp-dialog .syp-review-option input { flex: none; width: 17px; height: 17px; accent-color: var(--b3-theme-primary); }
 .syp-review-option:has(:checked) strong { color: var(--b3-theme-primary); }
 .syp-review-label { display: grid; gap: 3px; }
-.syp-review-item { padding-block: 12px; display: grid; gap: 7px; min-width: 0; }
+.syp-review-item { padding-block: 12px; grid-template-columns: minmax(0, 1fr); display: grid; gap: 7px; min-width: 0; }
 .syp-review-item details { min-width: 0; }
 .syp-review-item summary { background: var(--b3-theme-surface); padding: 9px; }
-.syp-review-frame { width: 100%; height: min(38vh, 320px); border: none; display: block; }
+.syp-review-item .syp-review-viewport { height: min(40dvh, 360px); }
+.syp-review-tools .syp-center-tools { margin-inline-start: auto; }
 .syp-review-result { font-weight: 500; color: var(--b3-theme-primary); }
 .syp-review-result:empty { display: none; }
 .syp-review-footer { position: sticky; bottom: -20px; background: var(--b3-theme-background); padding: 10px 0; }
@@ -287,7 +288,7 @@ label.syp-check-row > input[type=checkbox] { display: inline-block; width: auto;
 }
 .syp-center-nav { display: grid; gap: 3px; border-inline-end: 1px solid var(--b3-border-color); padding-inline-end: 12px; }
 .syp-center-nav .b3-button { justify-content: start; text-align: start; white-space: normal; }
-.syp-status-center [aria-pressed=true] { color: var(--b3-theme-primary); background: var(--b3-theme-primary-lightest, var(--b3-theme-surface)); font-weight: 600; }
+:is(.syp-status-center,.syp-review-tools) [aria-pressed=true] { color: var(--b3-theme-primary); background: var(--b3-theme-primary-lightest, var(--b3-theme-surface)); font-weight: 600; }
 .syp-status-center > .syp-actions { grid-column: 1 / -1; }
 .syp-center-section, .syp-center-view, .syp-center-content, .syp-center-detail {
   display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); align-content: start;

@@ -1,6 +1,6 @@
 import type { ManagementScope } from '@siyuan-publish/shared';
 import type { DocumentTarget, Translate } from './document-home.js';
-import { element, action } from './review-panel.js';
+import { element, action, toggle } from './review-panel.js';
 import type { DeviceSession } from './session.js';
 import { SiteError, type Device, type PublishSite } from './site.js';
 
@@ -89,12 +89,6 @@ export function pager(t: Translate, offset: number, size: number, more: boolean,
   if (offset) pages.append(action(t('centerPrev'), () => go(Math.max(0, offset - size))));
   if (more) pages.append(action(t('centerNext'), () => go(offset + size)));
   return pages;
-}
-
-export function toggle(text: string, on: boolean, click: () => void) {
-  const button = action(text, click);
-  button.setAttribute('aria-pressed', String(on));
-  return button;
 }
 
 export function showInbox(panel: Panel, state: Inbox) {

@@ -208,7 +208,8 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     const { publicationId, rootDocumentId, memberCount, position, memberUpdatedAt } = share;
     const name = shareDisplayName(share);
     const access = t(share.visibility === 'public' ? 'shareVisibilityPublic' : share.visibility === 'link' ? 'shareVisibilityLink' : 'shareVisibilityPassword');
-    const url = share.shareUrl + (target.id === rootDocumentId ? '' : '?doc=' + target.id);
+    // 资料集首篇也带 doc，明确指定篇目时不应被当成从首页续读。
+    const url = memberCount > 1 ? share.shareUrl + '?doc=' + encodeURIComponent(target.id) : share.shareUrl;
     const row = element('li', 'syp-home-link');
     row.dataset.publicationId = publicationId;
     const heading = element('div', 'syp-home-heading');
@@ -248,7 +249,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       } catch (reason) { tell(actions.error(reason)); }
       finally { updating = false; }
     }
-    const copy = action(t('copyLink'), () => actions.copy(url));
+    const copy = action(t(memberCount > 1 ? 'copyArticleLink' : 'copyLink'), () => actions.copy(url));
     const update = action(t('reviewOne'), () => void publish(false));
     update.dataset.updateOne = '';
     const directLink = rootDocumentId === target.id;
@@ -257,6 +258,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       if (!details.open || details.childElementCount > 1) return;
       const tools = element('div', 'syp-record-actions');
       tools.append(directLink ? update : copy);
+      if (memberCount > 1) tools.append(action(t('copyCollectionLink'), () => actions.copy(share.shareUrl)));
       if (!old) tools.append(link(t('historyVersions'), site.origin + '/admin/history?publication=' + publicationId));
       details.append(tools);
       try {

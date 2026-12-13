@@ -74,6 +74,9 @@ export function* walkBlogTree(nodes: readonly BlogNode[]): Generator<BlogNode> {
   }
 }
 
+export function publicTagFilter(rules: readonly string[]) {
+  return (name: string) => rules.some(rule => rule.endsWith('/*') ? name.startsWith(rule.slice(0, -1)) : name === rule);
+}
 export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string[]) {
   const listRoots = db.prepare(`SELECT id, notebook_id AS notebookId, path, nav_name AS navName
     FROM blog_roots WHERE enabled = 1 ORDER BY sort_order, created_at, id`);
@@ -102,8 +105,7 @@ export function createBlogDiscovery(db: AppDatabase, publicTags: readonly string
     WHERE pt.publication_id = ? ORDER BY t.name`);
   const listPageTags = db.prepare(`SELECT pt.publication_id AS publicationId, t.name FROM post_tags pt
     JOIN tags t ON t.id = pt.tag_id WHERE pt.publication_id IN (SELECT value FROM json_each(?)) ORDER BY t.name`);
-  const isPublicTag = (name: string) => publicTags.some((rule) =>
-    rule.endsWith('/*') ? name.startsWith(rule.slice(0, -1)) : name === rule);
+  const isPublicTag = publicTagFilter(publicTags);
   const coveredBy = (entry: BlogEntry, root: BlogRoot) => isCoveredByBlogRoots({ notebookId: entry.notebookId,
     // 旧版只有标题路径，无法确认子树归属；整本笔记本和根文档自身仍可确认。
     path: entry.treePath ?? `/${entry.documentId}`,

@@ -212,7 +212,13 @@ it('读者预览只允许指定设备确认这一处，设置、动态范围或�
   const response = await preview();
   expect(response.statusCode).toBe(200);
   expect(response.headers['cache-control']).toBe('no-store');
-  expect(response.json().data).toMatchObject({ expanded: true, html: childV2.toString(), previousHtml: childV1.toString() });
+  const { html, previousHtml, layoutCss, expanded } = response.json().data;
+  expect(expanded).toBe(true);
+  expect(html).toContain(childV2.toString());
+  expect(previousHtml).toContain(childV1.toString());
+  expect(previousHtml).toContain('class="article-wrap share-reading"');
+  expect(html + previousHtml).not.toMatch(/<script|\/api\/visits|data-progress=|\?share=|根文档正文/);
+  expect(layoutCss).toContain('.reader-share-page');
   const { signature, expiresAt } = response.json().data;
   const confirmed = { ...manifest, protocol: 7 as const, review: { signature, expiresAt, confirmedScope: true } };
   expect((await upload({ ...confirmed, review: { signature, expiresAt, confirmedScope: false } }, parts)).json().code).toBe('DYNAMIC_SCOPE_EXPANDED');

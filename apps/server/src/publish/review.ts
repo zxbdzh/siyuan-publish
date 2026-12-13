@@ -18,7 +18,7 @@ export function reviewPublication(db: AppDatabase, manifest: PublishManifest, ex
       doc.dynamicScope === undefined || checkAvSnapshotScopes([doc])) return;
   let policy: unknown;
   let expanded: boolean;
-  let current: { title: string; html: string; summary: string | null };
+  let current: { title: string; html: string; summary: string | null; collection?: number; publicationId?: string };
   if (input.kind === 'share') {
     if (input.shareChange?.action !== 'replace' || checkShareChange(db, input.deviceId, epoch, manifest, Date.now())) return;
     const row = db.prepare(`SELECT s.short_id, s.visibility, s.password_hash, s.expires_at, s.burn_after_read,
@@ -28,15 +28,17 @@ export function reviewPublication(db: AppDatabase, manifest: PublishManifest, ex
       WHERE s.publication_id = ?`).get(input.baseRevisionId, doc.documentId, input.shareChange.publicationId);
     if (!row) return;
     policy = row;
-    current = db.prepare(`SELECT COALESCE(sd.title, r.title) AS title, COALESCE(sd.html, r.html) AS html, r.summary
-      FROM revisions r LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = ?
-      WHERE r.id = ?`).get(doc.documentId, input.baseRevisionId) as typeof current;
+    current = db.prepare(`SELECT COALESCE(sd.title, r.title) AS title, COALESCE(sd.html, r.html) AS html,
+        CASE WHEN p.document_id = ? THEN r.summary END AS summary, r.share_directory_count AS collection
+      FROM revisions r JOIN publications p ON p.id = r.publication_id
+      LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = ?
+      WHERE r.id = ?`).get(doc.documentId, doc.documentId, input.baseRevisionId) as typeof current;
     expanded = Boolean(checkShareDynamicScopes(db, input.baseRevisionId, [doc]));
   } else {
     // 手动更新不得顺带移动目录、换别名或恢复下线文章。
-    const row = db.prepare(`SELECT po.publication_id, po.alias, po.discoverable, po.indexable, po.auto_update_paused,
+    const row = db.prepare(`SELECT po.publication_id AS publicationId, po.alias, po.discoverable, po.indexable, po.auto_update_paused,
       COALESCE(po.notebook_id, d.notebook_id) AS notebookId, po.tree_path AS treePath, po.hpath, po.sibling_order,
-      r.title_image, r.dynamic_scope_json, r.title, r.html, r.summary ${liveBlogPost}
+      r.title_image, r.dynamic_scope_json, r.title, r.html, COALESCE(NULLIF(TRIM(r.summary), ''), r.auto_summary, r.title) AS summary ${liveBlogPost}
       AND p.document_id = ? AND r.id = ? AND r.has_body = 1`).get(doc.documentId, input.baseRevisionId) as
       (typeof current & { treePath: string | null; notebookId: string }) | undefined;
     if (!row || row.notebookId !== input.target.notebookId || doc.treePath !== undefined) return;

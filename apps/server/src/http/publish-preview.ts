@@ -11,6 +11,8 @@ import { protectionVersion } from '../publish/document-protection.js';
 import { renderDynamicSnapshots } from '../publish/dynamic-snapshots.js';
 import { rewriteDocumentLinks } from '../publish/html-link-rewriter.js';
 import { prepareArticleHtml } from '../render/article-body.js';
+import { previewLayout } from '../render/article-page.js';
+import { publicTagFilter } from '../publish/blog-discovery.js';
 import { blogBodyMetadata } from '../publish/blog-metadata.js';
 import type { AppDatabase } from '../db.js';
 import { computePostDiff } from '../publish/post-diff.js';
@@ -32,6 +34,9 @@ function ok(request: FastifyRequest, data: unknown) {
  */
 export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string, publicTags: readonly string[] = []): void {
   const currentEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
+  const visibleTag = publicTagFilter(publicTags);
+  const currentTags = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
+    WHERE pt.publication_id = ? ORDER BY t.name`).pluck();
   // 与上传接口的 withdraw 同义：0 表示这次提交不会撤下缺席文章，也不恢复已下线文章。
   const withdrawSchema = z.enum(['0', '1']).optional();
 
@@ -58,13 +63,15 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
       const blog = manifest.kind === 'post';
       const metadata = blog ? blogBodyMetadata(cleaned) : undefined;
       if (metadata && !metadata.hasBody) return fail(request, reply, 400, 'INVALID_MANIFEST', '不能用空白目录替换文章。');
-      const tags = blog ? [...new Set(doc.tags.map(tag => tag.trim()))].filter(name => publicTags.some(rule =>
-        rule.endsWith('/*') ? name.startsWith(rule.slice(0, -1)) : name === rule)) : [];
       const { signature, expiresAt, expanded, current } = review;
-      return ok(request, { signature, expiresAt, expanded, html: prepareArticleHtml(cleaned).html,
-        title: doc.title, summary: doc.summary ?? metadata?.autoSummary ?? '', tags,
-        previousTitle: current.title, previousHtml: prepareArticleHtml(current.html).html,
-        previousSummary: current.summary ?? '', bodyChanged: current.html !== cleaned });
+      const tags = blog ? [...new Set(doc.tags.map(tag => tag.trim()).filter(visibleTag))].sort() : [];
+      const previousTags = current.publicationId ? (currentTags.all(current.publicationId) as string[]).filter(visibleTag) : [];
+      const layout = previewLayout(blog, (current.collection ?? 0) > 1);
+      return ok(request, { signature, expiresAt, expanded, layoutCss: layout.layoutCss,
+        title: doc.title, html: layout.render(doc.title, prepareArticleHtml(cleaned)),
+        summary: blog ? doc.summary?.trim() || metadata?.autoSummary || doc.title : doc.summary ?? '', tags,
+        previousTitle: current.title, previousHtml: layout.render(current.title, prepareArticleHtml(current.html)),
+        previousTags, previousSummary: current.summary ?? '', bodyChanged: current.html !== cleaned });
     } catch {
       return fail(request, reply, 400, 'INVALID_MANIFEST', '无法生成可核对的预览。');
     }

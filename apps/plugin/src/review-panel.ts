@@ -18,15 +18,31 @@ export function action(text: string, click: () => void, primary = false) {
   return node;
 }
 
+export function toggle(text: string, on: boolean, click: () => void) {
+  const button = action(text, click);
+  button.setAttribute('aria-pressed', String(on));
+  return button;
+}
+
 export function taskText(task: UpdateTask, t: Translate, error: (reason: unknown) => string) {
   if (task.state === 'failed') return t('reviewFailed', { error: error(new SiteError(task.error ?? 'EXPORT_FAILED')) });
   return t(({ done: 'reviewSaved', unchanged: 'reviewSame', sending: 'reviewSending', pending: 'reviewPending' } as const)[task.state]);
 }
 
+// 使用目标窗口的真实布局宽度，缩放已排好的页面。切换宽度不会重复请求正文或附件。
+export function fitPreview(frame: HTMLIFrameElement, narrow: boolean) {
+  const container = frame.parentElement;
+  if (!container?.clientWidth || !container.clientHeight) return;
+  const width = narrow ? 390 : 1100;
+  const zoom = Math.min(1, container.clientWidth / width);
+  frame.style.width = width + 'px';
+  frame.style.zoom = String(zoom);
+  frame.style.height = Math.floor(container.clientHeight / zoom) + 'px';
+}
 // Chromium 会拦截跨来源的本机 Blob。只给带附件的框保留来源，脚本、跳转和外部请求仍禁用。
-function frame(title: string, html: string, files: Map<string, string>, missing: string,
+function frame(title: string, html: string, files: Map<string, string>, missing: string, blog: boolean, css: string | undefined,
   readImage?: (hash: string) => Promise<string | undefined>) {
-  const output = element('iframe', 'syp-review-frame');
+  const output = element('iframe', 'syp-review-frame syp-topic-preview');
   output.title = title;
   output.referrerPolicy = 'no-referrer';
   const template = element('template');
@@ -55,11 +71,16 @@ function frame(title: string, html: string, files: Map<string, string>, missing:
       else image.replaceWith(missing);
     }
   };
+  const page = blog ? 'blog-page blog-article-page' : 'reader-page reader-share-page';
+  // 样式只能留在当前 style 内；离线预览用浏览器自身的 MathML，不重复显示 KaTeX 的两份公式。
+  const style = css?.replaceAll('<', '\\3c ') ?? 'body{font:15px/1.8 system-ui;margin:16px}';
   output.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-    <style>html{color-scheme:light dark}body{font:15px/1.8 system-ui;overflow-wrap:anywhere;margin:16px}
-    img{max-width:100%}a{pointer-events:none}pre{overflow:auto}td,th{border:1px solid #8886;padding:.3em}table{border-collapse:collapse}</style></head>
-    <body><main inert>${template.innerHTML}</main></body></html>`;
+    <style>${style}
+    body{overflow-wrap:anywhere}img{max-width:100%}a{pointer-events:none}pre{overflow:auto}
+    .katex-html,.share-directory:empty{display:none}*{animation:none!important}
+    @media(max-width:760px){.share-side{display:none}}</style></head>
+    <body inert class="${css ? page : ''}">${template.innerHTML}</body></html>`;
   return output;
 }
 
@@ -82,7 +103,11 @@ export function showReview(view: HTMLElement, options: {
   const footer = element('div', 'syp-actions syp-review-footer');
   view.replaceChildren(heading, note, list, message, footer);
   const urls: string[] = [];
-  const release = () => urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+  let sizes: ResizeObserver | undefined;
+  const release = () => {
+    sizes?.disconnect();
+    urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+  };
   options.signal.addEventListener('abort', release, { once: true });
   const current = () => active() && !options.signal.aborted && view.contains(list);
   const showSelection = () => {
@@ -135,7 +160,23 @@ export function showReview(view: HTMLElement, options: {
       const failed = new Set<string>();
       list.replaceChildren();
       const saved = plan.frozen.share.sourceUpdatedAt;
-      if (saved) list.append(element('p', 'syp-record-meta', t('reviewDate', { time: new Date(saved).toLocaleString() })));
+      const toolbar = element('div', 'syp-home-heading syp-review-tools');
+      if (saved) toolbar.append(element('span', 'syp-record-meta', t('reviewDate', { time: new Date(saved).toLocaleString() })));
+      let narrow = view.clientWidth < 600;
+      const fit = () => list.querySelectorAll<HTMLIFrameElement>('.syp-review-frame').forEach(node => fitPreview(node, narrow));
+      const phone = toggle(t('topicPhone'), narrow, () => resize(true));
+      const wide = toggle(t('topicWide'), !narrow, () => resize(false));
+      function resize(small: boolean) {
+        narrow = small;
+        phone.setAttribute('aria-pressed', String(small));
+        wide.setAttribute('aria-pressed', String(!small));
+        fit();
+      }
+      const switches = element('div', 'syp-center-tools');
+      switches.append(phone, wide);
+      toolbar.append(switches);
+      if (plan.items.length) list.append(toolbar);
+      sizes = new ResizeObserver(fit);
       for (const [id, failure] of plan.failures) {
         const d = selected.find(entry => entry.publicationId === id)!;
         list.append(element('p', 'syp-home-feedback', d.name + ' · ' + error(failure)));
@@ -176,11 +217,15 @@ export function showReview(view: HTMLElement, options: {
           const label = t(before ? 'reviewBefore' : 'reviewAfter');
           details.append(element('summary', '', label + ' · ' + (before ? p.previousTitle : p.title)));
           details.open = !before && plan.items.length === 1;
-          const metadata = before ? p.previousSummary : [p.summary, p.tags.join(' · ')].filter(Boolean).join(' / ');
+          const metadata = [before ? p.previousSummary : p.summary, (before ? p.previousTags : p.tags)?.join(' · ')].filter(Boolean).join(' / ');
           if (metadata) details.append(element('p', 'syp-record-meta', metadata));
           const mount = () => {
             if (details.open && !details.querySelector('iframe')) {
-              details.append(frame(label, before ? p.previousHtml : p.html, files, t('reviewImageMissing'), before ? readImage : undefined));
+              const viewport = element('div', 'syp-topic-viewport syp-review-viewport');
+              viewport.append(frame(label, before ? p.previousHtml : p.html, files, t('reviewImageMissing'),
+                d.kind === 'post', p.layoutCss, before ? readImage : undefined));
+              details.append(viewport);
+              sizes?.observe(viewport);
             }
           };
           details.ontoggle = mount;

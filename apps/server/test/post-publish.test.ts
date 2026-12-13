@@ -258,7 +258,7 @@ it('专题草稿、连读与分享推荐按当前可见文章解析，失效时�
   expect((await post('/' + id + '/hide', { version: version + 1 })).statusCode).toBe(401);
 });
 it('核对博客本篇后改别名会拦截旧确认，重新预览只更新本篇并保留其余文章', async () => {
-  const initial = docs.map((doc, i) => ({ ...doc, treePath: '/' + docs.slice(0, i + 1).map(item => item.id).join('/'), siblingOrder: 0 }));
+  const initial = docs.map((doc, i) => ({ ...doc, tags: ['笔记/旅行', '内部'], treePath: '/' + docs.slice(0, i + 1).map(item => item.id).join('/'), siblingOrder: 0 }));
   await publish(initial);
   const original = revisionIds(rootId);
   const draft = { ...docs[1]!, text: '核对后的内容', tags: ['公开', '不展示'] };
@@ -271,6 +271,13 @@ it('核对博客本篇后改别名会拦截旧确认，重新预览只更新本�
       payload: { manifest: job, html: html(draft.text).toString() } });
     expect(result.statusCode).toBe(200);
     const { signature, expiresAt, tags } = result.json().data;
+    const { html: next, previousHtml, previousTags, previousSummary, summary } = result.json().data;
+    expect(previousTags).toEqual(['笔记/旅行']);
+    expect(previousSummary).toBe('第一章正文');
+    expect(summary).toBe(draft.text);
+    expect(next).toContain('class="blog-article-body"');
+    expect(previousHtml).toContain('第一章正文');
+    expect(next + previousHtml).not.toMatch(/<script|data-progress=|\/api\/visits|内部/);
     expect(tags).toEqual(['公开']);
     return { ...job, protocol: 7 as const, review: { signature, expiresAt, confirmedScope: false } };
   };

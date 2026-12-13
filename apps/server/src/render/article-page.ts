@@ -872,14 +872,9 @@ function socialMeta(options: ArticlePageOptions, meta: ArticleMeta): string[] {
   return tags.filter(Boolean);
 }
 
-/** 分享页与博客文章页共用的阅读外壳。 */
-export function renderArticlePage(options: ArticlePageOptions): string {
+// 核对页和读者页共用标题合并、目录与正文布局。这里只拼内容，不附加脚本、站点导航和外部资源。
+function pageContent(options: Omit<ArticlePageOptions, 'manifest' | 'theme' | 'darkTheme' | 'nonce'>) {
   const title = escapeHtml(options.title);
-  const features = options.features ?? { math: false, code: false, mermaid: false };
-  const vendor = options.manifest.vendor;
-  const katex = features.math ? vendor.katex : undefined;
-  const highlight = features.code ? vendor.highlight : undefined;
-  const mermaid = features.mermaid ? vendor.mermaid : undefined;
   // 文章页把正文包进单列容器，宽屏下目录才能作为独立的 grid 副列（D53）。
   const blog = options.blog;
   const article = blog?.section === 'article';
@@ -893,6 +888,64 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   // 只在当前阅读正文挂载工具，预览与受限状态页不写阅读记录。
   const controls = (sharePage || article || blog?.section === 'home') && options.trackVisits !== false;
   const hasImages = Boolean(options.html && /<img\b/i.test(options.html));
+  const unavailable = options.html === null && options.listing === undefined && !options.shareUnlock;
+  const trackVisits = (options.trackVisits ?? true) && !unavailable;
+  const discussion = options.discussion && (article || sharePage) && trackVisits
+    ? discussionPanel({ ...options.discussion, publicationId: escapeHtml(options.discussion.publicationId),
+      ...(options.discussion.documentId ? { documentId: escapeHtml(options.discussion.documentId) } : {}) }) : '';
+  const body = options.html === null ? '' : articleBody(merged?.html ?? options.html);
+  const articleContent = options.html === null ? '' : hasImages
+    ? article ? `<div class="blog-article-body" data-lightbox-scope>${body}</div>` : `<div data-lightbox-scope>${body}</div>`
+    : article ? `<div class="blog-article-body">${body}</div>` : body;
+  const main = unavailable
+    ? `<main class="unavailable" aria-labelledby="unavailable-title">
+  <section class="unavailable-panel">
+    <h1 class="article-title" id="unavailable-title">${title}</h1>
+    <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
+    <a class="unavailable-home" href="${options.homeHref ?? '/'}">${escapeHtml(options.homeLabel ?? '返回首页')}</a>
+  </section>
+</main>`
+    : options.shareUnlock ? `<main class="share-unlock" aria-labelledby="share-unlock-title">
+  <h1 id="share-unlock-title">${title}</h1>${options.shareUnlock}
+</main>`
+    : options.shareDirectory ? `<main class="article-wrap share-reading">
+  <article>${titleHeading}${articleContent}
+  ${options.afterArticle ?? ''}${discussion}</article>
+  <div class="share-side">${toc}${options.shareDirectory}</div>
+</main>`
+    : sharePage && toc ? `<main class="article-wrap share-reading">
+  <article>${titleHeading}${articleContent}
+  ${options.afterArticle ?? ''}${discussion}</article>
+  <div class="share-side">${toc}</div>
+</main>`
+    : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
+  ${blog ? blogHeader(blog, titleHeading) : titleHeading}
+  ${toc}
+  ${blog ? (article ? articleContent : body) : articleContent}
+  ${options.listing ?? ''}
+  ${options.afterArticle ?? ''}${discussion}
+</main>`;
+  return { main, title, blog, article, hasBody: !!merged, toc, sharePage, controls, hasImages, unavailable, trackVisits, discussion };
+}
+
+export function previewLayout(blog: boolean, collection: boolean) {
+  // 新旧稿只传一份样式。资料集仅保留侧栏位置，不把其他成员的标题和分享凭据带进核对页。
+  const layoutCss = siteStyles + readerStyles + readingStyles(false) + (blog ? '' : shareReaderStyles) + shareTableStyles;
+  const render = (title: string, body: { html: string; headings: ArticleHeading[] }) =>
+    pageContent({ title, html: body.html, headings: body.headings, trackVisits: false,
+      ...(blog ? { blog: { section: 'article' } } : { sharePage: true,
+        ...(collection ? { shareDirectory: '<nav class="share-directory"></nav>' } : {}) }) }).main;
+  return { render, layoutCss };
+}
+
+/** 分享页与博客文章页共用的阅读外壳。 */
+export function renderArticlePage(options: ArticlePageOptions): string {
+  const { main, title, blog, article, hasBody, toc, sharePage, controls, hasImages, unavailable, trackVisits, discussion } = pageContent(options);
+  const features = options.features ?? { math: false, code: false, mermaid: false };
+  const vendor = options.manifest.vendor;
+  const katex = features.math ? vendor.katex : undefined;
+  const highlight = features.code ? vendor.highlight : undefined;
+  const mermaid = features.mermaid ? vendor.mermaid : undefined;
   const copyTools = (article || sharePage) && options.html && options.html.includes('code-block');
 
   const head = [
@@ -907,12 +960,6 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     // 让浏览器和阅读器能自动发现站点订阅源。
     '<link rel="alternate" type="application/rss+xml" title="RSS" href="/feed.xml">',
   ].filter(Boolean).join('\n');
-
-  const unavailable = options.html === null && options.listing === undefined && !options.shareUnlock;
-  const trackVisits = (options.trackVisits ?? true) && !unavailable;
-  const discussion = options.discussion && (article || sharePage) && trackVisits
-    ? discussionPanel({ ...options.discussion, publicationId: escapeHtml(options.discussion.publicationId),
-      ...(options.discussion.documentId ? { documentId: escapeHtml(options.discussion.documentId) } : {}) }) : '';
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
   // 代码与图表库可能超过 1 MB，靠近视口才异步加载，不阻塞正文与阅读工具。
@@ -957,38 +1004,6 @@ export function renderArticlePage(options: ArticlePageOptions): string {
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : escapeHtml(options.homeLabel ?? '返回首页')}</a>${toggle}</header>`;
 
-  const body = options.html === null ? '' : articleBody(merged?.html ?? options.html);
-  const articleContent = options.html === null ? '' : hasImages
-    ? article ? `<div class="blog-article-body" data-lightbox-scope>${body}</div>` : `<div data-lightbox-scope>${body}</div>`
-    : article ? `<div class="blog-article-body">${body}</div>` : body;
-  const main = unavailable
-    ? `<main class="unavailable" aria-labelledby="unavailable-title">
-  <section class="unavailable-panel">
-    <h1 class="article-title" id="unavailable-title">${title}</h1>
-    <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
-    <a class="unavailable-home" href="${options.homeHref ?? '/'}">${escapeHtml(options.homeLabel ?? '返回首页')}</a>
-  </section>
-</main>`
-    : options.shareUnlock ? `<main class="share-unlock" aria-labelledby="share-unlock-title">
-  <h1 id="share-unlock-title">${title}</h1>${options.shareUnlock}
-</main>`
-    : options.shareDirectory ? `<main class="article-wrap share-reading">
-  <article>${titleHeading}${articleContent}
-  ${options.afterArticle ?? ''}${discussion}</article>
-  <div class="share-side">${toc}${options.shareDirectory}</div>
-</main>`
-    : sharePage && toc ? `<main class="article-wrap share-reading">
-  <article>${titleHeading}${articleContent}
-  ${options.afterArticle ?? ''}${discussion}</article>
-  <div class="share-side">${toc}</div>
-</main>`
-    : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
-  ${blog ? blogHeader(blog, titleHeading) : titleHeading}
-  ${toc}
-  ${blog ? (article ? articleContent : body) : articleContent}
-  ${options.listing ?? ''}
-  ${options.afterArticle ?? ''}${discussion}
-</main>`;
 
   // 附加样式是 Neo 预置 class 的选择器入口，必须在首屏 HTML 上就存在，避免闪一下默认主题。
   const extraClass = options.manifest.extraCss ? ' class="neo-palette-retroconsole neo-mode-light"' : '';
@@ -1002,7 +1017,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <title>${title}</title>
 <link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32">
 ${head}
-<style nonce="${options.nonce}">${siteStyles}${controls ? readerStyles : ''}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles : ''}${sharePage || article ? shareTableStyles : ''}${discussion ? discussionStyles : ''}${options.extraStyle ?? ''}</style>
+<style nonce="${options.nonce}">${siteStyles}${controls ? readerStyles : ''}${hasBody ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles : ''}${sharePage || article ? shareTableStyles : ''}${discussion ? discussionStyles : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 <noscript><style nonce="${options.nonce}">[data-theme-toggle], [data-settings] { display: none !important; }</style></noscript>
 </head>

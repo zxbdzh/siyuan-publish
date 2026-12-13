@@ -381,6 +381,7 @@ export const readerReviewSchema = z.object({
   signature: sha256HexSchema, expiresAt: z.number().int().positive().safe(), expanded: z.boolean(),
   title: z.string(), html: z.string(), tags: z.array(z.string()), summary: z.string(),
   previousTitle: z.string(), previousHtml: z.string(), previousSummary: z.string(), bodyChanged: z.boolean(),
+  previousTags: z.array(z.string()).optional(), layoutCss: z.string().max(256 * 1024).optional(),
 });
 export type ReaderReview = z.infer<typeof readerReviewSchema>;
 
