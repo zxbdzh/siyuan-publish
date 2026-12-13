@@ -47,7 +47,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
-  const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.seq, r.digest,
+  const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.seq, r.digest, p.comments_enabled AS commentsEnabled,
     r.title_image AS titleImage, po.indexable ${liveBlogPost} AND po.alias = ? AND ${readableBlogPost} AND r.has_body = 1`);
   // 题头图随本篇附件上传，按版本资源表换成站内不可变地址。
   const findAssetHash = db.prepare('SELECT asset_hash FROM revision_assets WHERE revision_id = ? AND logical_path = ?');
@@ -253,7 +253,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   });
   app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
-    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; revisionId: string; seq: number;
+    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; revisionId: string; seq: number; commentsEnabled: number;
       title: string; html: string; digest: string; indexable: number; titleImage: string | null } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
@@ -337,6 +337,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
         })
       : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
+      ...(post.commentsEnabled ? { discussion: { publicationId:post.publicationId, seq:post.seq, email:!!page.commentEmail } } : {}),
       headings: body.headings,
       ...(current ? { readingInfo: `<div data-reading data-mode="blog" data-progress="blog" data-doc="${escapeHtml(post.publicationId)}" data-seq="${post.seq}" data-content-seq="${post.seq}"></div>` } : {}),
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}),

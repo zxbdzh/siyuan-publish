@@ -113,9 +113,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       authorEmail: options.config.authorEmail,
       onError: (error) => app.log.warn({ err: error }, '评论通知发送失败') })
     : undefined;
-  registerCommentRoutes(app, options.db, authorAuth, {
-    ...(emailCrypto ? { emailCrypto } : {}), ...(notifier ? { notifier } : {}),
-  });
   // 分享域名未配置时沿用站点主地址；测试可直接构造 Config 而无需补齐该字段。
   const shareUrl = options.config.shareUrl ?? options.config.siteUrl;
   // 未配置 BACKUP_KEY 时备份不可用，但站点其他功能照常（D93、D125）。
@@ -189,10 +186,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     codeTheme: options.config.codeTheme ?? 'github',
     codeDarkTheme: options.config.codeDarkTheme ?? 'base16/dracula',
     siteName: options.config.siteName,
+    commentEmail: !!notifier,
   };
   const readableShare = registerShareRoutes(app, options.db, options.config.dataDir, authorAuth, page, options.config,
     // 分域时分享页的「返回首页」指向博客主域；单域名时保持相对路径。
     options.config.siteUrl ? new URL('/', options.config.siteUrl).href : '/');
+  registerCommentRoutes(app, options.db, authorAuth, readableShare, {
+    ...(emailCrypto ? { emailCrypto } : {}), ...(notifier ? { notifier } : {}),
+  });
   registerVisitRoutes(app, options.db, authorAuth, readableShare, {
     retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl, shareUrl,
   });

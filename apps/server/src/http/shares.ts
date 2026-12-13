@@ -50,6 +50,7 @@ export type PageContext = {
   darkTheme: string;
   codeTheme: string;
   codeDarkTheme: string;
+  commentEmail?: boolean;
   siteName?: string | undefined;
 };
 
@@ -269,6 +270,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       ...(meta ? { meta } : {}),
       ...(collection ? { shareDirectory: collection.shareDirectory, beforeTitle: collection.breadcrumb, afterArticle: collection.footer } : {}),
       readingInfo: info,
+      ...(share.commentsEnabled && !share.burnAfterRead ? { discussion: {
+        publicationId: share.publicationId, documentId: id, seq: memberSeq, email: !!page.commentEmail,
+      } } : {}),
     }));
   });
 

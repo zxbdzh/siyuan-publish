@@ -7,6 +7,7 @@ import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
 import { hashToken, randomToken } from '../src/http/auth-tokens.js';
+import { hashSharePassword } from '../src/http/publish-upload.js';
 import type { MailMessage } from '../src/notifications/mailer.js';
 
 const origin = 'https://publish.example.test';
@@ -68,7 +69,7 @@ beforeEach(async () => {
     setupToken: 'fixture-setup', githubLogin: 'author',
   } })).statusCode).toBe(303);
   await seedPost();
-  // 作者会话：评论审核接口只认 GitHub 登录会话。
+  // 网页写操作仍须同时提供作者会话和本站来源。
   db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '1001', 'author', ?)")
     .run(Date.now());
   session = randomToken();
@@ -83,6 +84,7 @@ afterEach(async () => {
 });
 
 it('默认关闭评论，访客提交和读取都不可见', async () => {
+  expect((await app.inject({url:'/blog/comment-post'})).body).not.toContain('id="discussion"');
   expect((await submit()).statusCode).toBe(404);
   expect((await app.inject({ url: `/api/comments?publicationId=${publicationId}` })).statusCode).toBe(404);
 });
@@ -90,6 +92,10 @@ it('默认关闭评论，访客提交和读取都不可见', async () => {
 it('待审核评论只有作者可见，通过后才公开', async () => {
   expect((await asAuthor('PATCH', '/api/comments/settings', { publicationId, enabled: true })).statusCode).toBe(200);
   const created = await submit();
+  const article = (await app.inject({ url:'/blog/comment-post' })).body;
+  expect(article).toContain('id="discussion"');
+  expect(article).toContain('通知邮箱');
+  expect(article).not.toContain('第一条留言');
   expect(created.statusCode).toBe(201);
   expect(created.json().data.status).toBe('pending');
 
@@ -99,6 +105,8 @@ it('待审核评论只有作者可见，通过后才公开', async () => {
   const authorList = await asAuthor('GET', `/api/comments?publicationId=${publicationId}`);
   const pending = authorList.json().data.comments;
   expect(pending).toHaveLength(1);
+  const asReader = await asAuthor('GET','/api/comments?publicationId='+publicationId+'&reader=1');
+  expect(asReader.json().data.comments).toEqual([]);
   expect(pending[0]).toMatchObject({ nickname: '访客', body: '第一条留言', status: 'pending', isAuthor: false });
 
   expect((await asAuthor('PATCH', `/api/comments/${pending[0].id}`, { status: 'approved' })).statusCode).toBe(200);
@@ -166,9 +174,125 @@ it('链接分享可以评论，撤销后不再接受新评论', async () => {
     .run(sharePublication, 'abcdefghijklmnopqrstuv', now);
 
   await asAuthor('PATCH', '/api/comments/settings', { publicationId: sharePublication, enabled: true });
-  expect((await submit({ publicationId: sharePublication })).statusCode).toBe(201);
-  db.prepare('UPDATE shares SET revoked_at = ? WHERE publication_id = ?').run(now, sharePublication);
   expect((await submit({ publicationId: sharePublication })).statusCode).toBe(404);
+  const shareSubmit = () => app.inject({ method: 'POST', url: '/p/abcdefghijklmnopqrstuv/comments',
+    payload: { publicationId: sharePublication, nickname: '读者', body: '正文问题' } });
+  expect((await shareSubmit()).statusCode).toBe(201);
+  const legacy = randomUUID();
+  db.prepare("INSERT INTO comments (id,publication_id,nickname,body,status,created_at) VALUES (?,?,'访客','旧资料集留言','approved',?)")
+    .run(legacy,sharePublication,now);
+  const url = '/p/abcdefghijklmnopqrstuv/comments?publicationId='+sharePublication;
+  expect((await app.inject({url})).json().data).toMatchObject({comments:[],hasLegacy:true});
+  expect((await app.inject({url:url+'&legacy=1'})).json().data.comments).toMatchObject([{id:legacy}]);
+  expect((await app.inject({url:'/api/comments?publicationId='+sharePublication})).statusCode).toBe(404);
+  const other = randomUUID(), revision = randomUUID();
+  db.prepare("INSERT INTO publications (id,kind,document_id,current_revision_id,created_at,updated_at,comments_enabled) VALUES (?,'share',?,?,?,?,1)")
+    .run(other,'20261203120000-shar001',revision,now,now);
+  db.prepare("INSERT INTO revisions (id,publication_id,seq,title,html,digest,created_at,state) VALUES (?,?,1,'分享','正文',?,?,'active')")
+    .run(revision,other,'a'.repeat(64),now);
+  db.prepare("INSERT INTO shares (publication_id,short_id,visibility,created_at) VALUES (?,?,'link',?)")
+    .run(other,'b'.repeat(22),now);
+  expect((await app.inject({url:url.replace('abcdefghijklmnopqrstuv','b'.repeat(22))})).statusCode).toBe(404);
+  expect((await app.inject({url:'/p/'+'b'.repeat(22)+'/comments?publicationId='+other})).json().data)
+    .toMatchObject({comments:[],hasLegacy:false});
+  db.prepare('UPDATE shares SET revoked_at = ? WHERE publication_id = ?').run(now, sharePublication);
+  expect((await shareSubmit()).statusCode).toBe(404);
+});
+
+it('密码资料集按篇和版本隔离，移除再加入须确认。旧口令、旧回复和通知都不能暴露正文', async () => {
+  const share = randomUUID(), short = 'z'.repeat(22), root = '20261203120000-shar001', now = Date.now();
+  db.prepare('INSERT INTO documents (id,notebook_id,title,hpath,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+    .run(root, 'book', '资料集', '/', now, now);
+  db.prepare("INSERT INTO publications (id,kind,document_id,created_at,updated_at,comments_enabled) VALUES (?,'share',?,?,?,1)")
+    .run(share,root,now,now);
+  db.prepare("INSERT INTO shares (publication_id,short_id,visibility,password_hash,created_at) VALUES (?,?,'password',?,?)")
+    .run(share,short,await hashSharePassword('sample-password'),now);
+  function publish(seq: number, include: boolean) {
+    const revision = randomUUID();
+    db.prepare("INSERT INTO revisions (id,publication_id,seq,title,html,digest,created_at,state) VALUES (?,?,?,'资料集','正文',?,?,'active')")
+      .run(revision,share,seq, 'c'.repeat(64),now);
+    for (const [position,id] of (include ? [root,documentId] : [root]).entries()) {
+      db.prepare('INSERT INTO share_revision_documents (revision_id,document_id,position,title,tree_path,html,content_seq) VALUES (?,?,?,?,?,?,?)')
+        .run(revision,id,position,position ? '内部手册' : '资料集','/'+id,'正文',position ? seq : 1);
+    }
+    db.prepare('UPDATE publications SET current_revision_id = ? WHERE id = ?').run(revision,share);
+  }
+  publish(1,true);
+  const url = '/p/' + short + '/comments';
+  const unlock = await app.inject({ method:'POST',url:'/p/'+short+'/unlock',
+    headers:{'content-type':'application/x-www-form-urlencoded'},payload:'password=sample-password' });
+  const cookie = String(unlock.headers['set-cookie']).split(';')[0]!;
+  const articleUrl = '/p/'+short+'?doc='+documentId;
+  expect((await app.inject({url:articleUrl})).body).not.toContain('id="discussion"');
+  expect((await app.inject({url:articleUrl,headers:{cookie}})).body).toContain('data-member="'+documentId+'"');
+  const write = (extra = {}, headers = {cookie}) => app.inject({ method:'POST',url,headers,
+    payload:{ publicationId: share, documentId, nickname:'来访者', body:'内部询问', email:'reader@example.test', ...extra } });
+  const list = (id = documentId, headers = {cookie}) => app.inject({
+    url: url + '?publicationId=' + share + '&documentId=' + id, headers,
+  });
+  expect((await write({}, {cookie:''})).statusCode).toBe(404);
+  expect((await write({publicationId})).statusCode).toBe(404);
+  expect((await write({seq:1})).statusCode).toBe(201);
+  expect((await write({seq:1})).statusCode).toBe(201);
+  const inbox = await asAuthor('GET','/api/management/comments?status=pending&publicationId='+share);
+  expect(inbox.json().data.comments).toMatchObject([{documentId,seq:1,title:'内部手册',status:'pending'}]);
+  const id = inbox.json().data.comments[0].id, path='/api/comments/'+id;
+  expect((await asAuthor('POST',path+'/reply',{body:'提前回复'})).statusCode).toBe(409);
+  expect((await asAuthor('PATCH',path,{status:'approved'})).statusCode).toBe(200);
+  expect((await asAuthor('POST',path+'/reply',{body:'内部答复'})).statusCode).toBe(201);
+  expect((await list()).json().data.comments).toHaveLength(2);
+  expect((await list(root)).json().data.comments).toHaveLength(0);
+  expect((await list(documentId,{cookie:''})).statusCode).toBe(404);
+  expect((await write({documentId:root,parentId:id})).statusCode).toBe(400);
+  await asAuthor('PATCH','/api/comments/settings',{publicationId,enabled:true});
+  expect((await submit({parentId:id})).statusCode).toBe(400);
+  expect((await app.inject({url:'/api/comments?publicationId='+publicationId})).body).not.toContain('内部询问');
+  expect(JSON.stringify(sent)).not.toMatch(/来访者|内部|资料集|zzzzzzzz/);
+  expect(sent.some(m=>m.subject.includes('回复'))).toBe(true);
+  publish(2,true);
+  expect((await list()).json().data.comments).toHaveLength(2);
+  expect((await write({seq:1})).statusCode).toBe(409);
+  await asAuthor('PATCH',path,{status:'hidden'});
+  expect((await list()).json().data.comments).toEqual([]);
+  expect((await asAuthor('POST',path+'/reply',{body:'仍要回复'})).statusCode).toBe(409);
+  await asAuthor('PATCH',path,{status:'approved'});
+  publish(3,false);
+  expect((await list()).statusCode).toBe(404);
+  expect((await asAuthor('POST',path+'/restore',{seq:3})).statusCode).toBe(409);
+  publish(4,true);
+  expect((await list()).json().data.comments).toEqual([]);
+  expect((await asAuthor('POST',path+'/restore',{seq:2})).statusCode).toBe(409);
+  expect((await asAuthor('POST',path+'/restore',{seq:4})).statusCode).toBe(200);
+  expect((await list()).json().data.comments).toHaveLength(2);
+  db.prepare("UPDATE shares SET password_hash = 'changed' WHERE publication_id = ?").run(share);
+  expect((await list()).statusCode).toBe(404);
+  expect((await write()).statusCode).toBe(404);
+  db.prepare('UPDATE shares SET burn_after_read = 1 WHERE publication_id = ?').run(share);
+  expect((await asAuthor('PATCH','/api/comments/settings',{publicationId:share,enabled:true})).statusCode).toBe(409);
+});
+
+it('留言权限不包含统计，撤回后拒绝已打开的回复，访客身份不能冒充作者', async () => {
+  const token = randomToken(), device = randomUUID();
+  db.prepare("INSERT INTO devices (id,name,platform,token_hash,authorized_at) VALUES (?,'设备','desktop',?,1)")
+    .run(device,hashToken(randomToken()));
+  db.prepare("INSERT INTO device_permissions VALUES (?,?,'comments',?,1,1)").run(randomUUID(),device,hashToken(token));
+  const headers = { authorization: 'Bearer ' + token };
+  const url = '/api/management/comments?status=pending';
+  expect((await app.inject({url})).statusCode).toBe(401);
+  expect((await app.inject({url:'/api/stats',headers})).statusCode).toBe(401);
+  expect((await app.inject({url:'/api/comments/settings',method:'PATCH',headers,payload:{publicationId,enabled:true}})).statusCode).toBe(200);
+  expect((await submit({nickname:'作者',isAuthor:true})).statusCode).toBe(400);
+  expect((await submit({nickname:'作者'})).statusCode).toBe(201);
+  const row = (await app.inject({url, headers})).json().data.comments[0];
+  expect(row).toMatchObject({isAuthor:false, documentId, seq:1,kind:'post'});
+  expect(row).not.toHaveProperty('emailEnc');
+  await app.inject({url:'/api/comments/'+row.id,method:'PATCH',headers,payload:{status:'approved'}});
+  db.prepare('DELETE FROM device_permissions').run();
+  expect((await app.inject({url,headers})).statusCode).toBe(401);
+  expect((await app.inject({url:'/api/comments/'+row.id+'/reply',method:'POST',headers,payload:{body:'回复'}})).statusCode).toBe(401);
+  expect(db.prepare('SELECT COUNT(*) FROM comments').pluck().get()).toBe(1);
+  db.prepare("UPDATE posts SET status='withdrawn'").run();
+  expect((await app.inject({url:'/api/comments?publicationId='+publicationId})).statusCode).toBe(404);
 });
 
 it('评论邮箱加密保存，待审核和通过后分别通知作者与留言人', async () => {

@@ -55,19 +55,27 @@ export function createCommentNotifier(db: AppDatabase, options: NotifierOptions)
     return options.mailer.send({ to, subject, text }).catch(options.onError);
   };
 
+  const address = db.prepare('SELECT alias FROM posts WHERE publication_id = ?').pluck();
+  // 邮件可能被转发。分享短码和未公开内容都不出站，读者须从原入口重新验证。
+  function entry(id: string) {
+    const alias = address.get(id);
+    return typeof alias === 'string'
+      ? '打开原文 ' + new URL('/blog/' + encodeURIComponent(alias) + '#discussion', options.siteUrl).href
+      : '请从收到的原分享链接打开留言所在篇目。';
+  }
   return {
     pending(comment) {
       const to = options.authorEmail;
       if (!to) return Promise.resolve();
-      return send(to, `新评论待审核：${comment.nickname}`, `${comment.nickname} 留下了新评论：\n\n${comment.body}\n\n站点：${options.siteUrl}`);
+      return send(to, '新评论待审核', '有新留言，请在思源发布中心审核。');
     },
     approved(comment) {
       const to = recipient(comment.emailEnc);
-      return send(to, '你的评论已通过审核', `你在 ${options.siteUrl} 的留言已通过审核。${to ? footer(to) : ''}`);
+      return send(to, '你的评论已通过审核', entry(comment.publicationId) + (to ? footer(to) : ''));
     },
     reply(reply, parent) {
       const to = recipient(parent.emailEnc);
-      return send(to, '作者回复了你的留言', `作者回复了你在 ${options.siteUrl} 的留言：\n\n${reply.body}${to ? footer(to) : ''}`);
+      return send(to, '作者回复了你的留言', entry(reply.publicationId) + (to ? footer(to) : ''));
     },
     unsubscribe(token) {
       const emailHash = options.crypto.verify(token);

@@ -6,6 +6,7 @@ import { articleLightboxScript } from './article-lightbox.js';
 import { shareTableScript, shareTableStyles } from './share-table.js';
 import { shareReaderStyles } from './share-reader.js';
 import { readingControls, readerStyles, readingScript, settingsPanel } from './reading.js';
+import { discussionPanel, discussionScript, discussionStyles, type Discussion } from './discussion.js';
 
 export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
 
@@ -53,6 +54,7 @@ export type ArticlePageOptions = {
   /** 分享页「返回首页」的目标；独立分享域名下指向博客主域，缺省为站内根路径。 */
   homeHref?: string;
   afterArticle?: string;
+  discussion?: Discussion;
   /** 正文标题锚点；博客文章用它生成目录。 */
   headings?: ArticleHeading[];
   /** 首页或目录的站点内容，由服务端模板生成。 */
@@ -888,6 +890,9 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 
   const unavailable = options.html === null && options.listing === undefined && !options.shareUnlock;
   const trackVisits = (options.trackVisits ?? true) && !unavailable;
+  const discussion = options.discussion && (article || sharePage) && trackVisits
+    ? discussionPanel({ ...options.discussion, publicationId: escapeHtml(options.discussion.publicationId),
+      ...(options.discussion.documentId ? { documentId: escapeHtml(options.discussion.documentId) } : {}) }) : '';
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
   // 代码与图表库可能超过 1 MB，靠近视口才异步加载，不阻塞正文与阅读工具。
@@ -921,6 +926,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
     toc ? `<script nonce="${options.nonce}">${tocScript}</script>` : '',
     highlight ? enhance(highlight, '.protyle-action__language', highlightScript) : '',
     mermaid ? enhance(mermaid, '[data-subtype="mermaid"]', mermaidScript) : '',
+    discussion ? `<script nonce="${options.nonce}">${discussionScript}</script>` : '',
     trackVisits ? `<script nonce="${options.nonce}">${visitsScript}</script>` : '',
   ].filter(Boolean).join('\n');
 
@@ -948,12 +954,12 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 </main>`
     : options.shareDirectory ? `<main class="article-wrap share-reading">
   <article>${titleHeading}${articleContent}
-  ${options.afterArticle ?? ''}</article>
+  ${options.afterArticle ?? ''}${discussion}</article>
   <div class="share-side">${toc}${options.shareDirectory}</div>
 </main>`
     : sharePage && toc ? `<main class="article-wrap share-reading">
   <article>${titleHeading}${articleContent}
-  ${options.afterArticle ?? ''}</article>
+  ${options.afterArticle ?? ''}${discussion}</article>
   <div class="share-side">${toc}</div>
 </main>`
     : `<main class="${blog ? 'blog-main' : 'article-wrap'}">
@@ -961,7 +967,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   ${toc}
   ${blog ? (article ? articleContent : body) : articleContent}
   ${options.listing ?? ''}
-  ${options.afterArticle ?? ''}
+  ${options.afterArticle ?? ''}${discussion}
 </main>`;
 
   // 附加样式是 Neo 预置 class 的选择器入口，必须在首屏 HTML 上就存在，避免闪一下默认主题。
@@ -976,7 +982,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <title>${title}</title>
 <link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32">
 ${head}
-<style nonce="${options.nonce}">${siteStyles}${controls ? readerStyles : ''}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles : ''}${sharePage || article ? shareTableStyles : ''}${options.extraStyle ?? ''}</style>
+<style nonce="${options.nonce}">${siteStyles}${controls ? readerStyles : ''}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles : ''}${sharePage || article ? shareTableStyles : ''}${discussion ? discussionStyles : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
 <body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${sharePage ? ' reader-share-page' : ''}`}">

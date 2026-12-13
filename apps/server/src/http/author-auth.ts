@@ -259,5 +259,16 @@ button.addEventListener('click', async () => {
       WHERE g.token_hash = ? AND g.scope = ? AND g.approved_at IS NOT NULL AND d.revoked_at IS NULL`)
       .get(hashToken(token), scope);
   }
-  return { getAuthor, isSiteJsonWrite, hasPermission };
+  function requireManagement(request: FastifyRequest, reply: FastifyReply, scope: ManagementScope) {
+    noStore(reply);
+    // 显式提供了管理凭据时不能借浏览器里残留的作者会话绕过撤权。
+    if (request.headers.authorization) {
+      if (hasPermission(request, scope)) return;
+    } else if (getAuthor(request)) {
+      if (request.method === 'GET' || isSiteJsonWrite(request)) return;
+      return authError(request, reply, 403, 'CSRF_CHECK_FAILED', '请从本站提交。');
+    }
+    return authError(request, reply, 401, 'AUTH_REQUIRED', '请重新核对管理权限。');
+  }
+  return { getAuthor, isSiteJsonWrite, requireManagement };
 }

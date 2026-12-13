@@ -70,6 +70,18 @@ export const documentIdSchema = z
   .string()
   .regex(/^\d{14}-[a-z0-9]{7}$/, '思源文档 ID 格式不正确');
 
+export const managedPublication = z.object({
+  publicationId: z.string().uuid(), title: z.string(), remark: z.string(), kind: z.enum(['post','share']),
+  visibility: z.enum(['public','password','link']), enabled: z.boolean(), readable: z.boolean(),
+});
+export const managedComment = managedPublication.extend({
+  id: z.string().uuid(), parentId: z.string().uuid().nullable(), nickname: z.string(), body: z.string(),
+  status: z.enum(['approved','pending','hidden']), isAuthor: z.boolean(), createdAt: z.number().int(),
+  documentId: documentIdSchema.nullable(), notebookId: z.string(), seq: z.number().int().nullable(),
+  currentSeq: z.number().int().nullable(), needsConfirmation: z.boolean(), canReply: z.boolean(),
+  destination: z.string(), parentBody: z.string().nullable(),
+});
+
 /**
  * 只允许发布清单里的相对路径。
  * 拒绝绝对路径、反斜杠、空段和 `..`，防止插件或中间人借清单做路径穿越。

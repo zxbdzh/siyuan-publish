@@ -135,7 +135,7 @@ export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
 
   app.get('/api/stats', async (request, reply) => {
     reply.header('cache-control', 'no-store');
-    if (!authorAuth.getAuthor(request) && !authorAuth.hasPermission(request, 'stats')) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
+    if (authorAuth.requireManagement(request, reply, 'stats')) return reply;
     const query = z.object({ days: z.coerce.number().int().optional(), publicationId: z.string().uuid().optional(),
       offset: z.coerce.number().int().min(0).max(1_000_000).default(0) }).safeParse(request.query);
     if (!query.success) return fail(request, reply, 400, 'BAD_REQUEST', '请检查天数和发布去向。');
@@ -153,7 +153,7 @@ export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
       LEFT JOIN revisions r ON r.id = p.current_revision_id ORDER BY top.count DESC, top.path`)
       .all(...args, MAX_TOP_PATHS + 1, offset);
     // 旧接口仍列出公共页面路径。设备端只需要按去向的汇总，不返回任意访客提交的原路径。
-    const paths = authorAuth.getAuthor(request) ? db.prepare(`SELECT path, SUM(count) AS count FROM visits_daily
+    const paths = !request.headers.authorization && authorAuth.getAuthor(request) ? db.prepare(`SELECT path, SUM(count) AS count FROM visits_daily
       WHERE ${where} AND path NOT GLOB '@*' AND path NOT LIKE '/p/%'
       GROUP BY path ORDER BY count DESC, path LIMIT ?`).all(...args, MAX_TOP_PATHS) : [];
     const referrers = db.prepare(`SELECT referrer_host AS host, SUM(count) AS count FROM visits_daily
