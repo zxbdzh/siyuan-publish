@@ -1,44 +1,44 @@
 // 分享页宽表横移：样式与脚本都以字符串内联输出，交付方式和 article-scripts.ts 一致。
-// 只作用于 .reader-share-page；博客文章页与历史预览继续用原生滚动条。
+// 两种阅读页共用，历史预览与站点列表仍使用原生滚动条。
 //
 // 结构约定：.table-scroll 本身就是滚动宿主（article-body.ts 已给它 role=region / tabindex=0），
 // 这里只在它后面追加一条细轨，不新增焦点目标，也不接管触屏、滚轮和方向键。
 
 export const shareTableStyles = `
 /* 细轨只在分享页生效：宿主仍负责滚动，只是把系统横条藏起来换成纸墨细轨。 */
-.reader-share-page .table-scroll { box-sizing: border-box; max-inline-size: 100%; }
-.reader-share-page .table-scroll[data-share-table] { scrollbar-width: none; }
-.reader-share-page .table-scroll[data-share-table]::-webkit-scrollbar { width: 0; height: 0; }
+:is(.reader-share-page, .blog-article-page) .table-scroll { box-sizing: border-box; max-inline-size: 100%; }
+:is(.reader-share-page, .blog-article-page) .table-scroll[data-share-table] { scrollbar-width: none; }
+:is(.reader-share-page, .blog-article-page) .table-scroll[data-share-table]::-webkit-scrollbar { width: 0; height: 0; }
 /* 思源编辑器把表格的 contenteditable 壳也设成横向滚动（.table>div:first-child）；主题若带入这条规则会出现两层横条，
    这里按真实结构只认壳本身，把滚动权留给 .table-scroll。 */
-.reader-share-page :is([data-type="NodeTable"], .table) > [contenteditable] { overflow: visible; }
-.reader-share-page .share-table-rail { box-sizing: border-box; display: flex; align-items: center; gap: .45rem;
+:is(.reader-share-page, .blog-article-page) :is([data-type="NodeTable"], .table) > [contenteditable] { overflow: visible; }
+:is(.reader-share-page, .blog-article-page) .share-table-rail { box-sizing: border-box; display: flex; align-items: center; gap: .45rem;
   inline-size: 100%; max-inline-size: 100%; min-inline-size: 0; margin-block-start: .5rem; }
 /* 必须显式声明：上面的 display:flex 会盖掉浏览器给 [hidden] 的 display:none，窄表就会白占一行。 */
-.reader-share-page .share-table-rail[hidden] { display: none; }
-.reader-share-page .share-table-arrow { box-sizing: border-box; flex: none; display: grid; place-items: center;
+:is(.reader-share-page, .blog-article-page) .share-table-rail[hidden] { display: none; }
+:is(.reader-share-page, .blog-article-page) .share-table-arrow { box-sizing: border-box; flex: none; display: grid; place-items: center;
   inline-size: 2.75rem; block-size: 2.75rem; padding: 0; border: 1px solid var(--folio-rule, var(--rule));
   appearance: none; border-radius: 5px; box-shadow: none; background: var(--paper); color: var(--text); cursor: pointer; }
 /* 箭头由两条边框旋转而成，不依赖图标字体，缩小时也不发糊。 */
-.reader-share-page .share-table-arrow::before { content: ''; box-sizing: border-box; inline-size: .42rem; block-size: .42rem;
+:is(.reader-share-page, .blog-article-page) .share-table-arrow::before { content: ''; box-sizing: border-box; inline-size: .42rem; block-size: .42rem;
   border-inline-start: 2px solid currentColor; border-block-start: 2px solid currentColor; transform: rotate(-45deg); }
-.reader-share-page .share-table-arrow[data-dir="next"]::before { transform: rotate(135deg); }
-.reader-share-page .share-table-arrow:disabled { color: color-mix(in srgb, var(--text) 38%, var(--paper)); cursor: default; }
-.reader-share-page .share-table-arrow:not(:disabled):hover { border-color: var(--folio-accent, var(--cover));
+:is(.reader-share-page, .blog-article-page) .share-table-arrow[data-dir="next"]::before { transform: rotate(135deg); }
+:is(.reader-share-page, .blog-article-page) .share-table-arrow:disabled { color: color-mix(in srgb, var(--text) 38%, var(--paper)); cursor: default; }
+:is(.reader-share-page, .blog-article-page) .share-table-arrow:not(:disabled):hover { border-color: var(--folio-accent, var(--cover));
   color: var(--folio-accent, var(--cover)); }
-.reader-share-page .share-table-arrow:focus-visible { outline: 2px solid var(--folio-accent, var(--cover)); outline-offset: 2px; }
-.reader-share-page .share-table-track { position: relative; flex: 1 1 auto; min-inline-size: 0; block-size: 1.75rem; cursor: pointer; }
+:is(.reader-share-page, .blog-article-page) .share-table-arrow:focus-visible { outline: 2px solid var(--folio-accent, var(--cover)); outline-offset: 2px; }
+:is(.reader-share-page, .blog-article-page) .share-table-track { position: relative; flex: 1 1 auto; min-inline-size: 0; block-size: 1.75rem; cursor: pointer; }
 /* 细轨是纸上一道墨线，滑块是线上的短墨块；颜色取自站点 token，亮暗主题各自成立。 */
-.reader-share-page .share-table-track::before { content: ''; position: absolute; inset-inline: 0; inset-block-start: 50%;
+:is(.reader-share-page, .blog-article-page) .share-table-track::before { content: ''; position: absolute; inset-inline: 0; inset-block-start: 50%;
   block-size: 2px; margin-block-start: -1px; background: var(--folio-rule, var(--rule)); }
-.reader-share-page .share-table-thumb { position: absolute; inset-inline-start: 0; inset-block-start: 50%;
+:is(.reader-share-page, .blog-article-page) .share-table-thumb { position: absolute; inset-inline-start: 0; inset-block-start: 50%;
   box-sizing: border-box; width: 2rem; block-size: .5rem; margin-block-start: -.25rem;
   background: var(--folio-accent, var(--cover)); cursor: grab; touch-action: none; }
-.reader-share-page .share-table-thumb[data-dragging] { cursor: grabbing; }
+:is(.reader-share-page, .blog-article-page) .share-table-thumb[data-dragging] { cursor: grabbing; }
 `.trim();
 
 export const shareTableScript = `(function(){
-var hosts=document.querySelectorAll('.reader-share-page .table-scroll');
+var hosts=document.querySelectorAll(':is(.reader-share-page, .blog-article-page) .table-scroll');
 for(var i=0;i<hosts.length;i++)setup(hosts[i]);
 function maxScroll(host){return Math.max(0,host.scrollWidth-host.clientWidth);}
 function arrow(dir,label){

@@ -4,9 +4,9 @@ import { shareTableScript, shareTableStyles } from '../src/render/share-table.js
 // 这是一段按字符串内联的样式与脚本，无法在 nodom 环境里跑布局；
 // 测试锁住几条会被静默破坏的约定：作用域、配色 token、隐藏不占位、溢出才出现。
 
-it('宽表样式全部限定在分享页', () => {
-  expect(shareTableStyles).toContain('.reader-share-page .table-scroll');
-  // 不允许出现脱离页面作用域的裸选择器，否则博客文章页也会换掉原生横条。
+it('宽表样式只作用于分享和博客文章', () => {
+  expect(shareTableStyles).toContain(':is(.reader-share-page, .blog-article-page) .table-scroll');
+  // 不影响其他页面中的表格。
   expect(shareTableStyles).not.toMatch(/(?:^|\})\s*\.(?:table-scroll|share-table)/);
   expect(shareTableStyles).not.toContain('100vw');
 });

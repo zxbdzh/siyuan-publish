@@ -33,6 +33,10 @@ export function prepareArticleHtml(html: string, options: { share?: string } = {
     }
   }
 
+  // 首图直接请求，让浏览器把远处的图片推迟到接近视口时再取。
+  $('img').each((index, node) => {
+    $(node).attr(index ? { loading: 'lazy', decoding: 'async' } : { loading: 'eager', fetchpriority: 'high' });
+  });
   // 滚动容器单独接受键盘焦点，表格本身保留原生表头与单元格语义。
   $('table').each((_, element) => {
     const node = $(element);
@@ -44,9 +48,16 @@ export function prepareArticleHtml(html: string, options: { share?: string } = {
   // 特征要在包裹前后都能识别，统一按最终正文判断。
   // mermaid 也是 NodeCodeBlock，单独走图表渲染，不再算代码高亮。
   const mermaid = $('[data-subtype="mermaid"]').length > 0;
+  // 没有脚本、资源下载失败或尚未滚到图表时，仍能查看源文。
+  $('[data-subtype="mermaid"]').each((_, node) => {
+    const source = $(node).attr('data-content');
+    if (source) $(node).text(source);
+  });
   const features = {
     math: $('.katex').length > 0 || $('.math-error').length > 0,
-    code: $('[data-type="NodeCodeBlock"]').not('[data-subtype]').length > 0,
+    // 无语言的纯文本块照常支持复制，不请求整套高亮词库。
+    code: $('[data-type="NodeCodeBlock"]:not([data-subtype]) .protyle-action__language').toArray()
+      .some(label => Boolean($(label).text().trim())),
     mermaid,
   };
   // 思源把标题块导出成 div[data-type=NodeHeading]，目录与锚点跳转只认 hN，这里转成语义标题。

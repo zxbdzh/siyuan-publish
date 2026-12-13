@@ -76,6 +76,9 @@ it('没有公式时原样返回，不做 DOM 改写', () => {
 
 it('分别识别代码块与 mermaid 图表', () => {
   expect(prepareArticleHtml(codeBlock).features).toEqual({ math: false, code: true, mermaid: false });
+  const plain = codeBlock.replace('protyle-action__language', 'no-language');
+  expect(prepareArticleHtml(plain).features.code).toBe(false);
+  expect(load(prepareArticleHtml(mermaid).html)('.render-node').text()).toBe('graph TD;A-->B');
   // mermaid 也是 NodeCodeBlock，但走图表渲染，不该再加载代码高亮。
   expect(prepareArticleHtml(mermaid).features).toEqual({ math: false, code: false, mermaid: true });
 });
@@ -108,7 +111,7 @@ it('没有标题时目录为空', () => {
   expect(prepareArticleHtml('<p>纯文本</p>').headings).toEqual([]);
 });
 
-it('灯箱只在含图的当前阅读正文中启用，分享页不带博客代码复制工具', () => {
+it('灯箱只在含图的当前阅读正文中启用，纯图片分享页不带代码复制工具', () => {
   const imageBody = '<p><img src="/assets/one.png" alt="合成图片"></p>';
   const blog = load(renderArticlePage({ ...readingPage, html: imageBody, blog: { section: 'article' } }));
   expect(blog('[data-lightbox-scope] > article.protyle')).toHaveLength(1);
@@ -125,6 +128,19 @@ it('灯箱只在含图的当前阅读正文中启用，分享页不带博客代�
   expect(noImage('body > script').text()).not.toContain("document.querySelector('[data-lightbox-scope]')");
 });
 
+it('分享与博客按正文启用复制和阅读设置，内联脚本可执行，前一张图片优先', () => {
+  const body = prepareArticleHtml('<img src="/a"><img src="/b">' + codeBlock + mermaid);
+  const images = load(body.html)('img');
+  expect(images.first().attr('fetchpriority')).toBe('high');
+  expect(images.last().attr('loading')).toBe('lazy');
+  for (const options of [{ sharePage: true }, { blog: { section: 'article' as const } }]) {
+    const $ = load(renderArticlePage({ ...readingPage, ...options, ...body, manifest: { ...emptyManifest, vendor: { mermaid: 'mermaid.js' } } }));
+    expect($('[data-settings]')).toHaveLength(1);
+    expect($('script').text()).toContain('复制代码');
+    expect($('script').text()).toContain('IntersectionObserver');
+    $('script:not([src])').each((_, script) => { expect(() => new Function($(script).text())).not.toThrow(); });
+  }
+});
 it('文章有多个标题锚点时输出目录并转义标题文本', () => {
   const html = renderArticlePage({ title: '测试', html: '<h2 id="article-a">甲</h2>', nonce: 'nonce', manifest: emptyManifest,
     theme: 'neo', darkTheme: 'neo', blog: { section: 'article' },

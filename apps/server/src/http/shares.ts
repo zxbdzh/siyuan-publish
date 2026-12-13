@@ -134,7 +134,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     const { shortId } = request.params;
     const share = readable(request, shortId, input.data.documentId);
     if (!share) return reply.code(404).send({ message: '无法继续阅读，请重新打开分享。' });
-    if (input.data.check) return { seq: share.seq };
+    if (input.data.check) return { seq: share.seq, mode: share.burnAfterRead ? 'burn' : share.visibility };
     if (input.data.query && !lookupLimit.allow(hashToken(request.ip))) {
       return reply.code(429).send({ message: '查找太频繁，请稍后再试。' });
     }
@@ -238,7 +238,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       }));
     }
     const id = (requested ?? share.documentId) as string;
-    const context = reading.context(share.revisionId!, id, Number(request.query.part));
+    const context = reading.context(share.revisionId!, id, /^[1-9]\d{0,2}$/.test(String(request.query.part)) ? Number(request.query.part) : 0);
     const collection = collectionView(sharePath(shortId), context);
     const updatedAt = context ? context.current.changedAt : share.createdAt;
     const memberSeq = context?.current.seq ?? share.seq;
@@ -248,9 +248,10 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       end && ((share.burnAfterRead ? '本浏览器可读至 ' : '有效期至 ') + date(end))].filter(Boolean).join(' · ');
     // 密码进度还绑定本次解锁的会话。密钥和原短码都不写入浏览器存储。
     const cookie = request.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(cookieName(shortId) + '='));
+    const sessionEnd = share.visibility === 'password' ? Number(cookie?.split('=')[1]?.split('.')[0]) : 0;
     const progressKey = hashToken('reader:' + share.publicationId + (share.visibility === 'password' ? ':' + cookie : ''));
     const info = `<div class="reading-info" data-reading data-doc="${escapeHtml(id)}" data-seq="${share.seq}" data-content-seq="${memberSeq}"
-      data-collection="${context?.total ?? 1}" data-end="${end ?? ''}" data-mode="${share.burnAfterRead ? 'burn' : share.visibility}"
+      data-collection="${context?.total ?? 1}" data-end="${sessionEnd ? Math.min(end ?? Infinity, sessionEnd) : (end ?? '')}" data-mode="${share.burnAfterRead ? 'burn' : share.visibility}"
       ${share.burnAfterRead ? '' : 'data-progress="' + progressKey + '"'}>${escapeHtml(note)}</div>`;
     const body = prepareArticleHtml(document.html, { share: shortId });
     // 只有设为公开的普通分享才输出分享卡；仅链接和密码分享保持无 og 标签（R1、AC2）。

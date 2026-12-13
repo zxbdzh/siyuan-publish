@@ -4,7 +4,7 @@ import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { blogTree, createBlogDiscovery, liveBlogPost, notebookCategories, readableBlogPost } from '../publish/blog-discovery.js';
 import { prepareArticleHtml } from '../render/article-body.js';
-import { renderArticlePage } from '../render/article-page.js';
+import { escapeHtml, renderArticlePage } from '../render/article-page.js';
 import { generatedCover } from '../render/share-image.js';
 import { archiveIndex, articleNavigation, backlinkSection, blogUrl, categoryUrl, homeListing, postListing, refPreviewScript, relatedSection, renderBlogTree, rootUrl, searchForm, searchResults, tagIndex, type RefPreview } from '../render/blog-page.js';
 import { graphSection, graphStyles } from '../render/graph-page.js';
@@ -47,7 +47,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
-  const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.digest,
+  const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.seq, r.digest,
     r.title_image AS titleImage, po.indexable ${liveBlogPost} AND po.alias = ? AND ${readableBlogPost} AND r.has_body = 1`);
   // 题头图随本篇附件上传，按版本资源表换成站内不可变地址。
   const findAssetHash = db.prepare('SELECT asset_hash FROM revision_assets WHERE revision_id = ? AND logical_path = ?');
@@ -243,9 +243,17 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }));
   });
 
+  // 仅在读者主动续读时按稳定编号定位，正文位置不发送给站点。
+  app.get<{ Params: { id: string } }>('/read/:id', async (request, reply) => {
+    const entry = discovery.entryByPublication(request.params.id);
+    reply.header('cache-control', 'no-store');
+    if (entry?.hasBody) return reply.redirect(blogUrl(entry.alias));
+    return reply.code(404).send(renderArticlePage({ ...page, nonce: publicPage(reply), title: '文章不可用',
+      html: null, unavailableText: '这篇文章已不再公开，请从首页选择其他文章。' }));
+  });
   app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
-    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; revisionId: string;
+    const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; revisionId: string; seq: number;
       title: string; html: string; digest: string; indexable: number; titleImage: string | null } | undefined : undefined;
     const nonce = publicPage(reply);
     if (!post) {
@@ -330,6 +338,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
       headings: body.headings,
+      ...(current ? { readingInfo: `<div data-reading data-mode="blog" data-progress="blog" data-doc="${escapeHtml(post.publicationId)}" data-seq="${post.seq}" data-content-seq="${post.seq}"></div>` } : {}),
       blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}),
         note: [current?.publishedAt && '首发 ' + new Date(current.publishedAt).toISOString().slice(0,10),
           current?.revisedAt && '修订 ' + new Date(current.revisedAt).toISOString().slice(0,10)].filter(Boolean).join(' · ') },

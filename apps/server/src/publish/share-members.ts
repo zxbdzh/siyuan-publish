@@ -2,7 +2,10 @@ import { load } from 'cheerio';
 import type { AppDatabase } from '../db.js';
 
 export function shareText(html: string) {
-  return load(html, {}, false).root().text().replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+  const $ = load(html, {}, false);
+  // 分开相邻段落，避免把上一段结尾和下一节标题拼成不存在的命中。
+  $('p,div,h1,h2,h3,h4,h5,h6,pre,br,td,li').after(' ');
+  return $.root().text().replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 }
 /** 在切换指针之前调用。以清洗后的可见内容为准，换序和其他成员改稿都不改变本篇时间。 */
 export function markMemberChanges(db: AppDatabase, revisionId: string, previous: string | null) {

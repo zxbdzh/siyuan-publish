@@ -4,7 +4,8 @@ import type { ArticleHeading } from './article-body.js';
 import { highlightScript, mermaidScript } from './article-scripts.js';
 import { articleLightboxScript } from './article-lightbox.js';
 import { shareTableScript, shareTableStyles } from './share-table.js';
-import { shareReaderScript, shareReaderStyles } from './share-reader.js';
+import { shareReaderStyles } from './share-reader.js';
+import { readingControls, readerStyles, readingScript, settingsPanel } from './reading.js';
 
 export type ArticleFeatures = { math: boolean; code: boolean; mermaid: boolean };
 
@@ -365,7 +366,7 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .blog-toc .toc-l4 a { padding-inline-start: 3.55rem; }
 .blog-article-body .protyle-wysiwyg img[aria-haspopup="dialog"], [data-lightbox-scope] .protyle-wysiwyg img[aria-haspopup="dialog"] { cursor: zoom-in; }
 .blog-article-body img[aria-haspopup="dialog"]:focus-visible, [data-lightbox-scope] img[aria-haspopup="dialog"]:focus-visible,
-.blog-article-body .blog-copy:focus-visible, .blog-lightbox button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+:is(.blog-article-body, .reader-share-page) .blog-copy:focus-visible, .blog-lightbox button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 body.blog-lightbox-open { overflow: hidden; }
 /* 深墨背景沿用纸色；舞台和控件分行，缩放或拖图时仍能随时关闭。 */
 .blog-lightbox { --viewer: color-mix(in srgb, var(--paper, #f2f2ef) 12%, #101313);
@@ -412,31 +413,31 @@ body.blog-lightbox-open { overflow: hidden; }
 @keyframes lightbox-out { to { opacity: 0; } }
 @keyframes lightbox-next { from { opacity: .35; translate: 1.25rem 0; } }
 @keyframes lightbox-prev { from { opacity: .35; translate: -1.25rem 0; } }
-.blog-lightbox button svg, .blog-article-body .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;
+.blog-lightbox button svg, :is(.blog-article-body, .reader-share-page) .blog-copy svg { inline-size: 16px; block-size: 16px; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* 工具栏占独立一行，语言标签与复制按钮共享底线；反馈预留宽度，状态变化不挤动代码。 */
-.blog-article-body .code-block.has-blog-copy { position: relative; padding-block-start: 2.75rem;
+:is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy { position: relative; padding-block-start: 2.75rem;
   border: 1px solid var(--rule); border-radius: 0; outline: 0; box-shadow: 2px 2px 0 var(--book-line); }
-.blog-article-body .code-block.has-blog-copy::before { content: ''; position: absolute; inset: 0 0 auto; block-size: 2.75rem;
+:is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy::before { content: ''; position: absolute; inset: 0 0 auto; block-size: 2.75rem;
   box-sizing: border-box; border-block-end: 1px solid var(--rule); background: color-mix(in srgb, var(--tint) 45%, transparent); pointer-events: none; }
-.blog-article-body .code-block.has-blog-copy > .protyle-action { position: absolute; inset: 0 0 auto; box-sizing: border-box;
+:is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy > .protyle-action { position: absolute; inset: 0 0 auto; box-sizing: border-box;
   display: flex; align-items: center; min-inline-size: 0; block-size: 2.75rem; padding: 0 7.5rem 0 .85rem;
   color: var(--muted); font-size: .75rem; pointer-events: none; }
-.blog-article-body .code-block.has-blog-copy > .protyle-action::before,
-.blog-article-body .code-block.has-blog-copy > .protyle-action::after { content: none; }
-.blog-article-body .code-block.has-blog-copy > .protyle-action .protyle-action__language { min-inline-size: 0; margin: 0;
+:is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy > .protyle-action::before,
+:is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy > .protyle-action::after { content: none; }
+:is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy > .protyle-action .protyle-action__language { min-inline-size: 0; margin: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: inherit; opacity: 1; }
-.blog-article-body .blog-copy { position: absolute; inset: .3rem .4rem auto auto; z-index: 1; box-sizing: border-box;
+:is(.blog-article-body, .reader-share-page) .blog-copy { position: absolute; inset: .3rem .4rem auto auto; z-index: 1; box-sizing: border-box;
   display: inline-flex; align-items: center; justify-content: center; inline-size: 8em; min-block-size: 2.15rem;
   gap: .4rem; padding: .35rem .55rem; border: 1px solid transparent; border-radius: 0; box-shadow: none;
   background: transparent; color: var(--muted); font: 400 .75rem/1.2 var(--b3-font-family, system-ui, sans-serif);
   white-space: nowrap; cursor: pointer; transition: color .15s, background .15s, border-color .15s; }
-.blog-article-body .has-blog-copy:hover .blog-copy, .blog-article-body .blog-copy:focus-visible {
+:is(.blog-article-body, .reader-share-page) .has-blog-copy:hover .blog-copy, :is(.blog-article-body, .reader-share-page) .blog-copy:focus-visible {
   color: var(--text); border-color: var(--rule); background: var(--paper); }
-.blog-article-body .blog-copy:hover { border-color: var(--text); box-shadow: 2px 2px 0 var(--book-line); }
-.blog-article-body .blog-copy:active { transform: translate(1px, 1px); box-shadow: none; }
-.blog-article-body .blog-copy[data-state="success"] { color: var(--text); border-color: var(--cover); background: var(--paper); }
-.blog-article-body .blog-copy[data-state="error"] { color: var(--cover); border-color: currentColor; background: var(--paper); }
+:is(.blog-article-body, .reader-share-page) .blog-copy:hover { border-color: var(--text); box-shadow: 2px 2px 0 var(--book-line); }
+:is(.blog-article-body, .reader-share-page) .blog-copy:active { transform: translate(1px, 1px); box-shadow: none; }
+:is(.blog-article-body, .reader-share-page) .blog-copy[data-state="success"] { color: var(--text); border-color: var(--cover); background: var(--paper); }
+:is(.blog-article-body, .reader-share-page) .blog-copy[data-state="error"] { color: var(--cover); border-color: currentColor; background: var(--paper); }
 .blog-copy-buffer { position: fixed; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
 /* 目录跳转后给标题留出呼吸空间。 */
 .protyle-wysiwyg :is(h1, h2, h3, h4) { scroll-margin-block-start: 1.2rem; }
@@ -470,7 +471,7 @@ body.blog-lightbox-open { overflow: hidden; }
   .blog-toc .toc-jump:focus-visible { outline: 2px solid var(--cover); outline-offset: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .blog-toc summary::after, .blog-toc a, .blog-lightbox button, .blog-article-body .blog-copy { transition: none; }
+  .blog-toc summary::after, .blog-toc a, .blog-lightbox button, :is(.blog-article-body, .reader-share-page) .blog-copy { transition: none; }
 }
 .blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
@@ -601,9 +602,9 @@ body.blog-lightbox-open { overflow: hidden; }
 .blog-page .av-view .av-search:focus-within, .blog-page .av-view .av-tools button:focus-visible,
 .blog-page .av-view .av-sortable:focus-visible { outline: 2px solid var(--cover); outline-offset: 2px; }
 @media (max-width: 42rem) {
-  .blog-article-body .code-block.has-blog-copy { padding-block-start: 3.25rem; }
-  .blog-article-body .code-block.has-blog-copy::before, .blog-article-body .code-block.has-blog-copy > .protyle-action { block-size: 3.25rem; }
-  .blog-article-body .blog-copy { inset-block-start: .25rem; min-block-size: 44px; padding-inline: .7rem; }
+  :is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy { padding-block-start: 3.25rem; }
+  :is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy::before, :is(.blog-article-body, .reader-share-page) .code-block.has-blog-copy > .protyle-action { block-size: 3.25rem; }
+  :is(.blog-article-body, .reader-share-page) .blog-copy { inset-block-start: .25rem; min-block-size: 44px; padding-inline: .7rem; }
   .blog-page .av-view .av-tools { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: .55rem; }
   .blog-page .av-view .av-search { min-block-size: 2.75rem; }
   .blog-page .av-view .av-filter { min-block-size: 2.65rem; }
@@ -687,7 +688,7 @@ update();
 })();`;
 
 const articleToolsScript = `(function(){
-  const article = document.querySelector('.blog-article-body > article.protyle');
+  const article = document.querySelector('.blog-article-body > article.protyle, .reader-share-page main article.protyle');
   if (!article) return;
   function button(label, path) {
     const el = document.createElement('button');
@@ -867,9 +868,10 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   // 分享页（单篇或多篇）都显示本文目录；博客文章沿用原标题。
   const toc = (article || sharePage) && options.headings
     ? tocSection(options.headings, article ? '目录' : '本文目录') : '';
-  // 图片灯箱与博客代码复制分开挂载；分享页只使用本次渲染的 article 正文。
+  // 只在当前阅读正文挂载工具，预览与受限状态页不写阅读记录。
+  const controls = (sharePage || article || blog?.section === 'home') && options.trackVisits !== false;
   const hasImages = Boolean(options.html && /<img\b/i.test(options.html));
-  const copyTools = article && options.html && options.html.includes('code-block');
+  const copyTools = (article || sharePage) && options.html && options.html.includes('code-block');
 
   const head = [
     // 分享卡排在最前，爬虫按文档顺序取第一组标题和摘要。
@@ -888,24 +890,41 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const trackVisits = (options.trackVisits ?? true) && !unavailable;
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
+  // 代码与图表库可能超过 1 MB，靠近视口才异步加载，不阻塞正文与阅读工具。
+  const enhance = (src: string, selector: string, script: string) =>
+    `<script nonce="${options.nonce}" data-src="/static/${escapeHtml(src)}">(function(){
+      const src = document.currentScript.dataset.src;
+      const nodes = document.querySelectorAll('${selector}');
+      if (!nodes.length) return;
+      function load() {
+        const library = document.createElement('script');
+        library.src = src; library.fetchPriority = 'low';
+        library.onload = function(){ ${script} };
+        document.head.append(library);
+      }
+      if (!window.IntersectionObserver) return load();
+      const watcher = new IntersectionObserver(entries=>{
+        if (entries.some(e=>e.isIntersecting)) { watcher.disconnect(); load(); }
+      },{rootMargin:'400px'});
+      nodes.forEach(n=>watcher.observe(n));
+    })();</script>`;
   const scripts = [
     // 保留深链片段，解锁跳转后仍回到原章节。
     options.shareUnlock ? `<script nonce="${options.nonce}">if(location.hash){const f=document.querySelector('.share-unlock form');if(f)f.action+=location.hash}</script>` : '',
-    // 只按本次正文的图片启用灯箱；复制按钮仍限定博客文章。
     hasImages ? `<script nonce="${options.nonce}">${articleLightboxScript}</script>` : '',
     copyTools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',
     // 只有正文里真的带数据库导出表格时才输出这段脚本，普通文章不多付体积。
     options.html?.includes('data-type="NodeTable"') ? `<script nonce="${options.nonce}">${avTableScript}</script>` : '',
-    sharePage ? `<script nonce="${options.nonce}">${shareReaderScript}</script>` : '',
-    // 分享页宽表细轨必须在数据库视图移入滚动容器之后挂载，博客表格保持原生滚动体验。
-    sharePage && options.html?.includes('<table') ? `<script nonce="${options.nonce}">${shareTableScript}</script>` : '',
+    controls ? `<script nonce="${options.nonce}">${readingScript(sharePage)}</script>` : '',
+    // 宽表须在数据库视图移入滚动容器后挂载。
+    (sharePage || article) && options.html?.includes('<table') ? `<script nonce="${options.nonce}">${shareTableScript}</script>` : '',
     toc ? `<script nonce="${options.nonce}">${tocScript}</script>` : '',
-    highlight ? `<script src="/static/${highlight}"></script>\n<script nonce="${options.nonce}">${highlightScript}</script>` : '',
-    mermaid ? `<script src="/static/${mermaid}"></script>\n<script nonce="${options.nonce}">${mermaidScript}</script>` : '',
+    highlight ? enhance(highlight, '.protyle-action__language', highlightScript) : '',
+    mermaid ? enhance(mermaid, '[data-subtype="mermaid"]', mermaidScript) : '',
     trackVisits ? `<script nonce="${options.nonce}">${visitsScript}</script>` : '',
   ].filter(Boolean).join('\n');
 
-  const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>`;
+  const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>${controls ? readingControls : ''}`;
   const name = escapeHtml(options.siteName || (blog?.section === 'home' ? options.title : '返回首页'));
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
     <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['graph', '/graph', '关系图'], ['search', '/search', '搜索']] as const)
@@ -957,13 +976,14 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 <title>${title}</title>
 <link rel="icon" href="/favicon.ico?v=1" sizes="16x16 32x32">
 ${head}
-<style nonce="${options.nonce}">${siteStyles}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles + shareTableStyles : ''}${options.extraStyle ?? ''}</style>
+<style nonce="${options.nonce}">${siteStyles}${controls ? readerStyles : ''}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles : ''}${sharePage || article ? shareTableStyles : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
 </head>
 <body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${sharePage ? ' reader-share-page' : ''}`}">
 ${textureLayer}${bar}
 ${main}
-${blog ? `<footer class="blog-foot"><span>${name}</span><a href="${blog.section === 'home' ? '/auth/github' : '/'}">${blog.section === 'home' ? '作者登录' : '返回首页'}</a></footer>` : ''}
+${controls ? settingsPanel : ''}
+${blog ? `<footer class="blog-foot"><span>${name}</span><a href="/feed.xml" rel="alternate" type="application/rss+xml">订阅 RSS</a><a href="${blog.section === 'home' ? '/auth/github' : '/'}">${blog.section === 'home' ? '作者登录' : '返回首页'}</a></footer>` : ''}
 ${scripts}
 <script nonce="${options.nonce}">${toggleScript}</script>
 </body>
