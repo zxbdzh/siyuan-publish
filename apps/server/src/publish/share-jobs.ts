@@ -20,6 +20,7 @@ import { hashSharePassword } from '../http/publish-upload.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
 import { readableBlogPost } from './blog-discovery.js';
+import { snapshotBlog } from './blog-history.js';
 import { isPostInScope, postRevisionDigest } from './post-diff.js';
 import { freeSpace, pruneFailedUploads, pruneHistory, type RetentionOptions } from './retention.js';
 import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
@@ -738,6 +739,8 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       manifest.target.scope !== 'doc' && manifest.target.treePath !== undefined
       ? { notebookId, path: manifest.target.treePath } : undefined;
     done.run(null, null, JSON.stringify({ posts, blogSource }), now, job.id);
+    // 增量、旧式无路径记录和部分成功的批次，只能证明逐篇结果。
+    if (blogSource && !keepMissing) snapshotBlog(db, job.id, retention.historyRetention);
   });
 
   /** 逐篇读取正文与附件；单篇读取失败不影响其他篇。 */

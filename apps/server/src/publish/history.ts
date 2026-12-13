@@ -1,7 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { validAsset } from '../asset-store.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDatabase } from '../db.js';
 import { historyPause, setHistoryPause } from './document-protection.js';
+import { blogBatches, blogRestorePlan, restoreNavigation } from './blog-history.js';
+import { pruneHistory } from './retention.js';
 import { copyShareDynamicScopes, saveDynamicScope } from './dynamic-scope.js';
 import { markMemberChanges } from './share-members.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
@@ -12,8 +16,6 @@ import { removeSearchIndex, saveSearchIndex } from '../search/index.js';
 import type { registerAuthorAuthRoutes } from '../http/author-auth.js';
 import type { PageContext } from '../http/shares.js';
 
-/** 历史列表默认展示最近 20 次成功发布；可调保留数与物理清理在 M4-7 处理。 */
-const HISTORY_LIMIT = 20;
 
 type RevisionRow = {
   id: string; publicationId: string; kind: 'share' | 'post'; seq: number; title: string; html: string;
@@ -28,7 +30,8 @@ type RevisionRow = {
  * `(publication_id, seq)` 有唯一约束，直接复用旧 seq 会让后续发布撞键。
  */
 export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
-  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext) {
+  authorAuth: ReturnType<typeof registerAuthorAuthRoutes>, page: PageContext, retention: number, dataDir: string,
+  shareUrl: string | undefined) {
   const getPublication = db.prepare(`SELECT id, kind, current_revision_id AS currentRevisionId
     FROM publications WHERE id = ?`);
   const listRevisions = db.prepare(`SELECT r.id, r.seq, r.title, r.created_at AS createdAt, r.state,
@@ -53,11 +56,21 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     SELECT ?, document_id, position, title, tree_path, html FROM share_revision_documents WHERE revision_id = ?`);
   const supersede = db.prepare("UPDATE revisions SET state = 'superseded' WHERE id = ? AND state = 'active'");
   const switchRevision = db.prepare('UPDATE publications SET current_revision_id = ?, updated_at = ? WHERE id = ?');
-  const pausePost = db.prepare('UPDATE posts SET auto_update_paused = 1, updated_at = ? WHERE publication_id = ?');
+  const pausePost = db.prepare('UPDATE posts SET auto_update_paused = CASE WHEN ? THEN 1 ELSE auto_update_paused END, updated_at = ? WHERE publication_id = ?');
   const postStatus = db.prepare('SELECT status FROM posts WHERE publication_id = ?').pluck();
   const tagsOf = db.prepare(`SELECT t.name FROM post_tags pt JOIN tags t ON t.id = pt.tag_id
     WHERE pt.publication_id = ?`);
-  const getJob = db.prepare("SELECT result_json AS resultJson FROM publish_jobs WHERE id = ? AND state = 'done'");
+
+  const assetsOf = db.prepare(`SELECT DISTINCT a.storage_key AS storageKey, a.hash, a.size
+    FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
+    WHERE ra.revision_id IN (SELECT value FROM json_each(?))`);
+  async function intact(revisions: string[]) {
+    const files = assetsOf.all(JSON.stringify(revisions)) as Array<{ storageKey: string; hash: string; size: number }>;
+    for (const file of files) {
+      if (!await validAsset(join(dataDir, file.storageKey), file.hash, file.size)) return false;
+    }
+    return true;
+  }
 
   function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
     reply.header('cache-control', 'no-store');
@@ -77,18 +90,18 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
    * 复制目标版本为新版本并切换当前指针。
    * 调用方负责事务边界；这里只保证单次恢复的写操作全部落地或全部回滚。
    */
-  function restoreOne(revisionId: string) {
+  function restoreOne(revisionId: string, wholeBlog = false, cover?: string | null) {
     const target = getRevision.get(revisionId) as RevisionRow | undefined;
     if (!target) return { status: 'missing' as const };
     // 焚毁是永久停用该分享，检查必须先于“当前版本”短路。
     if (target.kind === 'share' && db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?').pluck().get(target.publicationId) !== null) {
       return { status: 'burned' as const, publicationId: target.publicationId };
     }
-    if (target.currentRevisionId === revisionId) return { status: 'current' as const, publicationId: target.publicationId };
+    if (target.currentRevisionId === revisionId && (!wholeBlog || target.titleImage === cover)) return { status: 'current' as const, publicationId: target.publicationId };
     const now = Date.now();
     const newId = randomUUID();
     insertRevision.run(newId, target.publicationId, target.maxSeq + 1, target.title, target.html, target.digest,
-      target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary, target.directoryCount, target.titleImage, target.tagJson);
+      target.summary, target.sourceUpdatedAt, now, target.plainText, target.hasBody, target.autoSummary, target.directoryCount, wholeBlog ? cover : target.titleImage, target.tagJson);
     // 附件引用整行复制；文件在内容库中按哈希共享，恢复不需要重新写入。
     copyAssets.run(newId, revisionId);
     copySnapshots.run(newId, revisionId);
@@ -103,7 +116,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     if (target.currentRevisionId) supersede.run(target.currentRevisionId);
     switchRevision.run(newId, now, target.publicationId);
     if (target.kind === 'post') {
-      pausePost.run(now, target.publicationId);
+      pausePost.run(Number(!wholeBlog), now, target.publicationId);
       // 旧版本未记录标签时保留现有关系，不能因为缺失历史数据清掉作者的标签。
       if (target.tagJson !== null) {
         db.prepare('DELETE FROM post_tags WHERE publication_id = ?').run(target.publicationId);
@@ -134,10 +147,10 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     const pause = historyPause(db, publication.id);
     const burned = publication.kind === 'share' && db.prepare('SELECT burned_at FROM shares WHERE publication_id = ?')
       .pluck().get(publication.id) !== null;
-    const revisions = (listRevisions.all(publication.id, HISTORY_LIMIT) as Array<{
+    const revisions = (listRevisions.all(publication.id, retention) as Array<{
       id: string; seq: number; title: string; createdAt: number; state: string; isCurrent: number }>)
       .map((row) => ({ ...row, isCurrent: row.isCurrent === 1, restorable: !burned && row.isCurrent !== 1 }));
-    return { code: 0, message: '', data: { ...publication, retention: HISTORY_LIMIT, revisions, pause, burned }, requestId: request.id };
+    return { code: 0, message: '', data: { ...publication, retention, revisions, pause, burned }, requestId: request.id };
   });
 
   app.post<{ Params: { scope: string }; Body: { version?: number } }>('/api/history/:scope/resume',
@@ -164,21 +177,52 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
       requestId: request.id };
   });
 
-  /** 整篇恢复：按发布任务逐篇复制该批次产生的版本；目录与导航保持当前配置。 */
-  app.post<{ Params: { jobId: string } }>('/api/history/batches/:jobId/restore', async (request, reply) => {
+  app.get('/api/history/batches', async (request, reply) => {
     if (requireAuthor(request, reply)) return reply;
-    const job = getJob.get(request.params.jobId) as { resultJson: string | null } | undefined;
-    const posts = job?.resultJson
-      ? (JSON.parse(job.resultJson) as { posts?: Array<{ documentId?: string; revisionId?: string | null }> }).posts ?? []
-      : [];
-    const targets = posts.flatMap((post) => (typeof post.revisionId === 'string' ? [post.revisionId] : []));
-    // 修复前创建的批次没有逐篇版本号，无法确定该批次的具体内容。
-    if (!targets.length) return fail(request, reply, 409, 'HISTORY_UNAVAILABLE', '这个发布批次没有可恢复的版本记录。');
-    const results = db.transaction(() => targets.map(restoreOne))();
-    const restored = results.flatMap((result) => (result.status === 'restored'
-      ? [{ publicationId: result.publicationId, revisionId: result.revisionId }] : []));
-    return { code: 0, message: '', data: { restored }, requestId: request.id };
+    return { code: 0, message: '', data: blogBatches(db, retention), requestId: request.id };
   });
+
+  app.get<{ Params: { jobId: string }; Querystring: { mode?: string } }>('/api/history/batches/:jobId/plan', async (request, reply) => {
+    if (requireAuthor(request, reply)) return reply;
+    const mode = request.query.mode;
+    if (mode !== 'batch' && mode !== 'blog') return fail(request, reply, 400, 'BAD_REQUEST', '请选择恢复范围。');
+    const plan = blogRestorePlan(db, request.params.jobId, mode);
+    if (!plan) return fail(request, reply, 409, 'HISTORY_UNAVAILABLE', '没有完整的历史记录，无法恢复这个范围。');
+    return { code: 0, message: '', data: plan, requestId: request.id };
+  });
+
+  app.post<{ Params: { jobId: string }; Body: { mode?: string; confirmation?: string } }>(
+    '/api/history/batches/:jobId/restore', { bodyLimit: 1024 }, async (request, reply) => {
+      if (requireAuthor(request, reply)) return reply;
+      // 旧请求不带范围时仍只还原该批文章，不能隐式升级为整个博客。
+      const mode = request.body?.mode ?? 'batch';
+      if (mode !== 'batch' && mode !== 'blog') return fail(request, reply, 400, 'BAD_REQUEST', '请选择恢复范围。');
+      const ref = blogRestorePlan(db, request.params.jobId, mode);
+      if (!ref) return fail(request, reply, 409, 'HISTORY_UNAVAILABLE', '没有完整的历史记录，无法恢复这个范围。');
+      if ((mode === 'blog' || request.body?.confirmation !== undefined) && ref.confirmation !== request.body?.confirmation) {
+        return fail(request, reply, 409, 'BASE_CONFLICT', '文章或目录已变化，请重新核对。');
+      }
+      const targets = ref.items.filter(item => item.action === 'restore').map(item => item.revisionId);
+      if (!await intact(targets)) return fail(request, reply, 409, 'ASSET_MISSING', '历史附件缺失或损坏，未恢复任何文章。');
+      // 文件校验在写事务外进行，返回后复核会话、每篇基线和目录，避免长时间占用写锁。
+      if (requireAuthor(request, reply)) return reply;
+      const result = db.transaction(() => {
+        const plan = blogRestorePlan(db, request.params.jobId, mode);
+        if (!plan || plan.confirmation !== ref.confirmation) return 'stale';
+        const restored = [];
+        for (const item of plan.items) {
+          if (item.action !== 'restore') continue;
+          const copy = restoreOne(item.revisionId, mode === 'blog', item.cover);
+          if (copy.status !== 'restored') throw new Error('历史记录已变化，恢复事务已回滚。');
+          restored.push({ publicationId: copy.publicationId, revisionId: copy.revisionId });
+        }
+        const pause = mode === 'blog' ? restoreNavigation(db, plan) : undefined;
+        if (restored.length) pruneHistory(db, retention);
+        return { restored, items: plan.items, pause };
+      }).immediate();
+      if (result === 'stale') return fail(request, reply, 409, 'BASE_CONFLICT', '文章或目录已变化，请重新核对。');
+      return { code: 0, message: '', data: result, requestId: request.id };
+    });
 
   app.get<{ Params: { revisionId: string } }>('/admin/history/:revisionId/preview', async (request, reply) => {
     reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer')

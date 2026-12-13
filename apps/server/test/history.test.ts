@@ -31,7 +31,7 @@ function addDevice() {
   return { id, authorization: `Bearer ${token}` };
 }
 
-type Doc = { id: string; title: string; tags?: string[]; titleImage?: string; hpath: string; body: Buffer; assets: Array<{ path: string; bytes: Buffer; mime: string }> };
+type Doc = { id: string; treePath?: string; siblingOrder?: number; title: string; tags?: string[]; titleImage?: string; hpath: string; body: Buffer; assets: Array<{ path: string; bytes: Buffer; mime: string }> };
 
 function doc(id: string, title: string, text: string, assets: Doc['assets'] = []): Doc {
   const image = assets[0] ? `<img src="${assets[0].path}" alt="配图">` : '';
@@ -41,12 +41,13 @@ function doc(id: string, title: string, text: string, assets: Doc['assets'] = []
 function manifest(docs: readonly Doc[], jobId = randomUUID()) {
   return {
     protocol: 1, jobId, deviceId: device.id, deviceEpoch: 0, kind: 'post',
-    target: { documentId: docA, notebookId, scope: 'tree', rootPath: '/技术笔记' },
+    target: { documentId: docA, notebookId, scope: 'tree', rootPath: '/技术笔记', treePath: docs[0]?.treePath },
     baseRevisionId: null, sourceUpdatedAt: 1000,
     documents: docs.map((entry) => ({
       documentId: entry.id, title: entry.title, hpath: entry.hpath, htmlPath: `docs/${entry.id}.html`,
       digest: digest(entry.body), sourceUpdatedAt: 1000,
       tags: entry.tags, titleImage: entry.titleImage,
+      treePath: entry.treePath, siblingOrder: entry.siblingOrder,
       assets: entry.assets.map((asset) => ({ path: asset.path, size: asset.bytes.length,
         hash: digest(asset.bytes), mime: asset.mime })),
     })),
@@ -250,7 +251,7 @@ it('历史版本预览只对作者开放，预览页的附件按作者会话放�
   expect((await app.inject({ url: previewAsset!, headers: { cookie } })).statusCode).toBe(200);
 });
 
-it('整篇恢复按发布任务把这一批文章一起回退', async () => {
+it('旧批次只恢复有版本记录的文章，逐篇报告跳过原因，不允许整体恢复', async () => {
   const job = randomUUID();
   await publish([doc(docA, '文章甲', '甲第一版'), doc(docB, '文章乙', '乙第一版')], job);
   await publish([doc(docA, '文章甲', '甲第二版'), doc(docB, '文章乙', '乙第二版')], randomUUID());
@@ -259,12 +260,86 @@ it('整篇恢复按发布任务把这一批文章一起回退', async () => {
     headers: { cookie, origin, 'content-type': 'application/json' }, payload: {} });
   expect(response.statusCode).toBe(200);
   expect(response.json().data.restored).toHaveLength(2);
+  expect((await batchPlan(job, 'blog')).statusCode).toBe(409);
+  const previous = (await history(publicationOf(docB))).json().data.revisions.at(-1);
+  db.prepare('DELETE FROM revisions WHERE id = ?').run(previous.id);
+  const second = await batchPlan(job, 'batch');
+  expect(second.json().data.items.map((item: { action: string }) => item.action)).toEqual(['restore', 'missing']);
   expect((await app.inject(`/blog/${docA}`)).body).toContain('甲第一版');
   expect((await app.inject(`/blog/${docB}`)).body).toContain('乙第一版');
 
   const unavailable = await app.inject({ method: 'POST', url: `/api/history/batches/${randomUUID()}/restore`,
     headers: { cookie, origin, 'content-type': 'application/json' }, payload: {} });
   expect(unavailable.statusCode).toBe(409);
+});
+
+function batchPlan(job: string, mode: 'batch' | 'blog') {
+  return app.inject({ url: '/api/history/batches/' + job + '/plan?mode=' + mode, headers: { cookie } });
+}
+
+function applyBatch(job: string, confirmation?: string) {
+  return app.inject({ method: 'POST', url: '/api/history/batches/' + job + '/restore',
+    headers: { cookie, origin }, payload: { mode: 'blog', confirmation } });
+}
+
+const tree = (version: number) => [
+  { ...doc(docA, '文章甲', '甲第' + version + '版'), treePath: '/' + docA, siblingOrder: 0 },
+  { ...doc(docB, '文章乙', '乙第' + version + '版'), treePath: '/' + docA + '/' + docB, siblingOrder: version },
+];
+
+it('整体恢复先核对文章、目录和导航，过期确认不部分写入，成功后原地址可读且只暂停整个博客', async () => {
+  const job = await publish(tree(1));
+  await publish(tree(2));
+  db.prepare("UPDATE blog_roots SET nav_name = '新目录', sort_order = 3").run();
+  const plan = (await batchPlan(job, 'blog')).json().data;
+  expect(plan.navigation).toEqual([expect.objectContaining({ name: '技术笔记', previousName: '新目录', order: 0 })]);
+  expect(plan.items.find((item: { documentId: string }) => item.documentId === docB))
+    .toMatchObject({ action: 'restore', order: 1, previousOrder: 2 });
+  expect((await applyBatch(job)).statusCode).toBe(409);
+  db.prepare("UPDATE posts SET alias = 'new-address' WHERE publication_id = ?").run(publicationOf(docB));
+  expect((await applyBatch(job, plan.confirmation)).statusCode).toBe(409);
+  expect((await app.inject('/blog/' + docA)).body).toContain('甲第2版');
+  const fresh = (await batchPlan(job, 'blog')).json().data;
+  const result = await applyBatch(job, fresh.confirmation);
+  expect(result.statusCode).toBe(200);
+  expect(result.json().data.restored).toHaveLength(2);
+  expect((await app.inject('/blog/' + docA)).body).toContain('甲第1版');
+  expect((await app.inject('/blog/new-address')).body).toContain('乙第1版');
+  expect((await app.inject('/')).body).toContain('技术笔记');
+  expect(db.prepare('SELECT sibling_order FROM posts WHERE alias = ?').pluck().get('new-address')).toBe(1);
+  expect(db.prepare('SELECT paused FROM history_pauses WHERE scope = ?').pluck().get('blog')).toBe(1);
+  expect(db.prepare('SELECT SUM(auto_update_paused) FROM posts').pluck().get()).toBe(0);
+  expect((await applyBatch(job, fresh.confirmation)).statusCode).toBe(409);
+});
+
+it('整体恢复发现旧附件已损坏时，正文、目录和暂停状态都不变', async () => {
+  const posts = tree(1);
+  posts[1] = { ...posts[1]!, ...doc(docB, '文章乙', '有图', [{ path: 'assets/p.png', bytes: pngOld, mime: 'image/png' }]) };
+  const job = await publish(posts);
+  await publish(tree(2));
+  const plan = (await batchPlan(job, 'blog')).json().data;
+  const key = db.prepare('SELECT storage_key FROM assets WHERE hash = ?').pluck().get(digest(pngOld)) as string;
+  await writeFile(join(dataDir, key), Buffer.alloc(pngOld.length));
+  expect((await applyBatch(job, plan.confirmation)).json().code).toBe('ASSET_MISSING');
+  expect((await app.inject('/blog/' + docA)).body).toContain('甲第2版');
+  expect(db.prepare('SELECT COUNT(*) FROM history_pauses').pluck().get()).toBe(0);
+});
+it('整体恢复不再开放已撤下的文章，不改停用根，版本被清理后不提供整体恢复', async () => {
+  db.prepare("INSERT INTO blog_roots VALUES ('root-two', ?, '/', '旧根', 1, 1, 0, 0)").run(notebookId);
+  const job = await publish(tree(1));
+  await publish(tree(2));
+  db.prepare("UPDATE blog_roots SET nav_name = '停用目录', enabled = 0 WHERE id = 'root-two'").run();
+  db.prepare("UPDATE posts SET status = 'withdrawn' WHERE publication_id = ?").run(publicationOf(docB));
+  const plan = (await batchPlan(job, 'blog')).json().data;
+  expect(plan.items.find((item: { documentId: string }) => item.documentId === docB).action).toBe('inactive');
+  expect((await applyBatch(job, plan.confirmation)).json().data.restored).toHaveLength(1);
+  expect(db.prepare("SELECT enabled, nav_name FROM blog_roots WHERE id = 'root-two'").get())
+    .toEqual({ enabled: 0, nav_name: '停用目录' });
+  expect((await app.inject('/blog/' + docB)).body).not.toContain('乙第1版');
+  db.prepare('DELETE FROM revisions WHERE seq = 1 AND publication_id = ?').run(publicationOf(docB));
+  expect((await batchPlan(job, 'blog')).statusCode).toBe(409);
+  const rows = (await app.inject({ url: '/api/history/batches', headers: { cookie } })).json().data.batches;
+  expect(rows.find((row: { jobId: string }) => row.jobId === job).complete).toBe(false);
 });
 
 it('恢复后插件读到暂停状态，手动恢复后清除标记', async () => {

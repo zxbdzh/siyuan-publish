@@ -199,7 +199,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
   registerPostRoutes(app, options.db, page, options.config, authorAuth);
   registerGraphRoutes(app, options.db, options.config);
-  registerHistoryRoutes(app, options.db, authorAuth, page);
+  registerHistoryRoutes(app, options.db, authorAuth, page, retention.historyRetention, options.config.dataDir, shareUrl);
   registerStaticRoutes(app, options.config.dataDir);
 
   app.addHook('onSend', async (request, reply, payload) => {

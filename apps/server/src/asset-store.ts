@@ -9,6 +9,23 @@ import type { AppDatabase } from './db.js';
 
 export type StoredAsset = { hash: string; size: number; mime: string; storageKey: string };
 
+/** 历史恢复和上传去重都要核对磁盘上的实际文件，不能只凭文件名或大小认定可用。 */
+export async function validAsset(path: string, hash: string, size: number) {
+  const digest = createHash('sha256');
+  let received = 0;
+  try {
+    for await (const chunk of createReadStream(path)) {
+      received += chunk.length;
+      if (received > size) return false;
+      digest.update(chunk);
+    }
+    return received === size && digest.digest('hex') === hash;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 /** 按内容保存不可变资源；版本引用由调用方在版本提交事务内写入。 */
 export function createAssetStore(db: AppDatabase, dataDir: string) {
   const find = db.prepare('SELECT hash, size, mime, storage_key AS storageKey FROM assets WHERE hash = ?');
@@ -41,14 +58,7 @@ export function createAssetStore(db: AppDatabase, dataDir: string) {
         await link(temporary, destination);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const existingHash = createHash('sha256');
-        let existingSize = 0;
-        for await (const chunk of createReadStream(destination)) {
-          existingSize += chunk.length;
-          if (existingSize > size) throw new Error('资源库已有文件内容异常。');
-          existingHash.update(chunk);
-        }
-        if (existingSize !== size || existingHash.digest('hex') !== hash) throw new Error('资源库已有文件内容异常。');
+        if (!await validAsset(destination, hash, size)) throw new Error('资源库已有文件内容异常。');
       }
 
       insert.run(hash, size, asset.mime.toLowerCase(), storageKey, Date.now());
