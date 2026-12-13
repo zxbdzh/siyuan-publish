@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { createBackupKey } from '../backup/crypto.js';
 import { restoreSnapshot } from '../backup/snapshot.js';
 import { createLocalTarget, createS3Target, type BackupTarget } from '../backup/targets.js';
-import { assertRestoreDestination, verifyRestoredDataDir } from '../backup/verify.js';
+import { assertRestoreDestination, compareRestoreAccess, verifyRestoredDataDir } from '../backup/verify.js';
 import { loadConfig } from '../config.js';
 
 // 用法：node dist/cli/restore.js --snapshot <id> --to <新数据目录> [--target local|s3]
@@ -70,4 +70,10 @@ if (checks.some((check) => !check.ok)) {
   process.exit(1);
 }
 console.error(`自检通过。人工核对：RESTORE_MODE=true DATA_DIR=${destination} PORT=8081 node dist/index.js`);
-console.error('实例只监听 127.0.0.1；确认后切换正式入口，并删除临时目录。');
+const access = compareRestoreAccess(config.dataDir, destination);
+console.error(`${access.name} · ${access.detail}`);
+if (!access.ok) {
+  console.error('不要开放恢复实例。先逐项核对并补齐备份后的变更，特别是已撤销、改密和焚毁的分享及设备权限。');
+  process.exitCode = 2;
+}
+console.error('实例只监听 127.0.0.1。仅在停写后完成最终核对才可切换，检查完毕请清理临时实例。');

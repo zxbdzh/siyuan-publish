@@ -7,7 +7,7 @@ import { buildApp } from '../src/app.js';
 import { createBackupKey, blockHash, decryptBlock, encryptBlock } from '../src/backup/crypto.js';
 import { createBackupService, restoreSnapshot } from '../src/backup/snapshot.js';
 import { createLocalTarget } from '../src/backup/targets.js';
-import { assertRestoreDestination, verifyRestoredDataDir } from '../src/backup/verify.js';
+import { assertRestoreDestination, compareRestoreAccess, verifyRestoredDataDir } from '../src/backup/verify.js';
 import { loadConfig, type Config } from '../src/config.js';
 import { openDatabase, type AppDatabase } from '../src/db.js';
 import { burnSessionKeyFile } from '../src/share-session-key.js';
@@ -74,6 +74,35 @@ it('恢复到新目录后通过首页、文章、搜索、评论、权限自检'
   }
 });
 
+it('旧备份能启动也要找出仍可用的旧分享、设备和管理授权，不输出访问凭据', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'siyuan-publish-restore-access-'));
+  try {
+    const now = Date.now();
+    db.exec(`
+      INSERT INTO devices(id,name,platform,token_hash,authorized_at) VALUES ('desktop','本机','Windows','private-token',1);
+      INSERT INTO device_permissions(id,device_id,scope,token_hash,approved_at,expires_at)
+        VALUES ('grant','desktop','stats','private-stats',1,2);
+      INSERT INTO posts(publication_id,alias,status) SELECT id,'folder','active' FROM publications;
+      UPDATE revisions SET has_body = 0;
+      INSERT INTO publications(id,kind,document_id,created_at,updated_at) SELECT 'share','share',id,1,1 FROM documents;
+      INSERT INTO shares(publication_id,short_id,visibility,burn_after_read,created_at) VALUES ('share','private-path','link',1,1);
+    `);
+    await restoreSnapshot({ target, key: createBackupKey(backupKey), snapshotId: (await service().create()).id, restoreDir: dir });
+    expect((await verifyRestoredDataDir({ dataDir: dir, config })).filter(c => !c.ok)).toEqual([]);
+    expect(compareRestoreAccess(dataDir, dir).ok).toBe(true);
+    db.prepare("UPDATE shares SET burned_at = ? WHERE publication_id = 'share'").run(now);
+    db.prepare("UPDATE devices SET revoked_at = ? WHERE id = 'desktop'").run(now);
+    db.exec("INSERT INTO document_protection(document_id,paused,version,updated_at) VALUES ('draft',1,1,1)");
+    const check = compareRestoreAccess(dataDir, dir);
+    expect(check.ok).toBe(false);
+    expect(check.detail).toMatch(/分享 1.*设备 1.*管理授权 1.*文档暂停 1/);
+    expect(check.detail).not.toContain('private-');
+    expect(db.prepare('SELECT burned_at FROM shares').pluck().get()).toBe(now);
+    expect(compareRestoreAccess(join(dir, 'unavailable'), dir).ok).toBe(false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 it('恢复目录必须位于在线数据目录之外', () => {
   expect(() => assertRestoreDestination(dataDir, dataDir)).toThrow('不能位于在线数据目录内');
   expect(() => assertRestoreDestination(dataDir, join(dataDir, 'restore'))).toThrow('不能位于在线数据目录内');
@@ -136,6 +165,9 @@ it('恢复模式强制本机监听并关闭插件发布', async () => {
   try {
     expect((await restoreApp.inject({ method: 'POST', url: '/api/auth/device/start', payload: {} })).statusCode).toBe(404);
     expect((await restoreApp.inject({ method: 'POST', url: '/api/publish/jobs' })).statusCode).toBe(404);
+    for (const url of ['/api/publish/review', '/api/publish/preview']) {
+      expect((await restoreApp.inject({ method: 'POST', url })).statusCode).toBe(404);
+    }
     const health = await restoreApp.inject({ url: '/healthz' });
     expect(health.json()).toMatchObject({ status: 'ok', restoreMode: true });
     expect((await restoreApp.inject({ url: '/' })).headers['x-restore-mode']).toBe('1');
