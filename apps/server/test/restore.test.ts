@@ -165,7 +165,7 @@ it('恢复模式强制本机监听并关闭插件发布', async () => {
   try {
     expect((await restoreApp.inject({ method: 'POST', url: '/api/auth/device/start', payload: {} })).statusCode).toBe(404);
     expect((await restoreApp.inject({ method: 'POST', url: '/api/publish/jobs' })).statusCode).toBe(404);
-    for (const url of ['/api/publish/review', '/api/publish/preview']) {
+    for (const url of ['/api/publish/review', '/api/publish/review/image', '/api/publish/preview']) {
       expect((await restoreApp.inject({ method: 'POST', url })).statusCode).toBe(404);
     }
     const health = await restoreApp.inject({ url: '/healthz' });

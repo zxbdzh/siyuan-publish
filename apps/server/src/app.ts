@@ -177,7 +177,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     // 相关链接与跟随策略独立注册；恢复实例不开放设备接口，也不挂载这些路由。
     registerShareWorkflowRoutes(app, options.db, shareUrl);
     // 恢复出的旧设备凭据也不能读取线上稿预览。
-    registerPublishPreviewRoutes(app, options.db, options.config.publicTags);
+    registerPublishPreviewRoutes(app, options.db, options.config.dataDir, options.config.publicTags);
   }
   // 主题清单在启动时读一次；重新导入资源后需要重启服务才能换版本。
   const page = {

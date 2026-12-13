@@ -165,6 +165,7 @@
   "reviewBefore": "当前线上正文",
   "reviewAfter": "读者预览",
   "reviewStatic": "预览不加载外部资源，链接不可点击。",
+  "reviewImageMissing": "此图无法预览，请核对原图。",
   "reviewFiles": "本次附件 · {count} 个",
   "reviewConfirm": "确认更新选中的 {count} 处",
   "reviewCheck": "逐处预览 · {count} 处",

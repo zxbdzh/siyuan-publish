@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { REVIEW_IMAGE_CHUNK } from '@siyuan-publish/shared';
 import { expect, it, vi } from 'vitest';
 import { PublishSite } from '../src/site.js';
 import { preparePostBatch } from '../src/publish.js';
@@ -48,6 +50,29 @@ it('站点非 JSON 响应仍显示 HTTP 状态，不暴露响应正文', async (
 const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';
 const device = { deviceId, deviceToken };
+
+it('核对旧图按偏移分片，内容与线上摘要不同就拒绝展示', async () => {
+  const bytes = Buffer.alloc(REVIEW_IMAGE_CHUNK + 7, 8);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const proof = { signature: 'a'.repeat(64), expiresAt: Date.now() + 10_000 };
+  const offsets: number[] = [];
+  const site = new PublishSite('https://share.example.test', async (url, init) => {
+    expect(url).toBe('https://share.example.test/api/publish/review/image');
+    expect(init?.credentials).toBe('omit');
+    const input = JSON.parse(init!.body as string);
+    expect(input).toMatchObject({ ...proof, hash });
+    offsets.push(input.offset);
+    return Response.json({ code: 0, data: { mime: 'image/png', size: bytes.length,
+      bytes: bytes.subarray(input.offset, input.offset + REVIEW_IMAGE_CHUNK).toString('base64') } });
+  });
+  const { manifest } = await emptyBatch();
+  const get = () => site.reviewImage(device, manifest, proof, hash, new AbortController().signal);
+  const image = await get();
+  expect(offsets).toEqual([0, REVIEW_IMAGE_CHUNK]);
+  expect(image.size).toBe(bytes.length);
+  bytes[0] = 1;
+  await expect(get()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
 
 it('专题编排按草稿版本核对结果，不接受其他专题的回执或截断的候选列表', async () => {
   const token = 'm'.repeat(43);

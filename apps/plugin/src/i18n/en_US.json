@@ -165,6 +165,7 @@
   "reviewBefore": "Current online version",
   "reviewAfter": "Reader preview",
   "reviewStatic": "External resources and links are disabled in this preview.",
+  "reviewImageMissing": "Preview unavailable. Check the original image.",
   "reviewFiles": "Files included · {count}",
   "reviewConfirm": "Confirm {count} updates",
   "reviewCheck": "Preview {count} destinations",

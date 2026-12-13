@@ -227,6 +227,36 @@ it('读者预览只允许指定设备确认这一处，设置、动态范围或�
   expect((await app.inject(new URL(first.shareUrl).pathname + '?doc=' + childId)).body).toContain('子文档第二版');
   expect((await app.inject({ url: '/api/device/protection/' + childId, headers })).json().data.paused).toBe(true);
 });
+it('核对旧图只允许原设备取本篇当前版本，改密或撤权后原签名失效', async () => {
+  const tree = treeManifest();
+  expect((await upload(tree, treeParts)).statusCode).toBe(202);
+  const first = await finished(tree.jobId);
+  const headers = { authorization: authorDevice.authorization };
+  const review = async (id: string) => {
+    const manifest = { ...replaceChild(first.publicationId, first.revisionId, childV2, { documentId: id }), protectionVersion: 0 };
+    const response = await app.inject({ method: 'POST', url: '/api/publish/review', headers,
+      payload: { manifest, html: childV2.toString() } });
+    expect(response.statusCode).toBe(200);
+    const { signature, expiresAt } = response.json().data;
+    return { manifest, signature, expiresAt, hash: digest(png), offset: 0 };
+  };
+  const get = (payload: object, authorization = authorDevice.authorization) =>
+    app.inject({ method: 'POST', url: '/api/publish/review/image', headers: { authorization }, payload });
+  const root = await review(documentId);
+  const image = await get(root);
+  expect(image.statusCode).toBe(200);
+  expect(image.headers['cache-control']).toBe('no-store');
+  expect(image.json().data).toEqual({ mime: 'image/png', size: png.length, bytes: png.toString('base64') });
+  expect((await get(await review(childId))).statusCode).toBe(404);
+  expect((await get({ ...root, hash: 'a'.repeat(64) })).statusCode).toBe(404);
+  expect((await get({ ...root, expiresAt: root.expiresAt + 1 })).statusCode).toBe(409);
+  expect((await get(root, addDevice().authorization)).statusCode).toBe(401);
+  db.prepare("UPDATE shares SET visibility = 'password', password_hash = 'changed' WHERE publication_id = ?").run(first.publicationId);
+  expect((await get(root)).statusCode).toBe(409);
+  const changed = await review(documentId);
+  db.prepare('UPDATE devices SET revoked_at = 1 WHERE id = ?').run(authorDevice.id);
+  expect((await get(changed)).statusCode).toBe(401);
+});
 it('去向摘要不传成员，更新一篇保留同套其他成员的上线时间，原稿确认不新增版本', async () => {
   const tree = treeManifest();
   expect((await upload(tree, treeParts)).statusCode).toBe(202);

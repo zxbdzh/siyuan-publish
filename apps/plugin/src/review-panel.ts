@@ -23,19 +23,43 @@ export function taskText(task: UpdateTask, t: Translate, error: (reason: unknown
   return t(({ done: 'reviewSaved', unchanged: 'reviewSame', sending: 'reviewSending', pending: 'reviewPending' } as const)[task.state]);
 }
 
-// 独立沙箱阻止正文访问思源、跳转或外发请求；图片只从本次核对过的附件取。
-function frame(title: string, html: string, files: Map<string, string>) {
+// Chromium 会拦截跨来源的本机 Blob。只给带附件的框保留来源，脚本、跳转和外部请求仍禁用。
+function frame(title: string, html: string, files: Map<string, string>, missing: string,
+  readImage?: (hash: string) => Promise<string | undefined>) {
   const output = element('iframe', 'syp-review-frame');
   output.title = title;
-  output.setAttribute('sandbox', '');
   output.referrerPolicy = 'no-referrer';
-  const body = html.replace(/src="\/assets\/([a-f0-9]{64})\/[^"]*"/g, (_, hash) =>
-    files.has(hash) ? 'src="' + files.get(hash) + '"' : '');
+  const template = element('template');
+  template.innerHTML = html;
+  template.content.querySelectorAll('meta,base,link,iframe,script,object,embed,form').forEach(node => node.remove());
+  template.content.querySelectorAll('[href]').forEach(node => node.removeAttribute('href'));
+  const images = template.content.querySelectorAll('img');
+  output.setAttribute('sandbox', images.length ? 'allow-same-origin' : '');
+  for (const image of images) {
+    const hash = /^\/assets\/([a-f0-9]{64})\//.exec(image.getAttribute('src') ?? '')?.[1];
+    image.removeAttribute('srcset');
+    image.removeAttribute('src');
+    if (hash && files.has(hash)) image.src = files.get(hash)!;
+    else if (hash && readImage) image.dataset.reviewImage = hash;
+    else image.replaceWith(image.alt || missing);
+  }
+  if (readImage) output.onload = async () => {
+    // 先显示文字，逐张补齐原图。取消后不再请求，不用同名的新文件代替。
+    const pending = output.contentDocument?.querySelectorAll<HTMLImageElement>('img[data-review-image]');
+    if (!pending) return;
+    for (const image of pending) {
+      if (!output.isConnected) return;
+      const hash = image.dataset.reviewImage!;
+      const url = files.get(hash) ?? await readImage(hash);
+      if (url) image.src = url;
+      else image.replaceWith(missing);
+    }
+  };
   output.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
     content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <style>html{color-scheme:light dark}body{font:15px/1.8 system-ui;overflow-wrap:anywhere;margin:16px}
     img{max-width:100%}a{pointer-events:none}pre{overflow:auto}td,th{border:1px solid #8886;padding:.3em}table{border-collapse:collapse}</style></head>
-    <body><main inert>${body}</main></body></html>`;
+    <body><main inert>${template.innerHTML}</main></body></html>`;
   return output;
 }
 
@@ -129,11 +153,24 @@ export function showReview(view: HTMLElement, options: {
         const files = new Map<string, string>();
         for (const [index, file] of doc.assets.entries()) {
           const blob = source.assets[index]?.blob;
-          if (!blob || !/^image\/(png|jpeg|gif|webp|avif)$/i.test(blob.type)) continue;
+          if (!blob || !/^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(blob.type)) continue;
           const url = URL.createObjectURL(blob);
           urls.push(url);
           files.set(file.hash, url);
         }
+        const readImage = async (hash: string) => {
+          if (!current() || !list.contains(section)) return;
+          try {
+            const image = await site.reviewImage(device, batch.manifest, p, hash, options.signal);
+            if (!current() || !list.contains(section)) return;
+            const url = URL.createObjectURL(image);
+            urls.push(url);
+            files.set(hash, url);
+            return url;
+          } catch {
+            return;
+          }
+        };
         for (const before of [false, true]) {
           const details = element('details');
           const label = t(before ? 'reviewBefore' : 'reviewAfter');
@@ -142,7 +179,9 @@ export function showReview(view: HTMLElement, options: {
           const metadata = before ? p.previousSummary : [p.summary, p.tags.join(' · ')].filter(Boolean).join(' / ');
           if (metadata) details.append(element('p', 'syp-record-meta', metadata));
           const mount = () => {
-            if (details.open && !details.querySelector('iframe')) details.append(frame(label, before ? p.previousHtml : p.html, files));
+            if (details.open && !details.querySelector('iframe')) {
+              details.append(frame(label, before ? p.previousHtml : p.html, files, t('reviewImageMissing'), before ? readImage : undefined));
+            }
           };
           details.ontoggle = mount;
           section.append(details);

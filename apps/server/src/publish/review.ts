@@ -10,7 +10,7 @@ export const reviewLifetime = 15 * 60_000;
 
 /** 对同一份规范化清单签名，确认后不允许切换设备、去向、附件、源稿或基线。 */
 export function reviewPublication(db: AppDatabase, manifest: PublishManifest, expiresAt: number) {
-  const { review: _review, ...input } = manifest;
+  const input = { ...manifest, review: undefined };
   const doc = input.documents[0]!;
   const epoch = Number(db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck().get() ?? 0);
   if (input.deviceEpoch !== epoch || !input.baseRevisionId || !doc || input.documents.length !== 1 ||
@@ -55,10 +55,16 @@ export function reviewPublication(db: AppDatabase, manifest: PublishManifest, ex
   return { signature, expiresAt, expanded, current };
 }
 
+// 旧图与发布共用同一份短时凭据，读图不要求先同意扩大动态内容范围。
+export function verifiedReview(db: AppDatabase, manifest: PublishManifest, proof: { signature: string; expiresAt: number }) {
+  if (proof.expiresAt <= Date.now()) return;
+  const actual = reviewPublication(db, manifest, proof.expiresAt);
+  if (actual && timingSafeEqual(Buffer.from(actual.signature, 'hex'), Buffer.from(proof.signature, 'hex'))) return actual;
+}
+
 export function checkReview(db: AppDatabase, manifest: PublishManifest) {
   const proof = manifest.review;
-  if (!proof || proof.expiresAt <= Date.now()) return 'BASE_CONFLICT';
-  const actual = reviewPublication(db, manifest, proof.expiresAt);
-  if (!actual || !timingSafeEqual(Buffer.from(actual.signature, 'hex'), Buffer.from(proof.signature, 'hex'))) return 'BASE_CONFLICT';
-  if (actual.expanded && !proof.confirmedScope) return 'DYNAMIC_SCOPE_EXPANDED';
+  const actual = proof && verifiedReview(db, manifest, proof);
+  if (!actual) return 'BASE_CONFLICT';
+  if (actual.expanded && !proof?.confirmedScope) return 'DYNAMIC_SCOPE_EXPANDED';
 }

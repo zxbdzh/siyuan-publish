@@ -384,6 +384,14 @@ export const readerReviewSchema = z.object({
 });
 export type ReaderReview = z.infer<typeof readerReviewSchema>;
 
+/** 思源转发仅返回文本。分片读取旧图，避免在手机上一次性编码整份附件。 */
+export const REVIEW_IMAGE_CHUNK = 768 * 1024;
+export const reviewImageChunk = z.object({
+  mime: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']),
+  size: z.number().int().positive().max(SHARE_FILE_MIB * 1024 * 1024),
+  bytes: z.string().min(4).max(REVIEW_IMAGE_CHUNK / 3 * 4),
+});
+
 export const apiResponseSchema = <T extends z.ZodTypeAny>(data: T) =>
   z.object({
     code: z.number().int(),

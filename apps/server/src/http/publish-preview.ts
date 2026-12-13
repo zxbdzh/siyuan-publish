@@ -1,8 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { open } from 'node:fs/promises';
+import { join } from 'node:path';
+import { load } from 'cheerio';
+import { REVIEW_IMAGE_CHUNK, reviewImageChunk, sha256HexSchema } from '@siyuan-publish/shared';
 import { PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, publishManifestSchema, publishPreviewSchema } from '@siyuan-publish/shared';
-import { reviewLifetime, reviewPublication } from '../publish/review.js';
+import { reviewLifetime, reviewPublication, verifiedReview } from '../publish/review.js';
 import { protectionVersion } from '../publish/document-protection.js';
 import { renderDynamicSnapshots } from '../publish/dynamic-snapshots.js';
 import { rewriteDocumentLinks } from '../publish/html-link-rewriter.js';
@@ -26,7 +30,7 @@ function ok(request: FastifyRequest, data: unknown) {
  * 设备接管前的差异预览（D24）：只读、不入队，插件据此让作者确认一次。
  * 清单里的正文不必上传，服务端只用元数据与摘要比对当前版本。
  */
-export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDatabase, publicTags: readonly string[] = []): void {
+export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDatabase, dataDir: string, publicTags: readonly string[] = []): void {
   const currentEpoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck();
   // 与上传接口的 withdraw 同义：0 表示这次提交不会撤下缺席文章，也不恢复已下线文章。
   const withdrawSchema = z.enum(['0', '1']).optional();
@@ -66,6 +70,37 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
     }
   });
 
+  const imageInput = z.object({ manifest: publishManifestSchema, signature: sha256HexSchema,
+    expiresAt: z.number().int().positive().safe(), hash: sha256HexSchema, offset: z.number().int().nonnegative().safe() }).strict();
+  const findImage = db.prepare(`SELECT a.mime, a.size, a.storage_key AS storageKey FROM assets a
+    JOIN revision_assets ra ON ra.asset_hash = a.hash WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
+  app.post('/api/publish/review/image', { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const auth = authenticateDevice(db, request.headers.authorization);
+    const input = imageInput.safeParse(request.body);
+    if (auth.status !== 'authenticated' || (input.success && input.data.manifest.deviceId !== auth.device.id)) {
+      return fail(request, reply, 401, 'AUTH_REQUIRED', '请用发起核对的设备查看。');
+    }
+    if (!input.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '旧图请求无效。');
+    const { manifest, hash, offset } = input.data;
+    const review = verifiedReview(db, manifest, input.data);
+    if (!review) return fail(request, reply, 409, 'BASE_CONFLICT', '请重新核对这一处。');
+    const missing = () => fail(request, reply, 404, 'NOT_FOUND', '原图暂不可用。');
+    // 同套资料集共用版本号，仍须确认此图直接出现在当前篇的线上正文中。
+    const $ = load(review.current.html, {}, false);
+    if (!$('img[src^="/assets/' + hash + '/"]').length) return missing();
+    const asset = findImage.get(manifest.baseRevisionId, hash) as { mime: string; size: number; storageKey: string } | undefined;
+    if (!asset || !reviewImageChunk.shape.mime.safeParse(asset.mime).success || !reviewImageChunk.shape.size.safeParse(asset.size).success ||
+        offset >= asset.size || offset % REVIEW_IMAGE_CHUNK !== 0) return missing();
+    const file = await open(join(dataDir, asset.storageKey), 'r').catch(() => undefined);
+    if (!file) return missing();
+    try {
+      const part = Buffer.allocUnsafe(Math.min(REVIEW_IMAGE_CHUNK, asset.size - offset));
+      const { bytesRead } = await file.read(part, 0, part.length, offset);
+      if (bytesRead !== part.length) return missing();
+      return ok(request, { mime: asset.mime, size: asset.size, bytes: part.toString('base64') });
+    } finally { await file.close(); }
+  });
   app.post<{ Querystring: { withdraw?: unknown; automatic?: unknown; metadata?: unknown } }>('/api/publish/preview', { bodyLimit: 1_048_576 },
     async (request, reply) => {
       reply.header('cache-control', 'no-store');

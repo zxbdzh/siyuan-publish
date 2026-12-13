@@ -5,6 +5,9 @@ import { postAliasSchema, destinationPageSchema, readerReviewSchema, type Publis
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError, pluginError } from './message-error.js';
 import type { PreparedShare } from './publish.js';
+import { REVIEW_IMAGE_CHUNK, reviewImageChunk, type ReaderReview } from '@siyuan-publish/shared';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -347,6 +350,35 @@ export class PublishSite {
     }));
     if (!review.success) throw new SiteError('INVALID_RESPONSE');
     return review.data;
+  }
+
+  async reviewImage(device: Device, manifest: PublishManifest, proof: Pick<ReaderReview, 'signature' | 'expiresAt'>,
+    hash: string, signal: AbortSignal) {
+    const { signature, expiresAt } = proof;
+    const digest = sha256.create();
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    let mime: string | undefined;
+    let size: number | undefined;
+    for (let offset = 0; ; offset += REVIEW_IMAGE_CHUNK) {
+      const chunk = reviewImageChunk.safeParse(await this.request('/api/publish/review/image', {
+        method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
+        body: JSON.stringify({ manifest, signature, expiresAt, hash, offset }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      }));
+      if (!chunk.success) throw new SiteError('INVALID_RESPONSE');
+      mime ??= chunk.data.mime;
+      size ??= chunk.data.size;
+      const bytes = Uint8Array.from(atob(chunk.data.bytes), char => char.charCodeAt(0));
+      if (mime !== chunk.data.mime || size !== chunk.data.size || bytes.length !== Math.min(REVIEW_IMAGE_CHUNK, size - offset)) {
+        throw new SiteError('INVALID_RESPONSE');
+      }
+      digest.update(bytes);
+      parts.push(bytes);
+      if (offset + bytes.length === size) break;
+    }
+    // 同一文件名可能已换图，只有和线上正文引用的摘要一致才能展示。
+    if (bytesToHex(digest.digest()) !== hash) throw new SiteError('INVALID_RESPONSE');
+    return new Blob(parts, { type: mime });
   }
   private parsePostState(data: Record<string, unknown>): PostState {
     if (data.blogPaused !== undefined && typeof data.blogPaused !== 'boolean') throw new SiteError('INVALID_RESPONSE');
