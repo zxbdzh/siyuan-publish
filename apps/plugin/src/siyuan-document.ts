@@ -273,6 +273,14 @@ export async function readAutomaticSource(documentId: string, notebookId: string
   return raw;
 }
 
+// 逐篇替换沿用线上目录位置，不能把本地树路径当成一次目录调整。
+export function standaloneDocument(source: SourceDocument): SourceDocument {
+  const doc = { ...source };
+  delete doc.treePath;
+  delete doc.siblingOrder;
+  return doc;
+}
+
 export async function exportDocument(documentId: string, notebookId: string, transport: PublishTransport = fetch,
   blog = false, untitledTitle = '无标题', budget?: ShareBudget): Promise<SourceDocument> {
   return (await readExport(documentId, notebookId, transport, blog, untitledTitle, budget)).source;
@@ -463,8 +471,7 @@ export async function exportSelectedShareDocuments(documentId: string, notebookI
   const current = sources.find((source) => source.documentId === documentId);
   if (!current?.treePath) throw pluginError('errorSiyuanDocumentTreeChanged', '文档树已变化，请重新核对。');
   if (sources.length === 1 && !keepDirectory) {
-    const { treePath: _path, ...source } = current;
-    return { sources: [source], target: { documentId, notebookId, scope: 'doc', rootPath: current.hpath } };
+    return { sources: [standaloneDocument(current)], target: { documentId, notebookId, scope: 'doc', rootPath: current.hpath } };
   }
   const treePath = current.treePath;
   const sameTree = sources.every((source) => source.treePath === treePath || source.treePath?.startsWith(`${treePath}/`));
@@ -479,8 +486,8 @@ export async function exportShareDocuments(documentId: string, notebookId: strin
   const budget: ShareBudget = { files: MAX_PUBLISH_FILES, bytes: SHARE_SOURCE_MIB * mib };
   if (scope === 'doc') {
     progress(1, 1);
-    const { treePath: _treePath, ...source } = await exportDocument(documentId, notebookId, transport, false, untitledTitle, budget);
-    return { sources: [source], target: { documentId, notebookId, scope, rootPath: source.hpath } };
+    const source = await exportDocument(documentId, notebookId, transport, false, untitledTitle, budget);
+    return { sources: [standaloneDocument(source)], target: { documentId, notebookId, scope, rootPath: source.hpath } };
   }
   const { rows, treePath } = await readShareTree(documentId, notebookId, scope, transport, untitledTitle);
   // 复用思源的目录排序；只读一次每个目录，并限制排序元数据的响应体。

@@ -4,7 +4,7 @@ import type { DocumentTarget } from './document-home.js';
 import { preparePostBatch, prepareShareChange, type PreparedShare } from './publish.js';
 import type { PublishTransport } from './publish-transport.js';
 import { SiteError, type Device, type PublishSite } from './site.js';
-import { freezeDocument } from './siyuan-document.js';
+import { freezeDocument, standaloneDocument } from './siyuan-document.js';
 
 export type Destination = { kind: 'share' | 'post'; publicationId: string; revisionId: string;
   burn?: boolean; historyPaused?: boolean; name: string; access: string; url: string; count: number; position: number };
@@ -35,7 +35,7 @@ export async function prepareReviews(target: DocumentTarget, selected: Destinati
   const { epoch, protectionVersion } = await site.getDevice(device);
   if (protectionVersion === undefined) throw new SiteError('UPGRADE_REQUIRED');
   const frozen = await freezeDocument(target.id, target.notebookId, transport, selected.some(d => d.kind === 'post'), untitled);
-  const { treePath, ...blog } = frozen.blog;
+  const blog = standaloneDocument(frozen.blog);
   const checkDraft = async () => {
     const ids = frozen.path.slice(1, -3).split('/');
     if ((await fetchDrafts(ids, transport)).size) throw new SiteError('BLOG_DRAFT');

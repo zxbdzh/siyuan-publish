@@ -40,7 +40,6 @@ it('先记两条再发出，团队响应丢失后读回成功，博客冲突互�
     expect(history.list()).toHaveLength(2);
     expect(options).toMatchObject({ noWithdraw: true, previewEpoch: 3 });
     const manifest = JSON.parse(String(batch.form.get('manifest')));
-    expect(manifest).toMatchObject({ protocol: 7, protectionVersion: 9, deviceEpoch: 3 });
     throw new SiteError(manifest.kind === 'share' ? 'UNREACHABLE' : 'BASE_CONFLICT');
   });
   vi.spyOn(site, 'getJob').mockResolvedValue({ state: 'done', shareUrl: 'https://site.test/p/example' });
@@ -50,6 +49,14 @@ it('先记两条再发出，团队响应丢失后读回成功，博客冲突互�
   expect(submit).not.toHaveBeenCalled();
   plan.items[1]!.confirmedScope = true;
   await send();
+  expect(submit).toHaveBeenCalledTimes(2);
+  // 核对实际发出的清单，内存中值为 undefined 的可选字段不会写入请求。
+  for (const [, batch] of submit.mock.calls) {
+    const manifest = JSON.parse(String(batch.form.get('manifest')));
+    expect(manifest).toMatchObject({ protocol: 7, protectionVersion: 9, deviceEpoch: 3, target: { scope: 'doc' } });
+    expect(manifest.documents[0]).not.toHaveProperty('treePath');
+    expect(manifest.documents[0]).not.toHaveProperty('siblingOrder');
+  }
   expect(history.list().map(item => item.state).sort()).toEqual(['done', 'failed']);
   expect(new Set(history.list().map(item => item.group)).size).toBe(1);
   expect([...storage.values()].join()).not.toMatch(/device-secret|不落盘|不存储|aaaaaaa/);
