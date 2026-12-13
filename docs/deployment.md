@@ -1,6 +1,6 @@
 # 部署与运维手册
 
-适用于 siyuan-publish 0.1.16。部署形态固定为**单实例**：一个 Node.js 进程、一个 SQLite 文件、一个数据目录，前面放 HTTPS 反向代理。不支持多实例共享同一数据目录。
+适用于 `0.2.0`。站点以单实例运行，一个 Node.js 进程使用一份 SQLite 数据库和数据目录，前面放 HTTPS 反向代理。不支持多实例共用数据目录。从 `0.1.16` 升级请先看[第 7 节](#7-升级与回滚)。
 
 仓库内的示例：`deploy/docker-compose.yml`、`deploy/nginx.conf.example`、`deploy/Caddyfile.example`。
 
@@ -46,20 +46,18 @@ BACKUP_KEY=...
 
 ### 2.2 构建并启动
 
+以下步骤用于首次安装。镜像内的 `node` 用户（UID 1000）必须能写入 `deploy/data`。请在 `deploy/` 下先建好目录，再启动容器。已有站点请按[第 7 节](#7-升级与回滚)升级。
+
 ```bash
-docker compose build
-docker compose up -d
-docker compose ps          # 等待 healthy
+mkdir -p data
+sudo chown 1000:1000 data
+docker compose build app
+docker compose up -d --wait app
+docker compose ps
 curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-`deploy/docker-compose.yml` 把端口绑定在 `127.0.0.1:8080`，只允许本机反向代理访问。数据以 bind mount 挂在 `deploy/data`，首次启动前确保目录可写：
-
-```bash
-mkdir -p data && sudo chown -R 1000:1000 data
-```
-
-镜像内的进程以 `node`（uid 1000）运行；用具名卷时 Docker 会自动继承镜像目录权限，用 bind mount 则需按上面处理。
+默认只监听宿主机的 `127.0.0.1:8080`，由本机反向代理提供 HTTPS。
 
 ### 2.3 导入思源静态资源
 
@@ -207,7 +205,7 @@ curl -fsS "https://你的域名/api/backups?target=local" \
 
 ### 6.2 恢复到隔离目录
 
-恢复只写新目录，不碰在线数据。准备一个空目录，例如 `/srv/siyuan-restore`：
+准备一个空目录，例如 `/srv/siyuan-restore`。确保它与原站数据目录相互独立，容器用户（UID 1000）有读写权。恢复自检会用执行命令的站点版本打开并升级**副本**，请保留原始备份。
 
 ```bash
 cd /srv/siyuan-publish/deploy
@@ -232,12 +230,13 @@ docker compose run --rm --no-deps \
 
 ```bash
 docker run --rm --network host \
-  -e RESTORE_MODE=true -e DATA_DIR=/srv/siyuan-restore -e PORT=8081 \
+  --mount type=bind,src=/srv/siyuan-restore,dst=/data \
+  -e RESTORE_MODE=true -e DATA_DIR=/data -e PORT=8081 \
   -e SITE_URL=https://你的域名 \
   siyuan-publish:local node dist/index.js
 ```
 
-打开 `http://127.0.0.1:8081/` 核对首页、文章与评论；`/healthz` 应返回 `restoreMode: true`，插件发布接口应返回 404。
+从服务器本机打开 `http://127.0.0.1:8081/`，核对首页、文章与留言。`/healthz` 应返回 `restoreMode: true`，插件发布和发布预览应返回 404。不要把隔离端口接到反向代理。以上示例假定镜像标签为 `local`。
 
 **先停止写入并保留原站数据副本**。记录停写时间、最后成功的任务和备份时间。对比期间如果又有写入，换空目录重新比对。逐项核实以下内容。
 
@@ -259,27 +258,29 @@ curl -fsS https://你的域名/healthz
 
 ## 7. 升级与回滚
 
-升级前必须有一份**升级前创建**的备份，并确认 `BACKUP_KEY` 可用。
+从 `0.1.16` 升级时，站点会依次应用 0021 至 0030。**先升级站点，核对原地址，再升级各设备的插件。** 分享与博客共用站点，一起升级。无需重发旧文。
+
+1. 记下当前版本、自动发布设备、最近成功任务和停写时间。暂停写入，按第 6 节创建并验证备份，另存原镜像和配置。保管好两把密钥以及 `data/burn-session.key`。不要用正式焚毁链接试读。
+2. 在已核实版本的源码目录下确认 `deploy/.env` 和 `deploy/data` 指向预期配置与原数据目录。解压到新目录时，Compose 默认会使用新目录下的 `data`，看到初始化页应先停止并检查挂载。
+3. 下例使用仓库自带的 Compose 配置和 8080 端口。先为新镜像指定独立的 `IMAGE_TAG`，如 `0.2.0-rc1`，并确认实际镜像名和数据挂载。用预构建镜像的主机先载入对应架构的镜像，跳过构建。再在 `deploy/` 执行启动命令。站点会一起执行待应用的升级脚本。任一脚本失败，整批撤销，排除原因后可重试。
 
 ```bash
-# 1. 备份
-curl -fsS -X POST .../api/backups -d '{"target":"local"}' ...
-
-# 2. 拉取新代码/镜像并以固定 tag 构建
-git fetch && git checkout <新版本标签>
-docker compose build
-docker tag siyuan-publish:local siyuan-publish:<新版本>
-docker compose up -d          # 启动时自动执行向前迁移
-
-# 3. 验证
-curl -fsS https://你的域名/healthz
-docker compose logs --since 10m app | grep -i error
+docker compose build app
+docker compose up -d --wait app
+docker compose ps
+curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-先升级站点，用旧插件核对原地址、目录和权限后再升级各端插件。新版启动时若任一待执行脚本失败，会撤销本次整批迁移。迁移已成功后无法自动降级。
+4. 确认 `version` 是 `0.2.0`、`database` 是 `ok`。从原地址检查博客旧别名、分享子篇、章节和密码。旧的密码会话可能需要重新解锁。双域部署再检查分享页返回博客、站内查找和留言。按第 3 节复核两个域名的访问日志。
+5. 先用旧插件确认设备与原开关。各设备更新插件后，在「发布中心 → 站点与设备」核实绑定、主题、剩余空间和最近备份。留言、统计、专题需分别授权。站点未升级时，新插件可用原有单处操作。遇到需要核对暂停状态的旧请求时，新站会要求更新插件。
+6. 用合成文档试一次只更新团队版，再回读客户链接和博客。核对无误后恢复写入。
+
+### 回滚时先确认数据版本
+
+迁移成功后无法自动降级。请保留支持现有权限的站点，暂停有问题的操作。
 
 - **新版本未改动数据结构**。确认旧程序能执行当前权限后，再换回上一镜像并运行 `docker compose up -d`。
-- **新版本已执行迁移**。不要让旧镜像直接打开新库。按第 6 节用升级前的备份在空目录中演练，并保留升级后的数据和权限差异。
+- **新版本已执行迁移**。不要用旧程序打开新库或已被新版本自检升级的副本。按第 6 节单独核对差异。需要旧程序验证时，用原版本在另一空目录重新恢复升级前的原始备份。旧版本无法落实已有权限收紧、暂停或焚毁记录时，保持隔离。
 
 升级思源版本后需重新执行 2.3 的静态资源导入，再重启应用。
 

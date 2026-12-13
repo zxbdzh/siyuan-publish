@@ -3,8 +3,15 @@ node_modules
 **/dist
 .git
 .github
-data
-backups
+# Compose 的配置、原数据和回退副本均不参与镜像构建。
+**/.env
+**/.env.*
+**/data
+deploy/data.bak-*
+**/backups
+.pi
+dist
+apps/plugin/package.zip
 coverage
 *.sqlite
 *.log
