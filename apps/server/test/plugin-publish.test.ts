@@ -236,9 +236,26 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
       }, { timeout: 5000, interval: 20 }).toBe('done');
       if (status.state !== 'done' || !('shareUrl' in status)) throw new Error('没有分享链接');
       const entry = load(await (await fetch(status.shareUrl)).text());
-      const items = entry('[aria-label="分享文档"] a').toArray();
-      expect(items.length ? items.map((item) => entry(item).text()) : [entry('h1').text()]).toEqual(preview);
-      // 整本先核对全部目录项，再抽查首、中、尾正文，避免 2,000 次 HTTP 请求拖慢定向测试。
+      const items = entry('[aria-label="分享文档"] li a').toArray();
+      const names = items.map(item => entry(item).text());
+      expect(names.length).toBeLessThanOrEqual(20);
+      // 每页只带一组标题。通过翻页接口核对整本顺序，再独立访问首、中、尾正文。
+      if (scope === 'notebook') {
+        expect(entry('main').text()).not.toContain(preview[1_000]);
+        for (let offset = names.length; offset < preview.length;) {
+          const response = await fetch(status.shareUrl + '/contents', { method: 'POST',
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify({ documentId, offset }) });
+          expect(response.status).toBe(200);
+          const page = await response.json() as { items: { title: string; documentId: string }[] };
+          expect(page.items.length).toBeGreaterThan(0);
+          for (const item of page.items) {
+            names.push(item.title);
+            items.push(entry('<a>').text(item.title).attr('href', status.shareUrl + '?doc=' + item.documentId)[0]!);
+          }
+          offset = names.length;
+        }
+      }
+      expect(names.length ? names : [entry('h1').text()]).toEqual(preview);
       const linkedItems = scope === 'notebook' ? [items[0]!, items[1_000]!, items[1_999]!] : items;
       for (const item of linkedItems) {
         const linked = await fetch(new URL(entry(item).attr('href')!, origin));

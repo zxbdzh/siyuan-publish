@@ -43,6 +43,9 @@ export type ArticlePageOptions = {
   showSiteName?: boolean;
   unavailableText?: string;
   shareDirectory?: string;
+  beforeTitle?: string;
+  readingInfo?: string;
+  homeLabel?: string;
   /** 分享页：单篇也显示本文目录，右栏和正文并排。 */
   sharePage?: boolean;
   shareUnlock?: string;
@@ -859,7 +862,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const article = blog?.section === 'article';
   const merged = options.html !== null && (!blog || article) ? mergeArticleTitle(options.html, options.title) : undefined;
   // 目录与文内链接继续使用原 id，合并后唯一的跳转目标是页标题。
-  const titleHeading = `<h1 class="article-title"${merged?.id ? ` id="${escapeHtml(merged.id)}"` : ''}>${title}</h1>`;
+  const titleHeading = `${options.beforeTitle ?? ''}<h1 class="article-title"${merged?.id ? ` id="${escapeHtml(merged.id)}"` : ''}>${title}</h1>${options.readingInfo ?? ''}`;
   const sharePage = options.sharePage === true;
   // 分享页（单篇或多篇）都显示本文目录；博客文章沿用原标题。
   const toc = (article || sharePage) && options.headings
@@ -886,6 +889,8 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 
   // 渲染脚本放在正文之后、主题切换之前，初始化时能读到已挂载的块。
   const scripts = [
+    // 保留深链片段，解锁跳转后仍回到原章节。
+    options.shareUnlock ? `<script nonce="${options.nonce}">if(location.hash){const f=document.querySelector('.share-unlock form');if(f)f.action+=location.hash}</script>` : '',
     // 只按本次正文的图片启用灯箱；复制按钮仍限定博客文章。
     hasImages ? `<script nonce="${options.nonce}">${articleLightboxScript}</script>` : '',
     copyTools ? `<script nonce="${options.nonce}">${articleToolsScript}</script>` : '',
@@ -905,7 +910,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
     <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['graph', '/graph', '关系图'], ['search', '/search', '搜索']] as const)
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
-    : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : '返回首页'}</a>${toggle}</header>`;
+    : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : escapeHtml(options.homeLabel ?? '返回首页')}</a>${toggle}</header>`;
 
   const body = options.html === null ? '' : articleBody(merged?.html ?? options.html);
   const articleContent = options.html === null ? '' : hasImages
@@ -916,7 +921,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   <section class="unavailable-panel">
     <h1 class="article-title" id="unavailable-title">${title}</h1>
     <p>${escapeHtml(options.unavailableText ?? '请向分享者获取有效链接。')}</p>
-    <a class="unavailable-home" href="${options.homeHref ?? '/'}">返回首页</a>
+    <a class="unavailable-home" href="${options.homeHref ?? '/'}">${escapeHtml(options.homeLabel ?? '返回首页')}</a>
   </section>
 </main>`
     : options.shareUnlock ? `<main class="share-unlock" aria-labelledby="share-unlock-title">

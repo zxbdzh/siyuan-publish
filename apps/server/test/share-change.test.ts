@@ -210,6 +210,33 @@ it('去向摘要不传成员，更新一篇保留同套其他成员的上线时�
   expect(await get(documentId)).toMatchObject({ memberUpdatedAt: root.memberUpdatedAt, revisionId: second.revisionId });
   expect((await get(childId)).memberUpdatedAt).toBeGreaterThan(root.memberUpdatedAt);
 });
+it('资料集按当前版本查正文和修订，不混入旧稿、移出成员或同名分享', async () => {
+  const tree = treeManifest();
+  expect((await upload(tree, treeParts)).statusCode).toBe(202);
+  const first = await finished(tree.jobId);
+  const path = new URL(first.shareUrl).pathname;
+  const lookup = (query: string, more = {}) => app.inject({ method: 'POST', url: path + '/contents',
+    payload: { documentId, query, ...more } });
+  const hit = await lookup('第一版');
+  expect(hit.headers['cache-control']).toContain('no-store');
+  expect(hit.json().items).toMatchObject([{ documentId: childId, snippet: '子文档第一版' }]);
+  expect((await lookup('第一版', { titlesOnly: true })).json().items).toEqual([]);
+  const change = replaceChild(first.publicationId, first.revisionId, childV2);
+  expect((await upload(change, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  const second = await finished(change.jobId);
+  expect((await lookup('第一版')).json().items).toEqual([]);
+  expect((await lookup('', { since: 1 })).json().items).toMatchObject([{ documentId: childId, change: 'revised' }]);
+  const page = load((await app.inject(path)).body);
+  expect(page('[rel="next"]').attr('href')).toBe(path + '?doc=' + childId);
+  expect(page('main').text()).not.toContain('第二版');
+  db.prepare('DELETE FROM share_revision_documents WHERE revision_id = ? AND document_id = ?').run(second.revisionId, childId);
+  expect((await lookup('第二版')).json().items).toEqual([]);
+  expect((await lookup('', { documentId: childId })).statusCode).toBe(404);
+  db.prepare('UPDATE shares SET revoked_at = 1').run();
+  const revoked = await lookup('正文');
+  expect(revoked.statusCode).toBe(404);
+  expect(revoked.body).not.toContain('根文档');
+});
 it('replace 只替换目标成员，保留目录顺序、主文档正文和线上资源', async () => {
   const initial = treeManifest();
   expect((await upload(initial, treeParts)).statusCode).toBe(202);

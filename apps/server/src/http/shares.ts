@@ -8,6 +8,9 @@ import type { AppDatabase } from '../db.js';
 import type { Config } from '../config.js';
 import { BURN_SESSION_MS } from '../publish/burn.js';
 import { readableBlogPost } from '../publish/blog-discovery.js';
+import { shareReading } from '../publish/share-reading.js';
+import { collectionView } from '../render/collection.js';
+import { hashToken } from './auth-tokens.js';
 import { removeSearchIndex } from '../search/index.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { escapeHtml, renderArticlePage } from '../render/article-page.js';
@@ -28,8 +31,13 @@ const canReadShare = `s.short_id = ? AND p.kind = 'share'
 // 焚毁后正文版本仍在，但状态已改成 withdrawn；这里按当前版本关联，由 burned_at 决定能否阅读。
 type ActiveShare = { publicationId: string; revisionId: string | null; documentId: string;
   visibility: 'link' | 'public' | 'password'; passwordHash: string | null;
-  burnAfterRead: number; burnedAt: number | null };
+  burnAfterRead: number; burnedAt: number | null; expiresAt: number | null; createdAt: number; seq: number; commentsEnabled: number };
 const sessionSeconds = 12 * 60 * 60;
+const lookupInput = z.object({
+  documentId: documentIdSchema, offset: z.number().int().min(0).max(2000).default(0),
+  query: z.string().trim().max(100).optional(), titlesOnly: z.boolean().optional(),
+  since: z.number().int().positive().optional(), resume: documentIdSchema.optional(), check: z.boolean().optional(),
+}).strict();
 // 未配置站点名时的标题兜底，与博客端保持一致。
 const defaultSiteName = '思源发布站';
 const cookieName = (shortId: string) => `__Host-siyuan-read-${shortId}`;
@@ -67,11 +75,12 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
   config: Pick<Config, 'siteUrl' | 'shareUrl' | 'authorName'>, homeHref = '/') {
   const active = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, p.document_id AS documentId,
     s.visibility, s.password_hash AS passwordHash, s.burn_after_read AS burnAfterRead,
-    s.burned_at AS burnedAt ${shareRevisions} WHERE ${canReadShare}`);
+    s.burned_at AS burnedAt, s.expires_at AS expiresAt, r.seq, r.created_at AS createdAt, p.comments_enabled AS commentsEnabled
+    ${shareRevisions} WHERE ${canReadShare} AND (r.state = 'active' OR s.burned_at IS NOT NULL)`);
   const mainDocument = db.prepare('SELECT title, html, summary FROM revisions WHERE id = ?');
   const extraDocument = db.prepare('SELECT title, html FROM share_revision_documents WHERE revision_id = ? AND document_id = ?');
-  const directory = db.prepare(`SELECT document_id AS documentId, title, tree_path AS treePath FROM share_revision_documents
-    WHERE revision_id = ? ORDER BY position`);
+  const reading = shareReading(db);
+  const lookupLimit = createRateLimit(60, 60_000);
   const findAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
     WHERE ra.revision_id = ? AND a.hash = ? LIMIT 1`);
@@ -108,6 +117,32 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     if (!match || Number(match[1]) !== expiry) return false;
     return timingSafeEqual(burnSign(shortId, burnedAt, expiry), Buffer.from(match[2]!, 'base64url'));
   }
+  // 查询、附件和留言均逐次验证短链接、密码版本与焚毁会话。查询不会认领焚毁机会。
+  function readable(request: FastifyRequest, shortId: string, documentId?: string) {
+    const share = findShare(shortId);
+    if (!share?.revisionId || !mayRead(request, shortId, share)) return;
+    if (share.burnAfterRead && !share.burnedAt) return;
+    if (share.burnedAt !== null && !burnSessionValid(request, shortId, share.burnedAt)) return;
+    if (documentId !== undefined && documentId !== share.documentId && !reading.get(share.revisionId, documentId)) return;
+    return { ...share, revisionId: share.revisionId };
+  }
+
+  app.post<{ Params: { shortId: string } }>('/p/:shortId/contents', { bodyLimit: 2048 }, async (request, reply) => {
+    privateResponse(reply);
+    const input = lookupInput.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ message: '请检查查找条件。' });
+    const { shortId } = request.params;
+    const share = readable(request, shortId, input.data.documentId);
+    if (!share) return reply.code(404).send({ message: '无法继续阅读，请重新打开分享。' });
+    if (input.data.check) return { seq: share.seq };
+    if (input.data.query && !lookupLimit.allow(hashToken(request.ip))) {
+      return reply.code(429).send({ message: '查找太频繁，请稍后再试。' });
+    }
+    const { resume } = input.data;
+    const last = resume && !share.burnAfterRead ? reading.get(share.revisionId, resume) : undefined;
+    const changes = reading.list(share.revisionId, input.data);
+    return { ...changes, seq: share.seq, ...(last ? { resume: { title: last.title, documentId: last.documentId, seq: last.seq } } : {}) };
+  });
   // 博客文章公开，只要资源仍被某篇在线文章当作当前版本引用就允许匿名读取。
   const findPostAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
     FROM assets a JOIN revision_assets ra ON ra.asset_hash = a.hash
@@ -177,7 +212,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       unavailableText: '这条分享已被读者打开，阅读窗口已结束或不属于此浏览器。内容已从本站清理；需要再看，请让分享者重新发送。' }));
   }
 
-  app.get<{ Params: { shortId: string }; Querystring: { doc?: unknown } }>('/p/:shortId', async (request, reply) => {
+  app.get<{ Params: { shortId: string }; Querystring: { doc?: unknown; part?: unknown } }>('/p/:shortId', async (request, reply) => {
     const { shortId } = request.params;
     const share = findShare(shortId);
     const requested = request.query.doc;
@@ -197,29 +232,31 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     privateResponse(reply).type('text/html; charset=utf-8').header('content-security-policy', contentSecurityPolicy(nonce));
     if (!share || !document) {
       return reply.code(404).send(renderArticlePage({
-        title: '分享不可用', html: null, nonce, ...page, homeHref,
+        title: '分享不可用', html: null, nonce, ...page, homeHref: share && requested ? sharePath(shortId) : homeHref,
+        ...(share && requested ? { homeLabel: '返回资料集' } : {}),
         unavailableText: '请向分享者获取有效链接。',
       }));
     }
-    const entries = directory.all(share.revisionId) as Array<{ documentId: string; title: string; treePath: string }>;
-    const paths = new Set(entries.map((entry) => entry.treePath));
-    const navigation = entries.length > 1 ? `<nav class="share-directory" aria-label="分享文档">
-      <details open><summary>分享文档 <span>${entries.length}</span></summary><ul>${entries.map((entry) => {
-        // 用内部 ID 路径统计已分享的祖先，不向访客发送范围外标题。深层条目仍保留标题宽度。
-        let depth = 0;
-        let path = entry.treePath;
-        while (path.lastIndexOf('/') > 0) {
-          path = path.slice(0, path.lastIndexOf('/'));
-          if (paths.has(path)) depth++;
-        }
-        return `<li><a class="share-depth-${Math.min(depth, 4)}" href="${documentPath(shortId, entry.documentId)}"
-          title="${escapeHtml(entry.title)}"${entry.documentId === (requested ?? share.documentId) ? ' aria-current="page"' : ''}>${escapeHtml(entry.title)}</a></li>`;
-      }).join('')}</ul></details></nav>` : '';
+    const id = (requested ?? share.documentId) as string;
+    const context = reading.context(share.revisionId!, id, Number(request.query.part));
+    const collection = collectionView(sharePath(shortId), context);
+    const updatedAt = context ? context.current.changedAt : share.createdAt;
+    const memberSeq = context?.current.seq ?? share.seq;
+    const end = share.burnedAt === null ? share.expiresAt : Math.min(share.expiresAt ?? Infinity, share.burnedAt + BURN_SESSION_MS);
+    const date = (time: number) => new Date(time).toLocaleString('zh-CN', { hour12: false });
+    const note = [updatedAt && ((memberSeq > 1 ? '最近更新 ' : '发布于 ') + date(updatedAt)),
+      end && ((share.burnAfterRead ? '本浏览器可读至 ' : '有效期至 ') + date(end))].filter(Boolean).join(' · ');
+    // 密码进度还绑定本次解锁的会话。密钥和原短码都不写入浏览器存储。
+    const cookie = request.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(cookieName(shortId) + '='));
+    const progressKey = hashToken('reader:' + share.publicationId + (share.visibility === 'password' ? ':' + cookie : ''));
+    const info = `<div class="reading-info" data-reading data-doc="${escapeHtml(id)}" data-seq="${share.seq}" data-content-seq="${memberSeq}"
+      data-collection="${context?.total ?? 1}" data-end="${end ?? ''}" data-mode="${share.burnAfterRead ? 'burn' : share.visibility}"
+      ${share.burnAfterRead ? '' : 'data-progress="' + progressKey + '"'}>${escapeHtml(note)}</div>`;
     const body = prepareArticleHtml(document.html, { share: shortId });
     // 只有设为公开的普通分享才输出分享卡；仅链接和密码分享保持无 og 标签（R1、AC2）。
     // 分域部署时分享页在分享域上，规范地址必须跟着分享域走。
     const siteUrl = (config.shareUrl ?? config.siteUrl)?.replace(/\/$/, '');
-    const meta = share.visibility !== 'public' ? undefined : {
+    const meta = share.visibility !== 'public' || share.burnAfterRead ? undefined : {
       description: document.summary ?? undefined,
       url: siteUrl ? `${siteUrl}${requested === undefined || requested === share.documentId
         ? sharePath(shortId) : documentPath(shortId, requested as string)}` : undefined,
@@ -229,7 +266,8 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     return reply.send(renderArticlePage({
       title: document.title, html: body.html, features: body.features, headings: body.headings, sharePage: true, nonce, ...page, homeHref,
       ...(meta ? { meta } : {}),
-      ...(navigation ? { shareDirectory: navigation } : {}),
+      ...(collection ? { shareDirectory: collection.shareDirectory, beforeTitle: collection.breadcrumb, afterArticle: collection.footer } : {}),
+      readingInfo: info,
     }));
   });
 
@@ -299,11 +337,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       const missing = () => reply.code(404).type('text/plain; charset=utf-8').send('资源不可用');
       if (!sha256HexSchema.safeParse(hash).success) return missing();
       // 带分享凭据的请求只按该分享授权，不能降级为博客公开附件或作者预览。
-      const owner = typeof share === 'string' ? findShare(share) : undefined;
-      const burnAllowed = owner?.burnedAt === null || (!!owner && owner.burnedAt !== null &&
-        burnSessionValid(request, share as string, owner.burnedAt));
+      const owner = typeof share === 'string' ? readable(request, share) : undefined;
       const asset = share !== undefined
-        ? typeof share === 'string' && owner && mayRead(request, share, owner) && burnAllowed
+        ? owner
           ? findAsset.get(owner.revisionId, hash) : undefined
         : preview !== undefined
           ? typeof preview === 'string' && /^[0-9a-f-]{36}$/.test(preview) && authorAuth.getAuthor(request)
@@ -340,4 +376,5 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     if (!changed.changes) return fail(404, 'NOT_FOUND', '找不到该分享。');
     return { code: 0, message: '', data: null, requestId: request.id };
   });
+  return readable;
 }

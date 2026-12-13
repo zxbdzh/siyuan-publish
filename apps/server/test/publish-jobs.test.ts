@@ -229,6 +229,9 @@ it('密码保护同时适用于正文与附件，改密和到期会使已解锁�
   const locked = await app.inject(path);
   expect(locked.statusCode).toBe(401);
   expect(locked.body).not.toContain('受保护的合成正文');
+  const contents = (cookie = '') => app.inject({ method: 'POST', url: path + '/contents', headers: { cookie },
+    payload: { documentId: manifest.target.documentId, query: '受保护' } });
+  expect((await contents()).statusCode).toBe(404);
   const lockPage = load(locked.body);
   expect(lockPage('main form').attr('action')).toBe(`${path}/unlock`);
   expect(lockPage('main form input[name="password"]').attr('type')).toBe('password');
@@ -242,6 +245,7 @@ it('密码保护同时适用于正文与附件，改密和到期会使已解锁�
   const headers = { cookie: `${cookie!.name}=${cookie!.value}` };
   const readable = await app.inject({ url: path, headers });
   expect(readable.body).toContain('受保护的合成正文');
+  expect((await contents(headers.cookie)).statusCode).toBe(200);
   // 密码分享即使解锁也不输出分享卡（AC2）。
   expect(load(readable.body)('meta[property^="og:"]').length).toBe(0);
   const asset = load(readable.body)('article img').attr('src')!;
@@ -258,6 +262,7 @@ it('密码保护同时适用于正文与附件，改密和到期会使已解锁�
   expect(change.statusCode).toBe(200);
   expect(storedPassword.get(result.publicationId)).toMatch(/^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
   expect((await unlock(password)).statusCode).toBe(401);
+  expect((await contents(headers.cookie)).statusCode).toBe(404);
   expect((await app.inject({ url: path, headers })).statusCode).toBe(401);
   expect((await app.inject({ url: asset, headers })).statusCode).toBe(404);
   const fresh = (await unlock(nextPassword)).cookies[0]!;
@@ -267,6 +272,7 @@ it('密码保护同时适用于正文与附件，改密和到期会使已解锁�
   // 模拟时间越过截止点，不让测试依赖几秒内的真实调度。
   db.prepare('UPDATE shares SET expires_at = ? WHERE publication_id = ?').run(Date.now() - 1, result.publicationId);
   expect((await app.inject({ url: path, headers: freshHeaders })).statusCode).toBe(404);
+  expect((await contents(freshHeaders.cookie)).statusCode).toBe(404);
   expect((await app.inject({ url: asset, headers: freshHeaders })).statusCode).toBe(404);
 });
 

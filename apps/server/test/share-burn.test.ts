@@ -190,10 +190,14 @@ it('换个浏览器再点旧链接，看到的是已焚毁页而不是通用失�
 });
 
 it('多篇分享烧一次，但同一会话里能把目录翻完', async () => {
+  const contents = (path: string, cookie?: string) => app.inject({ method: 'POST', url: path + '/contents',
+    headers: cookie ? { cookie } : {}, payload: { documentId: childId, query: '第二篇' } });
   const { path } = await publishShare({ visibility: 'link', burnAfterRead: true }, 'tree');
   const cookie = await confirmBurn(path);
   const child = await app.inject({ url: `${path}?doc=${childId}`, headers: { cookie } });
+  expect((await contents(path)).statusCode).toBe(404);
   expect(child.statusCode).toBe(200);
+  expect((await contents(path, cookie)).json().items[0].documentId).toEqual(childId);
   expect(child.body).toContain('目录里的第二篇');
   // 没有焚毁会话的请求连目录里的其他篇也读不到。
   const stranger = await app.inject(`${path}?doc=${childId}`);
