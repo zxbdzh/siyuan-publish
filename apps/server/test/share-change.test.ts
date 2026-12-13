@@ -122,6 +122,48 @@ afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
 
+it('作者恢复资料集先核对整套成员和附件，改权限后旧确认无效，恢复不重开旧讨论', async () => {
+  const initial = treeManifest();
+  expect((await upload(initial, treeParts)).statusCode).toBe(202);
+  const first = await finished(initial.jobId);
+  const token = randomToken(), now = Date.now();
+  db.prepare("INSERT INTO author_account (id, github_id, login, created_at) VALUES (1, '42', 'author', ?)").run(now);
+  db.prepare('INSERT INTO admin_sessions (id, token_hash, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
+    .run(randomUUID(), hashToken(token), now, now + 60_000, now);
+  const headers = { cookie: '__Host-siyuan-session=' + token, origin: config.siteUrl };
+  db.prepare(`INSERT INTO comments (id, publication_id, document_id, nickname, body, status, created_at)
+    VALUES (?, ?, ?, '小雨', '旧讨论', 'approved', ?)`).run(randomUUID(), first.publicationId, childId, now);
+  const next = treeManifest();
+  next.baseRevisionId = first.revisionId;
+  next.documents.pop();
+  next.documents[0]!.assets = [];
+  next.documents[0]!.digest = digest(childV2);
+  expect((await upload(next, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(202);
+  expect((await finished(next.jobId)).state).toBe('done');
+  const base = '/api/history/' + first.revisionId;
+  const plan = async () => (await app.inject({ url: base + '/plan', headers })).json().data;
+  const restore = (confirmation?: string) => app.inject({ method: 'POST', url: base + '/restore', headers,
+    payload: { confirmation } });
+  expect((await app.inject(base + '/plan')).statusCode).toBe(401);
+  const review = await plan();
+  expect(review.members).toEqual([expect.objectContaining({ documentId, action: 'changed' }),
+    expect.objectContaining({ documentId: childId, action: 'added', discussions: 1 })]);
+  expect(review.assets).toEqual([expect.objectContaining({ action: 'added', path: expect.stringContaining('pixel.png') })]);
+  const preview = await app.inject({ url: '/admin/history/' + first.revisionId + '/preview?doc=' + childId, headers });
+  expect(preview.body).toContain('子文档第一版');
+  expect(preview.body).not.toContain('根文档正文');
+  expect((await app.inject({ url: '/admin/history/' + first.revisionId + '/preview?doc=unknown', headers })).statusCode).toBe(404);
+  expect((await app.inject({ url: '/admin/history/' + first.revisionId + '/preview?doc=a&doc=b', headers })).statusCode).toBe(404);
+  expect((await restore()).statusCode).toBe(409);
+  db.prepare("UPDATE shares SET visibility = 'public' WHERE publication_id = ?").run(first.publicationId);
+  expect((await restore(review.confirmation)).statusCode).toBe(409);
+  const restored = await restore((await plan()).confirmation);
+  expect(restored.statusCode).toBe(200);
+  expect(restored.json().data).toMatchObject({ url: first.shareUrl, readable: true });
+  expect((await restore(review.confirmation)).statusCode).toBe(409);
+  expect((await app.inject(new URL(first.shareUrl).pathname + '?doc=' + childId)).body).toContain('子文档第一版');
+  expect(db.prepare('SELECT needs_confirmation FROM comments WHERE document_id = ?').pluck().get(childId)).toBe(1);
+});
 it('手机暂停后拒绝另一设备的在途更新、旧整套任务和嵌入来源，恢复不会复活暂停前的任务', async () => {
   const initial = treeManifest();
   expect((await upload(initial, treeParts)).statusCode).toBe(202);
