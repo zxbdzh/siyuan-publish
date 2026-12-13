@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { documentIdSchema } from '@siyuan-publish/shared';
+import { documentIdSchema, managementScope } from '@siyuan-publish/shared';
 import { documentProtection, protectionVersion, setDocumentProtection } from '../publish/document-protection.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -13,6 +13,7 @@ import { isSetupComplete } from './setup.js';
 const PAIRING_SECONDS = 600;
 const MAX_PENDING = 256;
 const MAX_PENDING_PER_IP = 12;
+const mobilePlatform = /mobile|android|iphone|ipad|ios\b/i;
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const deviceDetails = z.object({
   name: z.string().trim().min(1).max(80),
@@ -255,6 +256,49 @@ export function registerDeviceAuthRoutes(
       readable: result.state.readable === 1 });
   });
 
+  const listPermissions = db.prepare(`SELECT id, scope, expires_at AS expiresAt, approved_at IS NOT NULL AS approved
+    FROM device_permissions WHERE device_id = ? AND (approved_at IS NOT NULL OR expires_at > ?) ORDER BY scope`);
+  function permissions(deviceId: string) {
+    const rows = listPermissions.all(deviceId, Date.now()) as Array<{ id: string; scope: string; expiresAt: number; approved: number }>;
+    return rows.map(row => ({ ...row, approved: !!row.approved }));
+  }
+  const application = z.object({ scope: managementScope }).strict();
+  const decision = z.object({ id: z.string().uuid(), decision: z.enum(['approve', 'revoke']) }).strict();
+  app.route({
+    method: ['GET', 'POST'], url: '/api/device/management', bodyLimit: 4096,
+    handler: async (request, reply) => {
+      noStore(reply);
+      const auth = authenticateDevice(db, request.headers.authorization);
+      if (auth.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请重新核对设备授权。');
+      const deviceId = auth.device.id;
+      if (request.method === 'GET') return ok(request, { permissions: permissions(deviceId) });
+      const input = application.safeParse(request.body);
+      if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请选择一项管理权限。');
+      // 申请时只返回一次秘密，网页只显示申请编号。过期后重新请求不会复活旧凭据。
+      const id = randomUUID(), token = randomToken(), now = Date.now();
+      const expiresAt = now + PAIRING_SECONDS * 1000;
+      const result = db.prepare(`INSERT INTO device_permissions (id, device_id, scope, token_hash, expires_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(device_id, scope) DO UPDATE SET
+        id = excluded.id, token_hash = excluded.token_hash, expires_at = excluded.expires_at
+        WHERE approved_at IS NULL AND expires_at <= ?`).run(id, deviceId, input.data.scope, hashToken(token), expiresAt, now);
+      if (!result.changes) return fail(request, reply, 409, 'PERMISSION_EXISTS', '已有申请或授权，请刷新后核对。');
+      return reply.code(201).send(ok(request, { id, token, expiresAt }));
+    },
+  });
+  app.post<{ Params: { id: string } }>('/api/devices/:id/management', { bodyLimit: 4096 }, async (request, reply) => {
+    noStore(reply);
+    if (requireAuthorWrite(request, reply)) return reply;
+    const input = decision.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请核对申请编号和操作。');
+    const now = Date.now();
+    const changed = input.data.decision === 'approve'
+      ? db.prepare(`UPDATE device_permissions SET approved_at = ? WHERE id = ? AND device_id = ?
+          AND approved_at IS NULL AND expires_at > ? AND EXISTS
+          (SELECT 1 FROM devices WHERE id = device_id AND revoked_at IS NULL)`).run(now, input.data.id, request.params.id, now)
+      : db.prepare('DELETE FROM device_permissions WHERE id = ? AND device_id = ?').run(input.data.id, request.params.id);
+    if (!changed.changes) return fail(request, reply, 409, 'PERMISSION_STALE', '申请已过期或已处理，请刷新列表。');
+    return ok(request, { permissions: permissions(request.params.id) });
+  });
   app.get('/admin/devices', async (request, reply) => {
     noStore(reply).header('referrer-policy', 'no-referrer');
     if (!authorAuth.getAuthor(request)) return reply.redirect('/auth/github?next=devices');
@@ -268,8 +312,8 @@ export function registerDeviceAuthRoutes(
     if (!authorAuth.getAuthor(request)) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
     const devices = db.prepare(`SELECT id, name, platform, auto_publish AS autoPublish,
         authorized_at AS authorizedAt, revoked_at AS revokedAt
-      FROM devices ORDER BY authorized_at DESC, id`).all() as Array<{ autoPublish: number }>;
-    return ok(request, devices.map((device) => ({ ...device, autoPublish: device.autoPublish === 1 })));
+      FROM devices ORDER BY authorized_at DESC, id`).all() as Array<{ id: string; platform: string; autoPublish: number }>;
+    return ok(request, devices.map((device) => ({ ...device, permissions: permissions(device.id), mobile: mobilePlatform.test(device.platform), autoPublish: device.autoPublish === 1 })));
   });
 
   /**
@@ -277,9 +321,10 @@ export function registerDeviceAuthRoutes(
    * 真正换设备才递增 epoch，重复指定同一台设备不应让在途任务失效。
    */
   const designateAutoDevice = db.transaction((id: string) => {
-    const device = db.prepare('SELECT revoked_at AS revokedAt FROM devices WHERE id = ?')
-      .get(id) as { revokedAt: number | null } | undefined;
+    const device = db.prepare('SELECT platform, revoked_at AS revokedAt FROM devices WHERE id = ?')
+      .get(id) as { platform: string; revokedAt: number | null } | undefined;
     if (!device || device.revokedAt !== null) return { status: 'missing' } as const;
+    if (mobilePlatform.test(device.platform)) return { status: 'mobile' } as const;
     const state = db.prepare('SELECT auto_device_id AS autoDeviceId, epoch FROM publish_state WHERE id = 1')
       .get() as { autoDeviceId: string | null; epoch: number } | undefined;
     if (state?.autoDeviceId === id) return { status: 'ok', epoch: state.epoch } as const;
@@ -298,6 +343,7 @@ export function registerDeviceAuthRoutes(
     noStore(reply);
     if (requireAuthorWrite(request, reply)) return reply;
     const result = designateAutoDevice.immediate(request.params.id);
+    if (result.status === 'mobile') return fail(request, reply, 403, 'FORBIDDEN', '自动发布只能指定桌面设备。');
     if (result.status === 'missing') return fail(request, reply, 404, 'NOT_FOUND', '找不到该设备或授权已撤销。');
     return ok(request, { deviceId: request.params.id, epoch: result.epoch });
   });

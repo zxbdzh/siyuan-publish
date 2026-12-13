@@ -113,7 +113,7 @@ export function registerVisitRoutes(app: FastifyInstance, db: AppDatabase,
 
   app.get('/api/stats', async (request, reply) => {
     reply.header('cache-control', 'no-store');
-    if (!authorAuth.getAuthor(request)) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
+    if (!authorAuth.getAuthor(request) && !authorAuth.hasPermission(request, 'stats')) return fail(request, reply, 401, 'AUTH_REQUIRED', '请使用 GitHub 登录。');
     const requested = Number((request.query as { days?: unknown }).days ?? 30);
     const days = Number.isInteger(requested) ? Math.min(Math.max(requested, 1), 365) : 30;
     const since = dayString(Date.now() - (days - 1) * 24 * 60 * 60 * 1000);

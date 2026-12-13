@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import type { ManagementScope } from '@siyuan-publish/shared';
 import type { Config } from '../config.js';
 import type { AppDatabase } from '../db.js';
 import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
@@ -250,5 +251,13 @@ button.addEventListener('click', async () => {
 </html>`);
   });
 
-  return { getAuthor, isSiteJsonWrite };
+  // 发布令牌也用于后台同步。管理操作只认作者另行批准的专用凭据，撤权后立即生效。
+  function hasPermission(request: FastifyRequest, scope: ManagementScope): boolean {
+    if (config.restoreMode) return false;
+    const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
+    return !!token && !!db.prepare(`SELECT 1 FROM device_permissions g JOIN devices d ON d.id = g.device_id
+      WHERE g.token_hash = ? AND g.scope = ? AND g.approved_at IS NOT NULL AND d.revoked_at IS NULL`)
+      .get(hashToken(token), scope);
+  }
+  return { getAuthor, isSiteJsonWrite, hasPermission };
 }

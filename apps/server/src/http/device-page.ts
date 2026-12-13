@@ -42,6 +42,24 @@ form, .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: w
 .section-head { justify-content: space-between; }
 input { width: 120px; font-family: ui-monospace, monospace; }
 .preview { padding: 8px 0; }
+.permission { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; padding-block: .25rem; }
+.permission span { min-width: 10rem; }
+main { max-width: 960px; }
+th, td { min-width: 5rem; }
+@media (max-width: 760px) {
+  .table table, .table tbody { display: block; min-width: 0; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tr { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .25rem .5rem;
+    border-top: 1px solid var(--line); padding-block: .9rem; }
+  .table td { display: block; height: auto; white-space: normal; min-width: 0; border: 0; padding: 0; }
+  .table td:first-child { font-weight: 600; font-size: 1rem; }
+  .table td:nth-child(2), .table td:nth-child(3) { color: var(--muted); }
+  .table td:nth-child(n+3) { grid-column: 1 / -1; }
+  .table td:last-child { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+  .permission { padding-block: .55rem; }
+  .permission span { flex: 1 1 10rem; }
+  .permission button { min-block-size: 2.75rem; }
+}
 `;
 
 export function deviceManagementPage(nonce: string): string {
@@ -69,8 +87,9 @@ export function deviceManagementPage(nonce: string): string {
 </section>
 <section aria-labelledby="device-list-title">
 <div class="section-head"><h2 id="device-list-title">已授权设备</h2><button id="refresh" type="button">刷新列表</button></div>
+<p class="help">仅批准你在插件中发起的申请。请核对设备、权限和编号，申请 10 分钟内有效。撤回单项权限不影响手动发布。</p>
 <div class="table"><table>
-<thead><tr><th scope="col">设备</th><th scope="col">平台</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+<thead><tr><th scope="col">设备</th><th scope="col">平台</th><th scope="col">状态</th><th scope="col">管理权限</th><th scope="col">操作</th></tr></thead>
 <tbody id="devices"></tbody>
 </table></div>
 <p class="muted" id="list-status" role="status"></p>
@@ -141,9 +160,36 @@ async function refresh(successMessage = '') {
       for (const text of [device.name, device.platform, status]) {
         row.insertCell().textContent = text;
       }
+      const grants = row.insertCell();
+      if (!device.permissions.length) { grants.textContent = '无管理权限'; grants.className = 'muted'; }
+      for (const entry of device.permissions) {
+        const line = document.createElement('div'), label = document.createElement('span');
+        line.className = 'permission';
+        const name = { comments: '留言管理', stats: '访问统计', topics: '专题与推荐' }[entry.scope];
+        const code = entry.id.slice(0,8).toUpperCase();
+        label.textContent = name + (entry.approved ? ' · 已批准' : ' · ' + code);
+        line.append(label);
+        function control(text,decision) {
+          const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = text;
+          btn.setAttribute('aria-label', text + '「' + device.name + '」的' + name);
+          if (decision === 'approve') btn.className = 'primary';
+          btn.onclick = async () => {
+            if (!confirm(text + '「' + device.name + '」的' + name + '权限？申请编号 ' + code)) return;
+            btn.disabled = true;
+            try {
+              await api('/api/devices/' + encodeURIComponent(device.id) + '/management', { id: entry.id, decision });
+              await refresh(name + '权限已' + text + '。');
+            } catch (error) { listStatus.textContent = error.message; btn.disabled = false; }
+          };
+          line.append(btn);
+        }
+        if (!entry.approved) control('批准','approve');
+        control(entry.approved ? '撤回' : '拒绝','revoke');
+        grants.append(line);
+      }
       const action = row.insertCell();
       if (device.revokedAt === null) {
-        if (!device.autoPublish) {
+        if (!device.autoPublish && !device.mobile) {
           const autoButton = document.createElement('button');
           autoButton.type = 'button';
           autoButton.textContent = '设为自动发布';
@@ -164,7 +210,7 @@ async function refresh(successMessage = '') {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'danger';
-        button.textContent = '撤销授权';
+        button.textContent = '撤销设备授权';
         button.addEventListener('click', async () => {
           if (!confirm('撤销「' + device.name + '」的授权？此设备将无法继续发布。')) return;
           button.disabled = true;

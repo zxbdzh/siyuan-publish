@@ -80,6 +80,61 @@ function claim(deviceCode: string) {
   return app.inject({ method: 'POST', url: '/api/auth/device/token', payload: { deviceCode } });
 }
 
+it('独立管理权限只可由网页作者批准一次，设备和自动发布凭据都不能代替管理凭据', async () => {
+  const pending = await pairing(), cookie = await authorCookie();
+  await manage('approve', pending.userCode, cookie);
+  const { deviceId, deviceToken } = (await claim(pending.deviceCode)).json().data;
+  const deviceHeaders = { authorization: 'Bearer ' + deviceToken };
+  const author = { cookie, origin: siteUrl };
+  const request = (scope: string) => app.inject({ url: '/api/device/management', method: 'POST', headers: deviceHeaders, payload: { scope } });
+  const action = (id: string, decision: string, headers: Record<string,string> = author) =>
+    app.inject({ url: '/api/devices/' + deviceId + '/management', method: 'POST', headers, payload: { id, decision } });
+  const stats = (token: string) => app.inject({ url: '/api/stats', headers: { authorization: 'Bearer ' + token } });
+  const list = () => app.inject({ url: '/api/device/management', headers: deviceHeaders });
+  expect((await list()).json().data).toEqual({ permissions: [] });
+  expect((await request('admin')).statusCode).toBe(400);
+  const { id, token } = (await request('stats')).json().data;
+  expect((await stats(token)).statusCode).toBe(401);
+  expect((await action(id,'approve',deviceHeaders)).statusCode).toBe(401);
+  expect((await action(id,'approve',{cookie, origin:'https://wrong.test'})).statusCode).toBe(403);
+  expect((await action(id,'approve')).statusCode).toBe(200);
+  expect((await action(id,'approve')).statusCode).toBe(409);
+  expect((await stats(deviceToken)).statusCode).toBe(401);
+  expect((await stats(token)).statusCode).toBe(200);
+  expect((await list()).body).not.toContain(token);
+  expect((await list()).json().data.permissions).toMatchObject([{ id, scope: 'stats', approved: true }]);
+  const page = await app.inject({ url: '/api/devices', headers: {cookie} });
+  expect(page.body).not.toContain(token);
+  expect(page.json().data[0]).toMatchObject({ autoPublish: false, permissions: [{ id, scope: 'stats' }] });
+  const other = (await request('comments')).json().data;
+  db.prepare('UPDATE device_permissions SET expires_at = 0 WHERE id = ?').run(other.id);
+  expect((await action(other.id,'approve')).statusCode).toBe(409);
+  const comments = (await request('comments')).json().data;
+  expect((await action(comments.id,'approve')).statusCode).toBe(200);
+  expect((await stats(comments.token)).statusCode).toBe(401);
+  expect((await action(comments.id,'revoke')).statusCode).toBe(200);
+  expect((await stats(token)).statusCode).toBe(200);
+  expect((await action(id,'revoke')).statusCode).toBe(200);
+  expect((await stats(token)).statusCode).toBe(401);
+  expect((await action(id,'approve')).statusCode).toBe(409);
+  const next = (await request('stats')).json().data;
+  expect((await action(next.id,'approve')).statusCode).toBe(200);
+  expect((await stats(token)).statusCode).toBe(401);
+  await app.inject({ url: '/api/devices/' + deviceId + '/revoke', method: 'POST', headers: author, payload: {} });
+  expect((await stats(next.token)).statusCode).toBe(401);
+  expect((await list()).statusCode).toBe(401);
+});
+
+it('移动端绑定可申请管理权限，但不能指定为自动发布设备', async () => {
+  const cookie = await authorCookie();
+  const pending = (await requestPairing({ name: '手机', platform: 'mobile' })).json().data;
+  await manage('approve', pending.userCode, cookie);
+  const { deviceId, deviceToken } = (await claim(pending.deviceCode)).json().data;
+  expect((await app.inject({ method: 'POST', url: '/api/devices/' + deviceId + '/auto-publish',
+    headers: { cookie, origin: siteUrl }, payload: {} })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: '/api/device/management',
+    headers: { authorization: 'Bearer ' + deviceToken }, payload: { scope: 'topics' } })).statusCode).toBe(201);
+});
 it('连接检测只返回站点标识与绑定能力，不创建授权请求', async () => {
   const response = await app.inject('/api/auth/device/info');
   expect(response.statusCode).toBe(200);

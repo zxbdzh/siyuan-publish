@@ -1,6 +1,12 @@
 import { z } from 'zod';
 export { renderAvSnapshot } from './av-snapshot.js';
 
+export const managementScope = z.enum(['comments', 'stats', 'topics']);
+export type ManagementScope = z.infer<typeof managementScope>;
+export const managementState = z.object({ permissions: z.array(z.object({
+  id: z.string().uuid(), scope: managementScope, approved: z.boolean(), expiresAt: z.number().int(),
+})).max(3) });
+
 /** 发布协议版本；服务端拒绝不认识的版本，避免新旧插件静默不兼容。 */
 export const PROTOCOL_VERSION = 1;
 // 旧站点必须拒绝新分享格式，不能丢掉未知访问设置后发布为无密码链接。
