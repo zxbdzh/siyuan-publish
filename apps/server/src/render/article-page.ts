@@ -60,7 +60,8 @@ export type ArticlePageOptions = {
   /** 首页或目录的站点内容，由服务端模板生成。 */
   listing?: string;
   /** 仅公开博客使用索引导航；分享页和不可用页保留各自的阅读结构。 */
-  blog?: { section: 'home' | 'tags' | 'archive' | 'directory' | 'article' | 'search' | 'graph'; note?: string;
+  hasTopics?: boolean;
+  blog?: { section: 'home' | 'topics' | 'tags' | 'archive' | 'directory' | 'article' | 'search' | 'graph'; note?: string;
     parent?: { url: string; label: string } };
   /** 页面专属样式；关系图等单页的样式就近维护，不进公共样式表。 */
   extraStyle?: string;
@@ -475,6 +476,20 @@ body.blog-lightbox-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .blog-toc summary::after, .blog-toc a, .blog-lightbox button, :is(.blog-article-body, .reader-share-page) .blog-copy { transition: none; }
 }
+.topic-shelf { margin-block-end: 2rem; }
+.topic-shelf ul { list-style: none; padding: 0; margin: 0; }
+.topic-shelf li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem; border-bottom: 1px solid var(--rule); }
+.topic-shelf li a, .topic-contents a { display: block; padding: .8rem 0; line-height: 1.6; overflow-wrap: anywhere; }
+.topic-shelf strong { font-size: 1.2rem; }
+.topic-shelf small, .topic-contents small { color: var(--muted); margin-inline-start: .6rem; }
+.topic-shelf .topic-start, .topic-contents a { color: var(--cover); }
+.topic-contents { padding-inline-start: 1.7rem; }
+.topic-contents li { border-bottom: 1px solid var(--rule); }
+.topic-contents a { font-weight: 650; text-decoration: none; }
+.share-recommend { margin-block-start: 1.5rem; padding-inline-start: 1rem; border-inline-start: 3px solid var(--cover); }
+.share-recommend a { display: block; padding-block: .45rem; font-weight: 650; text-decoration: none; color: var(--text); overflow-wrap: anywhere; }
+.share-recommend small { display: block; color: var(--muted); font-weight: 400; margin-block-end: .3rem; }
+.share-recommend a:is(:hover,:focus-visible) { text-decoration: underline; }
 .blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
 .blog-section > h2 { font-size: 1.18rem; margin: 0 0 .65rem; padding-block-end: .65rem; border-block-end: 2px solid var(--text); }
@@ -560,8 +575,8 @@ body.blog-lightbox-open { overflow: hidden; }
   .blog-tags { grid-template-columns: repeat(2, minmax(0, 1fr)); } .blog-tags a { padding: 1rem .75rem; gap: .25rem .4rem; }
   /* 导航独占第二行，长站名不再和四个入口争抢手机宽度。 */
   .blog-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; padding-block: .55rem .2rem; }
-  .blog-bar nav { grid-row: 2; grid-column: 1 / -1; justify-content: space-between; gap: .5rem; }
-  .blog-bar nav a { padding-inline: .5rem; }
+  .blog-bar nav { grid-row: 2; grid-column: 1 / -1; justify-content: space-between; gap: .15rem; flex-wrap: wrap; }
+  .blog-bar nav a { padding-inline: .25rem; min-inline-size: 2.25rem; justify-content: center; }
   .blog-bar [aria-current] { text-underline-offset: .35em; }
   .blog-bar .theme-toggle { padding: .45rem .7rem; }
   .reader-page .share-directory { position: static; }
@@ -785,7 +800,7 @@ const notebooks = `<svg class="cover-books" aria-hidden="true" viewBox="0 0 260 
 function blogHeader(blog: NonNullable<ArticlePageOptions['blog']>, titleHeading: string) {
   const parent = blog.parent;
   const location = parent ? `<a href="${escapeHtml(parent.url)}">${escapeHtml(parent.label)}</a>`
-    : { home: '博客', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文', search: '搜索', graph: '关系图' }[blog.section];
+    : { home: '博客', topics: '博客专题', directory: '博客目录', tags: '标签索引', archive: '归档索引', article: '正文', search: '搜索', graph: '关系图' }[blog.section];
   return `<header class="blog-cover"><div class="cover-text"><div class="cover-tab">${location}</div>
     ${titleHeading}${blog.note ? `<p class="cover-note">${escapeHtml(blog.note)}</p>` : ''}</div>
     ${blog.section === 'home' ? notebooks : ''}</header>`;
@@ -933,7 +948,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
   const toggle = `<button class="theme-toggle" data-theme-toggle type="button" aria-pressed="false">暗色</button>${controls ? readingControls : ''}`;
   const name = escapeHtml(options.siteName || (blog?.section === 'home' ? options.title : '返回首页'));
   const bar = blog ? `<header class="blog-bar"><a class="blog-brand" href="/">${name}</a>
-    <nav aria-label="站点导航">${([['home', '/', '首页'], ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['graph', '/graph', '关系图'], ['search', '/search', '搜索']] as const)
+    <nav aria-label="站点导航">${([['home', '/', '首页'], ...(options.hasTopics ? [['topics', '/topics', '专题']] : []), ['tags', '/tags', '标签'], ['archive', '/archive', '归档'], ['graph', '/graph', '关系图'], ['search', '/search', '搜索']] as const)
       .map(([section, url, label]) => `<a href="${url}"${blog.section === section ? ` aria-current="${blog.parent ? 'location' : 'page'}"` : ''}>${label}</a>`).join('')}</nav>${toggle}</header>`
     : `<header class="site-bar"><a class="site-name" href="${options.homeHref ?? '/'}">${options.showSiteName ? name : escapeHtml(options.homeLabel ?? '返回首页')}</a>${toggle}</header>`;
 

@@ -10,6 +10,8 @@ import { BURN_SESSION_MS } from '../publish/burn.js';
 import { readableBlogPost } from '../publish/blog-discovery.js';
 import { shareReading } from '../publish/share-reading.js';
 import { collectionView } from '../render/collection.js';
+import { createTopics } from '../publish/topics.js';
+import { recommendedReading } from '../render/topics.js';
 import { hashToken } from './auth-tokens.js';
 import { removeSearchIndex } from '../search/index.js';
 import { prepareArticleHtml } from '../render/article-body.js';
@@ -81,6 +83,7 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
   const mainDocument = db.prepare('SELECT title, html, summary FROM revisions WHERE id = ?');
   const extraDocument = db.prepare('SELECT title, html FROM share_revision_documents WHERE revision_id = ? AND document_id = ?');
   const reading = shareReading(db);
+  const topics = createTopics(db);
   const lookupLimit = createRateLimit(60, 60_000);
   const findAsset = db.prepare(`SELECT a.mime, a.storage_key AS storageKey, a.size
     FROM revision_assets ra JOIN assets a ON a.hash = ra.asset_hash
@@ -268,7 +271,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     return reply.send(renderArticlePage({
       title: document.title, html: body.html, features: body.features, headings: body.headings, sharePage: true, nonce, ...page, homeHref,
       ...(meta ? { meta } : {}),
-      ...(collection ? { shareDirectory: collection.shareDirectory, beforeTitle: collection.breadcrumb, afterArticle: collection.footer } : {}),
+      ...(collection ? { shareDirectory: collection.shareDirectory, beforeTitle: collection.breadcrumb } : {}),
+      afterArticle: (collection?.footer ?? '') + (share.burnAfterRead ? '' :
+        recommendedReading(topics.recommended(topics.target(share.publicationId)), config.siteUrl)),
       readingInfo: info,
       ...(share.commentsEnabled && !share.burnAfterRead ? { discussion: {
         publicationId: share.publicationId, documentId: id, seq: memberSeq, email: !!page.commentEmail,

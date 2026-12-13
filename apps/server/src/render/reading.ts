@@ -118,7 +118,7 @@ export function readingScript(share: boolean): string {
     } else shortcuts.textContent = '原章节已调整，请从目录重新定位。';
   }
   if (home) {
-    if (last?.doc) offer('继续阅读上次的文章', '/read/'+encodeURIComponent(last.doc)+'#resume');
+    if (last?.doc) offer('继续阅读上次的文章', '/read/'+encodeURIComponent(last.doc)+(last.topic ? '?topic='+encodeURIComponent(last.topic) : '')+'#resume');
     return;
   }
   if (!info) return;
@@ -138,7 +138,7 @@ export function readingScript(share: boolean): string {
     const head = section() || first;
     try {
       if (storage.getItem(disabled) === '1') return;
-      storage.setItem(key,JSON.stringify({doc:data.doc, seq:Number(data.seq), content:Number(data.contentSeq),
+      storage.setItem(key,JSON.stringify({doc:data.doc, topic:data.topic, seq:Number(data.seq), content:Number(data.contentSeq),
         anchor:head.id || '', offset:Math.round(100-head.getBoundingClientRect().top), until:Math.min(Date.now()+2592000000,Number(data.end || Infinity))}));
     } catch {}
   }

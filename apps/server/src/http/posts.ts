@@ -15,6 +15,10 @@ import { backlinkIds, collectRefIds, refTargets, relatedIds } from '../interacti
 import { hashToken } from './auth-tokens.js';
 import { createRateLimit } from './rate-limit.js';
 import type { PageContext } from './shares.js';
+import { createTopics, type Topic } from '../publish/topics.js';
+import { topicContents, topicNavigation, topicShelf, topicUrl } from '../render/topics.js';
+import { registerTopicManagement } from './topics.js';
+import type { registerAuthorAuthRoutes } from './author-auth.js';
 
 // 手动别名允许中文等文字（URL 会按 UTF-8 编码），保留字符在清单校验时已排除。
 const aliasPattern = /^[\p{L}\p{N}_-]{1,128}$/u;
@@ -43,8 +47,9 @@ function publicPage(reply: FastifyReply) {
 }
 
 export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: PageContext,
-  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags' | 'authorName' | 'dataDir'>) {
+  config: Pick<Config, 'siteUrl' | 'siteDescription' | 'homeDocumentId' | 'publicTags' | 'authorName' | 'dataDir'>, auth: ReturnType<typeof registerAuthorAuthRoutes>) {
   const discovery = createBlogDiscovery(db, config.publicTags ?? []);
+  const topics = createTopics(db);
   // 搜索会走全文索引并逐条回查可见性，按来源限流，避免匿名请求拖慢整站（DESIGN 16）。
   const searchLimit = createRateLimit(30, 60 * 1000);
   const findPost = db.prepare(`SELECT p.id AS publicationId, r.id AS revisionId, r.title, r.html, r.seq, r.digest, p.comments_enabled AS commentsEnabled,
@@ -71,8 +76,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     return entries.map((entry) => ({ ...entry, tags: tags.get(entry.publicationId) ?? [] }));
   };
 
-  app.get('/', async (_request, reply) => {
-    const nonce = publicPage(reply);
+  function homePage(nonce: string, preview?: Topic) {
     const roots = discovery.roots();
     // 只取最近 20 篇；1 万篇时全量加载元数据会让首页明显变慢。
     const featured = config.homeDocumentId ? discovery.entryByDocument(config.homeDocumentId) : undefined;
@@ -86,12 +90,36 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       })) : [];
     // 只有整本笔记本才省掉外层链接。有多个根或没有可读分类时，保留目录入口。
     const links = categories.length ? categories : roots.map(({ id, navName }) => ({ href: rootUrl(id), title: navName }));
-    const listing = homeListing(links, withTags(discovery.recent(recentLimit)), withTags(discovery.revised(8)));
+    const selections = topics.list(preview);
+    const listing = homeListing(links, withTags(discovery.recent(recentLimit)), withTags(discovery.revised(8)), topicShelf(selections, true));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
-    return reply.send(renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle,
+    return renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle, trackVisits: !preview,
+      hasTopics: !!selections.length,
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
       ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing,
-    }));
+    });
+  }
+  function topicPage(topic: Topic, nonce: string, trackVisits = true) {
+    return renderArticlePage({ ...page, nonce, title: topic.title, html: null, hasTopics: true, trackVisits,
+      blog: { section: 'topics', note: `共 ${topic.articles.length} 篇`, parent: { url: '/topics', label: '全部专题' } },
+      listing: topicContents(topic) });
+  }
+  registerTopicManagement(app, db, auth, topics, discovery, topic => ({
+    home: homePage('preview',topic), page: topicPage(topic,'preview',false),
+  }));
+  app.get('/', async (_request, reply) => reply.send(homePage(publicPage(reply))));
+  app.get('/topics', async (_request, reply) => {
+    const items = topics.list();
+    return reply.send(renderArticlePage({ ...page, nonce: publicPage(reply), title: '专题', html: null,
+      hasTopics: !!items.length, blog: { section: 'topics' },
+      listing: topicShelf(items) || '<p class="blog-empty">还没有公开专题。<a href="/">浏览最新发布</a></p>' }));
+  });
+  app.get<{ Params: { id: string } }>('/topics/:id', async (request, reply) => {
+    const item = topics.live(request.params.id);
+    const nonce = publicPage(reply);
+    if (item) return reply.send(topicPage(item,nonce));
+    return reply.code(404).send(renderArticlePage({ ...page, nonce, title: '专题不可用', html: null,
+      unavailableText: '这个专题暂时没有可读文章。' }));
   });
 
   // 订阅与收录只包含允许搜索引擎收录的公开文章；撤下、转草稿后自然消失（D117）。
@@ -244,14 +272,18 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
   });
 
   // 仅在读者主动续读时按稳定编号定位，正文位置不发送给站点。
-  app.get<{ Params: { id: string } }>('/read/:id', async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { topic?: string } }>('/read/:id', async (request, reply) => {
     const entry = discovery.entryByPublication(request.params.id);
     reply.header('cache-control', 'no-store');
-    if (entry?.hasBody) return reply.redirect(blogUrl(entry.alias));
+    if (entry?.hasBody) {
+      const topic = topics.live(request.query.topic);
+      const context = topic?.articles.some(item => item.id === entry.publicationId) ? '?topic=' + topic.id : '';
+      return reply.redirect(blogUrl(entry.alias) + context);
+    }
     return reply.code(404).send(renderArticlePage({ ...page, nonce: publicPage(reply), title: '文章不可用',
       html: null, unavailableText: '这篇文章已不再公开，请从首页选择其他文章。' }));
   });
-  app.get<{ Params: { alias: string } }>('/blog/:alias', async (request, reply) => {
+  app.get<{ Params: { alias: string }; Querystring: { topic?: string } }>('/blog/:alias', async (request, reply) => {
     const { alias } = request.params;
     const post = aliasPattern.test(alias) ? findPost.get(alias) as { publicationId: string; revisionId: string; seq: number; commentsEnabled: number;
       title: string; html: string; digest: string; indexable: number; titleImage: string | null } | undefined : undefined;
@@ -262,7 +294,9 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       if (historical?.status === 'active' && findPost.get(historical.alias)) {
         // 旧别名永久跳转；文章撤下或回到草稿后不再跳转，按不可用处理。
         // 直接写 Location 而不走 reply.redirect，避免不同 Fastify 版本参数顺序差异。
-        return reply.code(301).header('location', `/blog/${encodeURIComponent(historical.alias)}`).send();
+        const topic = topics.live(request.query.topic);
+        const context = topic?.articles.some(entry => entry.alias === historical.alias) ? '?topic=' + topic.id : '';
+        return reply.code(context ? 302 : 301).header('location', blogUrl(historical.alias) + context).send();
       }
       const status = historical?.status
         ?? (aliasPattern.test(alias)
@@ -280,8 +314,13 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     if (!post.indexable) reply.header('x-robots-tag', 'noindex');
     const current = discovery.entryByPublication(post.publicationId);
     const root = current && discovery.roots().find(entry => discovery.coveredBy(current, entry));
+    const selected = current && topics.live(request.query.topic);
+    const index = selected?.articles.findIndex(a => a.id === post.publicationId) ?? -1;
+    // 搜索与直接访问保持原目录顺序。只有来自有效专题且仍为成员才切换前后篇。
+    const topic = index >= 0 ? selected : undefined;
     let afterArticle = '';
-    if (root) {
+    if (topic) afterArticle = topicNavigation(topic,index);
+    else if (root) {
       const navigation = discovery.directory(root).links.get(post.publicationId);
       if (navigation) afterArticle = articleNavigation(root, navigation.node, navigation.previous, navigation.next);
     }
@@ -339,8 +378,10 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     return reply.send(renderArticlePage({ ...page, nonce, title: post.title, html: body.html,
       ...(post.commentsEnabled ? { discussion: { publicationId:post.publicationId, seq:post.seq, email:!!page.commentEmail } } : {}),
       headings: body.headings,
-      ...(current ? { readingInfo: `<div data-reading data-mode="blog" data-progress="blog" data-doc="${escapeHtml(post.publicationId)}" data-seq="${post.seq}" data-content-seq="${post.seq}"></div>` } : {}),
-      blog: { section: 'article', ...(root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}),
+      ...(current ? { readingInfo: `<div data-reading data-mode="blog" data-topic="${topic?.id ?? ''}" data-progress="blog" data-doc="${escapeHtml(post.publicationId)}" data-seq="${post.seq}" data-content-seq="${post.seq}"></div>` } : {}),
+      hasTopics: !!topic,
+      blog: { section: 'article', ...(topic ? { parent: { url: topicUrl(topic.id), label: `${topic.title} · 第 ${index+1} / ${topic.articles.length} 篇` } }
+        : root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}),
         note: [current?.publishedAt && '首发 ' + new Date(current.publishedAt).toISOString().slice(0,10),
           current?.revisedAt && '修订 ' + new Date(current.revisedAt).toISOString().slice(0,10)].filter(Boolean).join(' · ') },
       features: body.features, showSiteName: true, meta,

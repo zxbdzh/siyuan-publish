@@ -65,9 +65,9 @@ export function searchResults(posts: readonly (BlogPost & { snippet: string })[]
   <h2>${articleLink(post)}</h2><p>${escapeHtml(post.snippet)}</p>${postMeta(post)}</li>`).join('')}</ol>`;
 }
 
-export function homeListing(links: readonly DirectoryLink[], posts: readonly BlogPost[], revised: readonly BlogPost[]) {
+export function homeListing(links: readonly DirectoryLink[], posts: readonly BlogPost[], revised: readonly BlogPost[], shelf = '') {
   const updates = revised.length ? `<section class="blog-section"><h2>近期修订</h2>${postListing(revised, '', 'h3')}</section>` : '';
-  return `${searchForm('', false)}<div class="blog-home-grid"><section class="blog-section" aria-labelledby="blog-recent-heading">
+  return `${searchForm('', false)}${shelf}<div class="blog-home-grid"><section class="blog-section" aria-labelledby="blog-recent-heading">
   <h2 id="blog-recent-heading">最新发布</h2>${postListing(posts, '还没有发布文章。', 'h3')}</section>
   <aside class="blog-shelf">${directoryLinks(links)}${updates}<nav class="blog-section" aria-labelledby="browse-heading">
   <h2 id="browse-heading">换个方式读</h2><ul class="blog-roots"><li><a href="/tags">按标签浏览</a></li><li><a href="/archive">按年份归档</a></li></ul>

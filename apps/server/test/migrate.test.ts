@@ -28,6 +28,8 @@ describe('数据库迁移', () => {
         'devices',
         'publish_state',
         'blog_roots',
+        'blog_topics',
+        'share_recommendations',
         'publications',
         'revisions',
         'share_revision_documents',

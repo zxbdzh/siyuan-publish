@@ -197,7 +197,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   registerVisitRoutes(app, options.db, authorAuth, readableShare, {
     retentionDays: options.config.visitRetentionDays, siteUrl: options.config.siteUrl, shareUrl,
   });
-  registerPostRoutes(app, options.db, page, options.config);
+  registerPostRoutes(app, options.db, page, options.config, authorAuth);
   registerGraphRoutes(app, options.db, options.config);
   registerHistoryRoutes(app, options.db, authorAuth, page);
   registerStaticRoutes(app, options.config.dataDir);

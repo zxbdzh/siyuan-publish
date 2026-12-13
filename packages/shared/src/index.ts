@@ -4,6 +4,29 @@ export { renderAvSnapshot } from './av-snapshot.js';
 export const managementScope = z.enum(['comments', 'stats', 'topics']);
 export type ManagementScope = z.infer<typeof managementScope>;
 
+const topicId = z.string().uuid();
+export const topicDraft = z.object({
+  title: z.string().trim().min(1).max(100), order: z.number().int().min(0).max(9999),
+  members: z.array(topicId).max(10000), start: topicId.nullable(),
+}).strict().refine(({ members, start }) => members.length === new Set(members).size && (!start || members.includes(start)));
+export type TopicDraft = z.infer<typeof topicDraft>;
+export const topicArticle = z.object({ id: topicId, title: z.string(), alias: z.string() });
+export const topicTarget = z.object({ kind: z.enum(['topic', 'post']), id: topicId }).strict().nullable();
+export type TopicTarget = z.infer<typeof topicTarget>;
+export const topicIndex = z.object({
+  roots: z.array(z.object({ id: z.string(), title: z.string() })),
+  topics: z.array(z.object({ id: topicId, version: z.number().int(), title: z.string(),
+    published: z.string().nullable(), changed: z.boolean(), count: z.number().int(), missing: z.number().int() })),
+  invalidLinks: z.number().int(),
+});
+export const topicEditor = z.object({ id: topicId, version: z.number().int(), draft: topicDraft, articles: topicArticle.array() });
+export const topicCandidates = z.object({ articles: topicArticle.array(), count: z.number().int() });
+export const topicPreview = z.object({ proof: z.string(), home: z.string(), page: z.string() });
+export const recommendationList = z.object({
+  shares: z.array(z.object({ id: topicId, title: z.string(), remark: z.string(), visibility: z.enum(['public','password','link']),
+    target: topicTarget, name: z.string().nullable() })), hasMore: z.boolean(),
+});
+
 const visits = z.object({ count: z.number().int().nonnegative() });
 export const visitStatistics = z.object({
   days: z.number().int(), total: z.number().int(), hasMore: z.boolean(),

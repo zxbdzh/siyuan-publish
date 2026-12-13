@@ -7,6 +7,7 @@ import type { AppDatabase } from '../db.js';
 import { hashToken, randomToken, TOKEN_PATTERN } from './auth-tokens.js';
 import { blogRootSourceQuery, readBlogRootSource } from './blog-source.js';
 import { adminCss } from './device-page.js';
+import { mobilePlatform } from './device-auth.js';
 import { GITHUB_LOGIN_PATTERN } from './setup.js';
 
 export const GITHUB_CALLBACK_PATH = '/auth/github/callback';
@@ -252,18 +253,20 @@ button.addEventListener('click', async () => {
   });
 
   // 发布令牌也用于后台同步。管理操作只认作者另行批准的专用凭据，撤权后立即生效。
-  function hasPermission(request: FastifyRequest, scope: ManagementScope): boolean {
+  function hasPermission(request: FastifyRequest, scope: ManagementScope, desktopOnly: boolean): boolean {
     if (config.restoreMode) return false;
     const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/i)?.[1];
-    return !!token && !!db.prepare(`SELECT 1 FROM device_permissions g JOIN devices d ON d.id = g.device_id
+    if (!token) return false;
+    const platform = db.prepare(`SELECT d.platform FROM device_permissions g JOIN devices d ON d.id = g.device_id
       WHERE g.token_hash = ? AND g.scope = ? AND g.approved_at IS NOT NULL AND d.revoked_at IS NULL`)
-      .get(hashToken(token), scope);
+      .pluck().get(hashToken(token), scope);
+    return typeof platform === 'string' && (!desktopOnly || !mobilePlatform.test(platform));
   }
-  function requireManagement(request: FastifyRequest, reply: FastifyReply, scope: ManagementScope) {
+  function requireManagement(request: FastifyRequest, reply: FastifyReply, scope: ManagementScope, desktopOnly = false) {
     noStore(reply);
     // 显式提供了管理凭据时不能借浏览器里残留的作者会话绕过撤权。
     if (request.headers.authorization) {
-      if (hasPermission(request, scope)) return;
+      if (hasPermission(request, scope, desktopOnly)) return;
     } else if (getAuthor(request)) {
       if (request.method === 'GET' || isSiteJsonWrite(request)) return;
       return authError(request, reply, 403, 'CSRF_CHECK_FAILED', '请从本站提交。');

@@ -13,7 +13,7 @@ import { isSetupComplete } from './setup.js';
 const PAIRING_SECONDS = 600;
 const MAX_PENDING = 256;
 const MAX_PENDING_PER_IP = 12;
-const mobilePlatform = /mobile|android|iphone|ipad|ios\b/i;
+export const mobilePlatform = /mobile|android|iphone|ipad|ios\b/i;
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const deviceDetails = z.object({
   name: z.string().trim().min(1).max(80),
