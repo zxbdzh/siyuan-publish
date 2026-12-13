@@ -5,6 +5,32 @@ const site = 'https://share.example.test';
 const device = { deviceId: '00000000-0000-4000-8000-000000000001', deviceToken: 'a'.repeat(43) };
 const jobId = '00000000-0000-4000-8000-000000000002';
 
+it('管理权限仅在原站前台按设备、能力和申请编号取用，切换设备或解绑时清除', () => {
+  let saved = '', cookie = '';
+  const storage = { getItem: () => saved || null, setItem: (_key: string, value: string) => { saved = value; } };
+  const fallback = { getItem: () => cookie || null, setItem: (_key: string, value: string) => { cookie = value; } };
+  const open = () => new DeviceSession(storage, undefined, site, fallback);
+  const session = open();
+  session.bind(site, device);
+  const secret = 'g'.repeat(43);
+  session.rememberPermission(device, 'stats', jobId, secret);
+  session.track(jobId);
+  const reopened = open();
+  expect(cookie).not.toContain(secret);
+  expect(JSON.stringify(reopened.current)).not.toContain(secret);
+  const bound = reopened.current.device!;
+  expect(reopened.permission(bound, 'stats', jobId)).toBe(secret);
+  expect(reopened.permission(bound, 'comments', jobId)).toBeUndefined();
+  expect(reopened.permission(bound, 'stats', device.deviceId)).toBeUndefined();
+  reopened.forgetDevice();
+  expect(saved).not.toContain(secret);
+  expect(() => reopened.rememberPermission(bound, 'comments', jobId, secret)).toThrow();
+  reopened.bind(site, device);
+  reopened.rememberPermission(device, 'comments', jobId, secret);
+  reopened.setOrigin('https://new.example.test');
+  expect(saved).not.toContain(secret);
+});
+
 it('首次打开时用安装脚本注入的默认站点预填，已有设置不被覆盖', () => {
   let saved: string | null = null;
   const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };

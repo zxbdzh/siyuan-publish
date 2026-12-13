@@ -1,4 +1,5 @@
 import { parseUrl, publishOrigin, type PublishTransport } from './publish-transport.js';
+import { managementState, visitStatistics, managedPublication, managedComment, type ManagementScope } from '@siyuan-publish/shared';
 import { postAliasSchema, destinationPageSchema, readerReviewSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError, pluginError } from './message-error.js';
@@ -710,6 +711,73 @@ export class PublishSite {
     throw new SiteError('INVALID_RESPONSE');
   }
 
+  async permissions(device: Device) {
+    const parsed = managementState.safeParse(await this.request('/api/device/management', { headers: this.authorization(device) }));
+    if (!parsed.success) throw new SiteError('INVALID_RESPONSE');
+    return parsed.data.permissions;
+  }
+
+  async applyFor(device: Device, scope: ManagementScope) {
+    const { id, token } = await this.request('/api/device/management', { method: 'POST',
+      headers: { ...this.authorization(device), 'content-type': 'application/json' }, body: JSON.stringify({ scope }) });
+    if (typeof id !== 'string' || !uuidPattern.test(id) || typeof token !== 'string' || !tokenPattern.test(token)) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+    return { id, token };
+  }
+
+  // 管理请求不使用发布凭据。失效时不回退为作者 Cookie，也不自动重放审核、回复等写操作。
+  private manage(token: string, path: string, method = 'GET', data?: object) {
+    if (!tokenPattern.test(token)) throw new SiteError('AUTH_REQUIRED');
+    return this.request(path, { method, headers: { authorization: `Bearer ${token}`,
+      ...(data && { 'content-type': 'application/json' }) }, ...(data && { body: JSON.stringify(data) }) });
+  }
+
+  async comments(token: string, filter: { status: string; publicationId?: string; documentId?: string }, offset: number) {
+    const query = new URLSearchParams({ ...filter, offset: String(offset) });
+    const { comments, hasMore } = await this.manage(token, '/api/management/comments?' + query);
+    const parsed = managedComment.array().max(20).safeParse(comments);
+    if (!parsed.success || typeof hasMore !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+    return { comments: parsed.data, hasMore };
+  }
+
+  async commentPages(token: string, query: string, offset: number) {
+    const params = new URLSearchParams({ query, offset: String(offset) });
+    const { publications, hasMore } = await this.manage(token, '/api/management/comment-pages?' + params);
+    const parsed = managedPublication.array().max(20).safeParse(publications);
+    if (!parsed.success || typeof hasMore !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+    return { publications: parsed.data, hasMore };
+  }
+
+  async setComments(token: string, publicationId: string, enabled: boolean) {
+    const result = await this.manage(token, '/api/comments/settings', 'PATCH', { publicationId, enabled });
+    if (result.publicationId !== publicationId || result.enabled !== enabled) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  async moderate(token: string, id: string, status: 'approved' | 'hidden' | 'deleted') {
+    const result = await this.manage(token, '/api/comments/' + id, 'PATCH', { status });
+    if (result.id !== id || result.status !== status) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  async restoreThread(token: string, id: string, seq: number) {
+    const result = await this.manage(token, '/api/comments/' + id + '/restore', 'POST', { seq });
+    if (typeof result.id !== 'string' || !uuidPattern.test(result.id)) throw new SiteError('INVALID_RESPONSE');
+  }
+
+  async reply(token: string, id: string, body: string) {
+    const result = await this.manage(token, '/api/comments/' + id + '/reply', 'POST', { body });
+    if (result.status !== 'approved' || typeof result.id !== 'string' || !uuidPattern.test(result.id)) {
+      throw new SiteError('INVALID_RESPONSE');
+    }
+  }
+
+  async statistics(token: string, days: number, offset: number, publicationId?: string) {
+    const query = new URLSearchParams({ days: String(days), offset: String(offset) });
+    if (publicationId) query.set('publicationId', publicationId);
+    const result = visitStatistics.safeParse(await this.manage(token, '/api/stats?' + query));
+    if (!result.success) throw new SiteError('INVALID_RESPONSE');
+    return result.data;
+  }
   private authorization(device: Device) { return { authorization: `Bearer ${device.deviceToken}` }; }
   /**
    * 无请求体的动作用空 JSON 占位：思源转发默认声明 application/json，

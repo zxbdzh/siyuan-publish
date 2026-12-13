@@ -48,6 +48,31 @@ it('站点非 JSON 响应仍显示 HTTP 状态，不暴露响应正文', async (
 const deviceToken = 'a'.repeat(43);
 const deviceId = '00000000-0000-4000-8000-000000000001';
 const device = { deviceId, deviceToken };
+
+it('管理凭据单项申请后才能使用，撤权时不重放回复或借用作者登录态', async () => {
+  const token = 'm'.repeat(43);
+  const send = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { id: deviceId, token } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { permissions: [
+      { scope: 'comments', id: deviceId, approved: true, expiresAt: 1 },
+    ] } }))
+    .mockResolvedValueOnce(Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }));
+  const site = new PublishSite('https://share.example.test', send);
+  const grant = await site.applyFor(device, 'comments');
+  expect((await site.permissions(device))[0]).toMatchObject({ id: grant.id, approved: true });
+  await expect(site.reply(grant.token, deviceId, '收到')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(send.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization')))
+    .toEqual([deviceToken, deviceToken, token].map(value => 'Bearer ' + value));
+  expect(send.mock.calls.every(([url, init]) => !String(url).includes(token) &&
+    init?.credentials === 'omit' && init.redirect === 'error')).toBe(true);
+});
+
+it('拒绝将站点返回的无效篇目作为思源原文入口', async () => {
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0,
+    data: { comments: [{ documentId: '../other', id: deviceId }], hasMore: false } }));
+  await expect(site.comments('m'.repeat(43), { status: 'pending' }, 0)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+});
 const deviceState = { id: deviceId, name: '思源桌面', platform: 'desktop', autoPublish: true, epoch: 3 };
 const entry = { documentId: '20261204120000-doc0001', title: '新标题', alias: 'post' };
 const preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
