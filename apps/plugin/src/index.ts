@@ -9,6 +9,7 @@ import { DeviceSession } from './session.js';
 import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
 import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
+import { renderTasks } from './review-panel.js';
 import { updateHomeShare } from './home-share-update.js';
 import { createWorkflowSettings } from './share-workflow-settings.js';
 import { verifyLocalBackground } from './background-verify.js';
@@ -232,6 +233,51 @@ function documentTarget(editor: NonNullable<ReturnType<typeof getActiveEditor>>[
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export default class SiyuanPublish extends Plugin {
+  private topBar: HTMLElement | undefined;
+  private indicatorRequest = 0;
+
+  private indicate(documentId: string, message: string) {
+    if (!this.topBar || getActiveEditor()?.protyle.block.rootID !== documentId) return;
+    this.topBar.setAttribute('aria-label', this.t(labelKey) + ' · ' + message);
+    this.topBar.dataset.protection = message === this.t('reviewPaused') ? 'paused' :
+      message === this.t('reviewFixed') ? 'fixed' : 'check';
+  }
+
+  private async automaticFor(target: DocumentTarget, site: PublishSite, device: Device) {
+    const info = await site.getDevice(device);
+    // 别的设备的配置没有回报时保持未知，不能把本机空清单当作全站关闭。
+    if (!info.autoPublish) return;
+    const [stored, roots, source] = await Promise.all([this.loadData(autoSharesFile), this.loadData(autoRootsFile),
+      resolvePublishRoot({ kind: 'doc', id: target.id, notebookId: target.notebookId }, this.transport)]);
+    if (!Array.isArray(stored) || !Array.isArray(roots)) return;
+    const shares = new Set(readAutoShares(stored, site.origin, device.deviceId).filter(entry => autoShareFlags(entry).body)
+      .map(entry => entry.publicationId));
+    const blog = roots.some(entry => entry?.origin === site.origin && entry.deviceId === device.deviceId &&
+      entry.notebookId === target.notebookId && (entry.path === '/' || source.path === entry.path ||
+        source.path.startsWith(entry.path + '/')));
+    return { shares, blog };
+  }
+
+  private readonly refreshIndicator = async () => {
+    const request = ++this.indicatorRequest;
+    const target = documentTarget(getActiveEditor()?.protyle, this.t('currentDocument'));
+    const { device, origin } = this.session.current;
+    if (!target || !device || !origin || !this.topBar) return;
+    const site = new PublishSite(origin, this.transport);
+    this.indicate(target.id, this.t('reviewUnknown'));
+    try {
+      const state = await site.protection(device, target.id);
+      if (request !== this.indicatorRequest) return;
+      if (state.paused) { this.indicate(target.id, this.t('reviewPaused')); return; }
+      const auto = await this.automaticFor(target, site, device);
+      if (!auto || request !== this.indicatorRequest) return;
+      const page = await site.destinations(device, target.id);
+      const names = page.shares.filter(item => auto.shares.has(item.publicationId)).map(item => item.remark || item.rootTitle);
+      if (auto.blog) names.push(this.t('reviewPublic'));
+      if (request === this.indicatorRequest) this.indicate(target.id, page.next ? this.t('reviewRiskPartial') :
+        names.length ? this.t('reviewAutomatic', { names: names.join('、') }) : this.t('reviewFixed'));
+    } catch { /* 离线或旧站不把上篇文档的自动配置留给当前文档。 */ }
+  };
   private dialog: Dialog | undefined;
   private takeoverDialog: Dialog | undefined;
   private draftDialog: Dialog | undefined;
@@ -259,7 +305,11 @@ export default class SiyuanPublish extends Plugin {
   }
 
   onload() {
-    this.addTopBar({ id: 'siyuan-publish', title: this.t(labelKey), icon: 'iconPublish', callback: () => this.openForCurrentDocument(), position: 'right' });
+    this.topBar = this.addTopBar({ id: 'siyuan-publish', title: this.t(labelKey), icon: 'iconPublish',
+      callback: () => this.openForCurrentDocument(), position: 'right' });
+    this.topBar?.classList.add('syp-top-publish');
+    this.eventBus.on('switch-protyle', this.refreshIndicator);
+    this.eventBus.on('loaded-protyle-static', this.refreshIndicator);
     // 顶栏和命令面板都带入当前文档，设置面板从首页另行进入。
     // 显式使用当前语言的命令名称，让宿主菜单与命令面板共用同一份文案。
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
@@ -324,6 +374,9 @@ export default class SiyuanPublish extends Plugin {
   }
 
   onunload() {
+    this.indicatorRequest++;
+    this.eventBus.off('switch-protyle', this.refreshIndicator);
+    this.eventBus.off('loaded-protyle-static', this.refreshIndicator);
     this.dialog?.destroy();
     this.takeoverDialog?.destroy();
     this.draftDialog?.destroy();
@@ -475,11 +528,13 @@ export default class SiyuanPublish extends Plugin {
     this.openHome(documentTarget(getActiveEditor()?.protyle, this.t('currentDocument')));
   }
 
-  private openHome(target?: DocumentTarget) {
+  private openHome(target?: DocumentTarget, retry: string[] = []) {
+    if (!target) { void this.openStatus(); return; }
+    const lifecycle = new AbortController();
     if (this.dialog) return;
     const dialog = new Dialog({ title: this.t('publishHome'), content: documentHomeMarkup((key, params) => this.t(key, params)), width: 'min(740px, 94vw)',
       // 思源可能延后回调；旧首页关闭不能清除刚打开的分享面板。
-      destroyCallback: () => { if (this.dialog === dialog) this.dialog = undefined; } });
+      destroyCallback: () => { lifecycle.abort(); if (this.dialog === dialog) this.dialog = undefined; } });
     this.dialog = dialog;
     const root = dialog.element;
     root.querySelector<HTMLElement>('[data-home-document]')!.textContent = target
@@ -500,6 +555,9 @@ export default class SiyuanPublish extends Plugin {
     const alive = () => this.dialog === dialog && this.session.current.origin === origin && this.session.current.device === device;
     const background = this.loadData(autoShareStatusFile).catch(() => undefined);
     loadDocumentHome(root, target, site, device, (key, params) => this.t(key, params), {
+      transport: this.transport, retry, signal: lifecycle.signal, copy: url => void this.copyRecordLink(url),
+      indicator: message => { this.indicatorRequest++; this.indicate(target.id, message); },
+      automatic: () => this.automaticFor(target, site, device),
       alive, manage: (share) => this.switchDialog(() => this.open({ id: share.rootDocumentId,
         notebookId: share.notebookId, title: share.rootTitle }, share.shareUrl, 'manage', share)),
       settings: (share) => this.openWorkflowSettings(target, share, site, device),
@@ -636,7 +694,15 @@ export default class SiyuanPublish extends Plugin {
   private async openStatus() {
     if (this.dialog) return;
     const { origin, device, jobId } = this.session.current;
-    const dialog = new Dialog({ title: this.t('publishStatus'), width: 'min(620px, 94vw)', content: `<div class="syp-dialog syp-status-center">
+    const dialog = new Dialog({ title: this.t('reviewCenter'), width: 'min(920px, 94vw)', content: `<div class="syp-dialog syp-status-center">
+      <div class="syp-home-heading"><strong>${this.t('reviewRecent')}</strong>
+        <button type="button" class="b3-button b3-button--outline" data-reload-tasks>${this.t('refreshRecords')}</button></div>
+      <div class="syp-task-list" data-recent-tasks></div>
+      <div class="syp-record-actions">
+        <button class="b3-button" data-center-current>${this.t('reviewClosed')}</button>
+        <button class="b3-button b3-button--text" data-center-blog>${this.t('manageBlogNavigation')}</button>
+        <button class="b3-button b3-button--text" data-center-settings>${this.t('publishSettings')}</button>
+      </div>
       <section class="syp-section">
         <div class="syp-status-line"><span>${this.t('statusSite')}</span><span data-status-site></span></div>
         <div class="syp-status-line"><span>${this.t('statusHealth')}</span><span data-status-health role="status"></span></div>
@@ -662,7 +728,30 @@ export default class SiyuanPublish extends Plugin {
     root.querySelector<HTMLButtonElement>('[data-status-published]')!.onclick =
       () => this.switchDialog(() => this.openPublished());
 
-    // 本机只跟踪一个手动任务；没有记录时明确说明，而不是显示空白。
+    const here = documentTarget(getActiveEditor()?.protyle, this.t('currentDocument'));
+    const current = root.querySelector<HTMLButtonElement>('[data-center-current]')!;
+    current.hidden = !here;
+    current.onclick = () => this.switchDialog(() => this.openHome(here));
+    root.querySelector<HTMLButtonElement>('[data-center-settings]')!.onclick = () => this.switchDialog(() => this.open());
+    root.querySelector<HTMLButtonElement>('[data-center-blog]')!.onclick = () => this.openBlogNavigation();
+    const tasks = root.querySelector<HTMLElement>('[data-recent-tasks]')!;
+    const reload = root.querySelector<HTMLButtonElement>('[data-reload-tasks]')!;
+    if (device && origin) {
+      const site = new PublishSite(origin, this.transport);
+      const refresh = async () => {
+        reload.disabled = true;
+        try {
+          await renderTasks(tasks, site, device, (key, args) => this.t(key, args), reason => this.errorText(reason), (task, target) => {
+            if (alive()) this.switchDialog(() => this.openHome({ id: task.documentId, ...target }, [task.publicationId]));
+          });
+        } catch (reason) { tasks.textContent = this.errorText(reason); }
+        finally { reload.disabled = false; }
+      };
+      reload.onclick = refresh;
+      void refresh();
+    } else { tasks.textContent = this.t('bindDeviceFirst'); reload.hidden = true; }
+
+    // 原有首发任务保留独立查询，不把多处更新覆盖为最后一个任务。
     if (jobId && origin && device) {
       try {
         const job = await new PublishSite(origin, this.transport).getJob(device, jobId);

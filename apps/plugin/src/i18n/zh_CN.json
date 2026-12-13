@@ -1,4 +1,11 @@
 {
+  "reviewResolved": "后续任务已成功",
+  "reviewNowPaused": "本篇已暂停",
+  "reviewPauseHint": "只替换本篇，其他篇目和权限保持原样。本篇自动更新仍暂停。",
+  "reviewUnavailable": "有些去向暂时无法核实。恢复后，其他设备仍可能按原设置发布。",
+  "reviewBurnNotice": "此链接仅限一位读者。打开原链接并确认阅读会占用唯一机会。",
+  "reviewShowResults": "{done} 处成功或未变，{failed} 处待核对，{sending} 处待确认。",
+  "reviewScopeHelp": "请核对这一处新增的动态内容",
   "reviewDraft": "本篇或上级目录已标为博客草稿，保留线上版本。",
   "reviewUpgrade": "站点未提供逐处预览，请先升级站点。",
   "reviewChanged": "源稿、附件或动态内容已变化，请重新核对。",

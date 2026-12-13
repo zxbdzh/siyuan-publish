@@ -1,4 +1,7 @@
 import type { MessageKey } from './i18n.js';
+import type { Destination } from './multi-update.js';
+import type { PublishTransport } from './publish-transport.js';
+import { action, element, showReview } from './review-panel.js';
 import { postAliasSchema } from '@siyuan-publish/shared';
 import { SiteError, type Device, type PublishSite, type WorkflowShare } from './site.js';
 
@@ -16,7 +19,9 @@ const setLabel = (button: HTMLElement, text: string) => {
 
 export function documentHomeMarkup(t: Translate) {
   return `<div class="syp-dialog syp-home" data-home>
-    <p class="syp-document" data-home-document></p>
+    <div class="syp-home-heading"><p class="syp-document" data-home-document></p>
+      <button type="button" class="b3-button b3-button--text" data-home-action="status">${icon('iconTaskInProgress')}${t('reviewCenter')}</button></div>
+    <div class="syp-protection" data-protection role="status">${t('reviewUnknown')}</div>
     <section class="syp-home-section"><div class="syp-home-heading"><h3>${t('homeDirectLinks')}</h3>
       <button class="b3-button" data-home-action="share" type="button">${icon('iconForward')}${t('homeNewShare')}</button></div>
       <p class="syp-record-meta" data-home-direct-status></p><ul class="syp-home-links" data-home-direct></ul></section>
@@ -29,7 +34,7 @@ export function documentHomeMarkup(t: Translate) {
     <p data-home-status role="status" aria-live="polite"></p>
     <nav class="syp-home-nav" aria-label="${t('publishHome')}">
       <button class="b3-button b3-button--text" data-home-action="published" type="button">${icon('iconFiles')}${t('published')}</button>
-      <button class="b3-button b3-button--text" data-home-action="status" type="button">${icon('iconTaskInProgress')}${t('publishStatus')}</button>
+      <button class="b3-button" data-review-multiple disabled type="button">${t('reviewMulti')}</button>
       <button class="b3-button b3-button--text" data-home-settings type="button">${icon('iconSettings')}${t('publishSettings')}</button>
       <button class="b3-button b3-button--text" data-home-changelog type="button">${icon('iconSparkles')}${t('whatsNew')}</button>
     </nav></div>`;
@@ -55,13 +60,19 @@ function link(label: string, href: string) {
   return element;
 }
 
-export function shareDisplayName(share: WorkflowShare) {
+export function shareDisplayName(share: Pick<WorkflowShare, 'remark' | 'rootTitle' | 'shareUrl'>) {
   // 多条同名分享在未起备注名时用真实链接尾段区分。
   return share.remark || `${share.rootTitle} · ${share.shareUrl.slice(-6)}`;
 }
 
 type HomeActions = {
   alive: () => boolean;
+  transport: PublishTransport;
+  signal: AbortSignal;
+  retry: string[];
+  copy: (url: string) => void;
+  automatic: () => Promise<{ shares: Set<string>; blog: boolean } | undefined>;
+  indicator: (message: string) => void;
   manage: (share: WorkflowShare) => void;
   settings: (share: WorkflowShare) => void;
   update: (share: WorkflowShare, whole: boolean, tell: (text: string) => void) => Promise<boolean>;
@@ -79,106 +90,276 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
   const direct = get('[data-home-direct]'), containing = get('[data-home-containing]');
   const directStatus = get('[data-home-direct-status]'), containingStatus = get('[data-home-containing-status]');
   const homeStatus = get('[data-home-status]');
-  let generation = 0;
-  let updating = false;
-  const updateControls = new Set<HTMLButtonElement>();
-  async function readShares() {
-    const request = ++generation;
-    const current = () => actions.alive() && generation === request;
-    reload.hidden = true;
-    directStatus.textContent = t('readingShareLinks');
-    containingStatus.textContent = '';
-    direct.textContent = containing.textContent = '';
-    updateControls.clear();
+  const view = get('[data-home]');
+  const protection = get('[data-protection]');
+  const multi = get<HTMLButtonElement>('[data-review-multiple]');
+  const blogStatus = get('[data-home-blog-status]'), blogLinks = get('[data-home-blog-links]');
+  const blogAction = get<HTMLButtonElement>('[data-home-action="blog"]');
+  const originalBlog = blogAction.onclick;
+  const more = button(t('reviewLoadMore'), () => void readShares(cursor));
+  more.hidden = true;
+  reload.after(more);
+  type Summary = Awaited<ReturnType<PublishSite['destinations']>>['shares'][number];
+  const rows = new Map<string, Destination>();
+  const labels = new Map<string, HTMLElement>();
+  let state: Awaited<ReturnType<PublishSite['protection']>> | undefined;
+  let automatic: Awaited<ReturnType<HomeActions['automatic']>>;
+  let blogPaused = false;
+  let cursor: string | undefined;
+  let legacy = false, updating = false, reviewing = false, busy = false, incomplete = false;
+  let generation = 0, blogGeneration = 0, protectionGeneration = 0;
+  let retry = actions.retry;
+  const available = () => actions.alive() && !reviewing;
+  function risk() {
+    if (!available() || busy) return;
+    const names: string[] = [];
+    const affected: string[] = [];
+    for (const item of rows.values()) {
+      const enabled = automatic && (item.kind === 'post' ? automatic.blog && !blogPaused : automatic.shares.has(item.publicationId));
+      const label = labels.get(item.publicationId);
+      if (label) label.textContent = [item.access, enabled === undefined ? '' : t(enabled ? state?.paused ? 'reviewNowPaused' : 'reviewAuto' : 'reviewFixed')].filter(Boolean).join(' · ');
+      if (enabled) names.push(item.name);
+      if (enabled !== false) affected.push(item.publicationId);
+    }
+    const message = state?.paused ? t('reviewPaused') :
+      !state || !automatic ? t('reviewUnknown') : incomplete || cursor ? t('reviewRiskPartial') :
+      names.length ? t('reviewAutomatic', { names: names.join('、') }) : t('reviewFixed');
+    actions.indicator(message);
+    protection.classList.toggle('is-paused', !!state?.paused);
+    protection.replaceChildren(element('span', '', message));
+    if (state) {
+      const previous = state;
+      const toggle = button(t(previous.paused ? 'reviewResume' : 'reviewPause'), () => {
+        if (!previous.paused) { void changeProtection(previous); return; }
+        if (affected.length) {
+          review(affected, previous);
+          return;
+        }
+        protection.replaceChildren(element('p', '', t('reviewResumeNote') + ' ' +
+          t(incomplete || cursor || !automatic ? 'reviewUnavailable' : 'reviewFixed')), action(t('cancel'), risk),
+          action(t('reviewSubmitResume'), () => void changeProtection(previous), true));
+      });
+      protection.append(toggle);
+    }
+    protection.append(action(t('refreshRecords'), () => void refresh()));
+    multi.disabled = !rows.size || legacy;
+  }
+  async function changeProtection(previous: NonNullable<typeof state>) {
+    busy = true;
+    protection.replaceChildren(t('reviewRisk'));
+    actions.indicator(t('reviewRisk'));
     try {
-      const shares = await site.listRelatedShares(device, target.id);
-      if (!current()) return;
-      for (const share of shares) {
-        const isDirect = share.rootDocumentId === target.id;
-        const row = document.createElement('li');
-        row.className = 'syp-home-link';
-        row.dataset.publicationId = share.publicationId;
-        const heading = document.createElement('div');
-        heading.className = 'syp-home-heading';
-        const title = link(shareDisplayName(share), share.shareUrl);
-        title.className = 'syp-record-title';
-        const access = document.createElement('span');
-        access.className = 'syp-record-meta';
-        access.textContent = t(share.visibility === 'public' ? 'shareVisibilityPublic' : share.visibility === 'link' ? 'shareVisibilityLink' : 'shareVisibilityPassword');
-        heading.append(title, access);
-        const meta = document.createElement('p');
-        meta.className = 'syp-record-meta';
-        meta.textContent = t('homeShareDetails', { title: share.rootTitle, count: share.members.length,
-          time: new Date(share.updatedAt).toLocaleString() });
-        const feedback = document.createElement('p');
-        feedback.setAttribute('role', 'status');
-        feedback.className = 'syp-home-feedback';
-        const buttons = document.createElement('div');
-        buttons.className = 'syp-record-actions';
-        const publish = async (whole: boolean) => {
-          if (updating || !current()) return;
-          updating = true;
-          for (const control of updateControls) control.disabled = true;
-          const tell = (text: string) => { if (current()) feedback.textContent = text; };
-          try {
-            if (await actions.update(share, whole, tell) && current()) {
-              homeStatus.textContent = t('homeUpdated', { title: shareDisplayName(share) });
-              await readShares();
-            }
-          } catch (error) {
-            tell(actions.error(error));
-            if (error instanceof SiteError && ['BASE_CONFLICT', 'SHARE_INACTIVE', 'NOT_FOUND'].includes(error.code)) reload.hidden = false;
-          } finally {
-            updating = false;
-            for (const control of updateControls) control.disabled = false;
-          }
-        };
-        const primary = button(t('homeUpdateOne', { title: target.title }), () => void publish(false), true, 'iconRefresh');
-        primary.dataset.updateOne = '';
-        const manage = button(t('shareAddMembers'), () => actions.manage(share), false, 'iconUsers');
+      await site.protection(device, target.id, { paused: !previous.paused, version: previous.version });
+      const verified = await site.protection(device, target.id);
+      if (verified.paused === previous.paused) throw new SiteError('PROTECTION_STALE');
+      state = verified;
+      homeStatus.textContent = '';
+    } catch (reason) {
+      state = undefined;
+      homeStatus.textContent = t('reviewRisk') + ' ' + actions.error(reason);
+    } finally { busy = false; risk(); }
+  }
+
+  function review(selected: string[] = [], resume?: NonNullable<typeof state>) {
+    if (!available() || updating || busy) return;
+    const valid = selected.filter(id => rows.has(id));
+    if (valid.length !== selected.length) { homeStatus.textContent = t('sharePolicyChanged'); return; }
+    reviewing = true;
+    const scroll = view.scrollTop;
+    const content = [...view.childNodes];
+    const lifecycle = new AbortController();
+    const cancel = () => lifecycle.abort();
+    actions.signal.addEventListener('abort', cancel, { once: true });
+    view.scrollTop = 0;
+    showReview(view, { target, t, device, site, transport: actions.transport, error: actions.error, active: actions.alive,
+      signal: lifecycle.signal, destinations: [...rows.values()], selected: valid,
+      paused: !!state?.paused, incomplete: incomplete || !!cursor || !automatic,
+      ...(resume ? { resume: async () => {
+        if (!reviewing || lifecycle.signal.aborted) return;
+        cancel();
+        actions.signal.removeEventListener('abort', cancel);
+        reviewing = false;
+        view.replaceChildren(...content);
+        await changeProtection(resume);
+      } } : {}),
+      close: (next) => {
+        cancel();
+        actions.signal.removeEventListener('abort', cancel);
+        reviewing = false;
+        view.replaceChildren(...content);
+        retry = next ?? [];
+        void refresh().then(() => { if (available()) view.scrollTop = scroll; });
+      } });
+  }
+
+  function renderShare(share: Summary, old?: WorkflowShare) {
+    const { publicationId, rootDocumentId, memberCount, position, memberUpdatedAt } = share;
+    const name = shareDisplayName(share);
+    const access = t(share.visibility === 'public' ? 'shareVisibilityPublic' : share.visibility === 'link' ? 'shareVisibilityLink' : 'shareVisibilityPassword');
+    const url = share.shareUrl + (target.id === rootDocumentId ? '' : '?doc=' + target.id);
+    const row = element('li', 'syp-home-link');
+    row.dataset.publicationId = publicationId;
+    const heading = element('div', 'syp-home-heading');
+    const label = element('span', 'syp-record-meta', access);
+    labels.set(publicationId, label);
+    const title = share.burnAfterRead ? element('strong', '', name) : link(name, url);
+    title.className = 'syp-record-title';
+    heading.append(title, label);
+    const meta = element('p', 'syp-record-meta', [
+      share.burnAfterRead && t('reviewBurnNotice'),
+      memberCount > 1 && t('reviewOrdinal', { pos: position + 1, count: memberCount }),
+      memberUpdatedAt ? t('reviewAt', { time: new Date(memberUpdatedAt).toLocaleString() }) : t('reviewUnknownTime'),
+    ].filter(Boolean).join(' · '));
+    const feedback = element('p', 'syp-home-feedback');
+    feedback.setAttribute('role', 'status');
+    const buttons = element('div', 'syp-record-actions');
+    const details = element('details', 'syp-home-more');
+    details.append(element('summary', '', t('reviewMore')));
+    const tell = (text: string) => { if (available()) feedback.textContent = text; };
+    if (!old && share.notebookId === target.notebookId) rows.set(publicationId, { kind: 'share', publicationId,
+      revisionId: share.revisionId, url, name, access, burn: share.burnAfterRead, count: memberCount, position });
+    async function detail() {
+      const current = old ?? (await site.listRelatedShares(device, target.id, publicationId)).find(item => item.publicationId === publicationId);
+      if (!current || current.revisionId !== share.revisionId || current.shareUrl !== share.shareUrl) throw new SiteError('BASE_CONFLICT');
+      return current;
+    }
+    async function publish(whole: boolean) {
+      if (updating || !available()) return;
+      if (!whole && !old) { review([publicationId]); return; }
+      updating = true;
+      try {
+        const current = await detail();
+        if (available() && await actions.update(current, whole, tell) && available()) {
+          homeStatus.textContent = t('homeUpdated', { title: name });
+          await refresh();
+        }
+      } catch (reason) { tell(actions.error(reason)); }
+      finally { updating = false; }
+    }
+    const copy = action(t('copyLink'), () => actions.copy(url));
+    const update = action(t('reviewOne'), () => void publish(false));
+    update.dataset.updateOne = '';
+    const directLink = rootDocumentId === target.id;
+    buttons.append(directLink ? copy : update, details);
+    details.ontoggle = async () => {
+      if (!details.open || details.childElementCount > 1) return;
+      const tools = element('div', 'syp-record-actions');
+      tools.append(directLink ? update : copy);
+      details.append(tools);
+      try {
+        const current = await detail();
+        if (!available() || !row.isConnected) return;
+        const manage = action(t('shareAddMembers'), () => actions.manage(current));
         manage.dataset.manage = '';
-        buttons.append(primary, manage);
-        updateControls.add(primary);
-        if (share.hasDirectory || share.members.length > 1) {
-          const whole = button(t('homeUpdateWhole'), () => void publish(true), false, 'iconRefresh');
-          updateControls.add(whole); buttons.append(whole);
-        }
-        buttons.append(button(t('homeLinkSettings'), () => actions.settings(share), false, 'iconSettings'));
-        if (share.latestFailure) {
-          const failure = share.latestFailure;
-          const member = 'documentId' in failure && share.members.find((item) => item.documentId === failure.documentId);
-          feedback.textContent = t(member ? 'homeDocumentFailure' : 'homeLinkFailure', { title: member ? member.title : '',
-            reason: failure.message || actions.error(new SiteError(failure.code)) });
-        }
-        const background = document.createElement('p');
-        background.className = 'syp-home-feedback';
-        void actions.issue(share).then((message) => { if (current()) background.textContent = message; }).catch(() => {});
-        row.append(heading, meta, feedback, background, buttons);
-        (isDirect ? direct : containing).append(row);
-      }
-      directStatus.textContent = shares.some((s) => s.rootDocumentId === target.id) ? '' : t('homeNoDirect');
-      containingStatus.textContent = shares.some((s) => s.rootDocumentId !== target.id) ? '' : t('homeNoContaining');
-    } catch (error) {
+        tools.append(manage, action(t('homeLinkSettings'), () => actions.settings(current)));
+        if (current.hasDirectory) tools.append(action(t('homeUpdateWhole') + ' · ' + memberCount, () => void publish(true)));
+        const issue = await actions.issue(current);
+        if (issue) tell(issue);
+      } catch (reason) { tools.remove(); tell(actions.error(reason)); }
+    };
+    if (share.latestFailure) tell(t('homeLinkFailure', { reason: share.latestFailure.message || actions.error(new SiteError(share.latestFailure.code)) }));
+    const info = element('div', 'syp-home-info');
+    info.append(heading, meta, feedback);
+    row.append(info, buttons);
+    (directLink ? direct : containing).append(row);
+  }
+
+  async function readShares(after?: string) {
+    const request = ++generation;
+    const current = () => available() && generation === request;
+    reload.hidden = more.hidden = true;
+    if (!after) {
+      directStatus.textContent = t('readingShareLinks');
+      containingStatus.textContent = direct.textContent = containing.textContent = '';
+      for (const [id, item] of rows) if (item.kind === 'share') rows.delete(id);
+      labels.clear();
+      legacy = false;
+    }
+    try {
+      const page = await site.destinations(device, target.id, after);
       if (!current()) return;
-      directStatus.textContent = t('shareLookupFailed', { error: actions.error(error) });
-      reload.hidden = false;
+      for (const item of page.shares) renderShare(item);
+      cursor = page.next ?? undefined;
+      more.hidden = !cursor;
+    } catch (reason) {
+      if (!current()) return;
+      if (!after && reason instanceof SiteError && reason.status === 404) {
+        legacy = true;
+        homeStatus.textContent = t('reviewUpgrade');
+        try {
+          const items = await site.listRelatedShares(device, target.id);
+          if (!current()) return;
+          for (const item of items) renderShare({ ...item, memberCount: item.members.length,
+            position: item.members.findIndex(m => m.documentId === target.id), burnAfterRead: !!item.burnAfterRead,
+            memberUpdatedAt: item.hasDirectory ? null : item.updatedAt }, item);
+        } catch (error) { if (current()) { reload.hidden = false; directStatus.textContent = actions.error(error); } return; }
+      } else {
+        incomplete = true;
+        directStatus.textContent = t('shareLookupFailed', { error: actions.error(reason) });
+        reload.hidden = false;
+        return;
+      }
+    }
+    directStatus.textContent = direct.childElementCount || cursor ? '' : t('homeNoDirect');
+    containingStatus.textContent = containing.childElementCount || cursor ? '' : t('homeNoContaining');
+    risk();
+  }
+
+  async function readBlog() {
+    const request = ++blogGeneration;
+    blogStatus.textContent = t('homeBlogLoading');
+    blogLinks.replaceChildren(button(t('blogDocumentSettings'), actions.blogSettings, false, 'iconSettings'));
+    blogAction.onclick = originalBlog;
+    setLabel(blogAction, t('publishBlogCurrent'));
+    for (const [id, item] of rows) if (item.kind === 'post') rows.delete(id);
+    try {
+      const post = await site.getPostState(device, target.id);
+      if (!available() || request !== blogGeneration) return;
+      blogStatus.textContent = t(!post ? 'homeBlogUnpublished' : post.readable ? 'homeBlogOnline' :
+        post.status === 'withdrawn' ? 'recordStatusWithdrawn' : 'homeBlogUnknown');
+      if (post?.readable && postAliasSchema.safeParse(post.alias).success) {
+        const url = site.origin + '/blog/' + encodeURIComponent(post.alias);
+        blogPaused = post.autoUpdatePaused;
+        if (blogPaused) blogStatus.append(' · ', t('autoUpdatePaused'));
+        if (post.updatedAt) blogStatus.append(' ', t('reviewAt', { time: new Date(post.updatedAt).toLocaleString() }));
+        blogLinks.prepend(link(t('homeReadBlog'), url));
+        setLabel(blogAction, t('reviewOne'));
+        const id = post.publicationId;
+        if (post.revisionId && id) {
+          rows.set(id, { kind: 'post', publicationId: id, revisionId: post.revisionId, url, name: t('reviewPublic'),
+            access: post.alias, count: 1, position: 0 });
+          blogAction.onclick = () => review([id]);
+        } else blogAction.onclick = actions.updateBlog;
+      }
+    } catch (reason) {
+      if (!available() || request !== blogGeneration) return;
+      incomplete = true;
+      blogStatus.textContent = actions.error(reason);
+      blogLinks.append(action(t('refreshRecords'), () => void readBlog()));
+    }
+    risk();
+  }
+
+  async function refresh() {
+    const request = ++protectionGeneration;
+    multi.disabled = true;
+    incomplete = false;
+    automatic = state = cursor = undefined;
+    protection.textContent = t('reviewUnknown');
+    await Promise.all([readShares(), readBlog(), site.protection(device, target.id).then(value => {
+      if (request === protectionGeneration) state = value;
+    }, () => { if (request === protectionGeneration) homeStatus.textContent = t('reviewRisk'); }),
+    actions.automatic().then(value => { if (request === protectionGeneration) automatic = value; }, () => {})]);
+    if (!available() || request !== protectionGeneration) return;
+    risk();
+    if (retry.length) {
+      while (cursor && retry.some(id => !rows.has(id)) && !incomplete && available()) await readShares(cursor);
+      const selected = retry;
+      retry = [];
+      review(selected);
     }
   }
-  reload.onclick = () => void readShares();
-  void readShares();
-  const blogStatus = get('[data-home-blog-status]');
-  const blogLinks = get('[data-home-blog-links]');
-  blogLinks.append(button(t('blogDocumentSettings'), actions.blogSettings, false, 'iconSettings'));
-  blogStatus.textContent = t('homeBlogLoading');
-  void site.getPostState(device, target.id).then((post) => {
-    if (!actions.alive()) return;
-    blogStatus.textContent = t(!post ? 'homeBlogUnpublished' : post.readable ? 'homeBlogOnline' :
-      post.status === 'withdrawn' ? 'recordStatusWithdrawn' : 'homeBlogUnknown');
-    if (post?.readable && postAliasSchema.safeParse(post.alias).success) {
-      blogLinks.append(link(t('homeReadBlog'), `${site.origin}/blog/${encodeURIComponent(post.alias)}`));
-      const action = get<HTMLButtonElement>('[data-home-action="blog"]');
-      setLabel(action, t('updateContent'));
-      action.onclick = actions.updateBlog;
-    }
-  }, (error) => { if (actions.alive()) blogStatus.textContent = actions.error(error); });
+  reload.onclick = () => void refresh();
+  multi.onclick = () => review();
+  void refresh();
 }

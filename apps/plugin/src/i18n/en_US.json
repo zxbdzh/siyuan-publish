@@ -1,4 +1,11 @@
 {
+  "reviewResolved": "A later update succeeded",
+  "reviewNowPaused": "Paused here",
+  "reviewPauseHint": "Only this document changes. Access and other items stay as they are. Automatic updates remain paused.",
+  "reviewUnavailable": "Some destinations could not be verified. Other devices may publish after resuming.",
+  "reviewBurnNotice": "This is a single-reader link. Confirming on the live page consumes the only claim.",
+  "reviewShowResults": "{done} updated or unchanged, {failed} need review, {sending} awaiting confirmation.",
+  "reviewScopeHelp": "Review the newly included content here",
   "reviewDraft": "This document or a parent is a draft. The online post is unchanged.",
   "reviewUpgrade": "Upgrade the site to review individual destinations.",
   "reviewChanged": "The draft, files or dynamic content changed. Review again.",

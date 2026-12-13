@@ -567,6 +567,18 @@ export class PublishSite {
   }
 
   /** 读取「已发布」列表；active 只看仍可访问的记录，history 含过期、撤销和下线。 */
+  async taskTargets(device: Device, tasks: { documentId: string; publicationId: string }[]) {
+    const { targets } = await this.request('/api/device/task-targets', { method: 'POST',
+      headers: { ...this.authorization(device), 'content-type': 'application/json' },
+      body: JSON.stringify(tasks.map(({ documentId, publicationId }) => ({ documentId, publicationId }))) });
+    if (!Array.isArray(targets) || targets.length !== tasks.length) throw new SiteError('INVALID_RESPONSE');
+    return targets.map((row, i): { title: string; notebookId: string; remark: string } | null => {
+      if (row === null) return null;
+      if (row.publicationId !== tasks[i]!.publicationId || typeof row.title !== 'string' ||
+          typeof row.remark !== 'string' || !documentIdPattern.test(row.notebookId)) throw new SiteError('INVALID_RESPONSE');
+      return { notebookId: row.notebookId, title: row.title, remark: row.remark };
+    });
+  }
   async listRecords(device: Device, filter: 'active' | 'history' = 'active'): Promise<PublishRecord[]> {
     const { records, shareOrigin } = await this.request(`/api/device/records?filter=${filter}`,
       { headers: this.authorization(device) });

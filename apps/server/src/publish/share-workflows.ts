@@ -287,6 +287,27 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     WHERE share_workflows.version = ? AND EXISTS (SELECT 1 FROM publications p
       WHERE p.id = share_workflows.publication_id AND p.current_revision_id = ?)`);
 
+  // 关窗后按「去向 + 本篇」恢复上下文，不依赖最近 200 条已发布记录，也不在本机保存私有标题。
+  const taskTarget = db.prepare(`SELECT p.id AS publicationId, COALESCE(po.notebook_id,d.notebook_id) AS notebookId,
+      COALESCE(sd.title,r.title) AS title, COALESCE(w.remark,'') AS remark
+    FROM publications p JOIN revisions r ON r.id = p.current_revision_id AND r.state = 'active'
+    JOIN documents d ON d.id = p.document_id LEFT JOIN posts po ON po.publication_id = p.id
+    LEFT JOIN shares s ON s.publication_id = p.id LEFT JOIN share_workflows w ON w.publication_id = p.id
+    LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = ?
+    WHERE p.id = ? AND (sd.document_id IS NOT NULL OR p.document_id = ?) AND
+      ((p.kind = 'post' AND po.status = 'active' AND r.has_body = 1) OR
+       (s.publication_id IS NOT NULL AND s.revoked_at IS NULL AND s.burned_at IS NULL
+        AND (s.expires_at IS NULL OR s.expires_at > ?)))`);
+  const taskInput = z.array(z.object({ publicationId: publicationIdSchema, documentId: documentIdSchema })).max(100);
+  app.post('/api/device/task-targets', { bodyLimit: 16384 }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    if (!requireDevice(db, request, reply)) return;
+    const input = taskInput.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '任务范围无效。');
+    const now = Date.now();
+    const targets = input.data.map(({ documentId, publicationId }) => taskTarget.get(documentId, publicationId, documentId, now) ?? null);
+    return { code: 0, message: '', requestId: request.id, data: { targets } };
+  });
   // 首屏只返回当前成员，详情点击时再对整套成员与跟随策略进行完整校验。
   const summaries = db.prepare(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
       r.id AS revisionId, r.title AS rootTitle, r.created_at AS updatedAt, s.visibility,

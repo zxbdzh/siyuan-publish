@@ -194,6 +194,12 @@ it('去向摘要不传成员，更新一篇保留同套其他成员的上线时�
   const root = await get(documentId);
   expect(root).toMatchObject({ memberCount: 2, position: 0, publicationId: first.publicationId });
   expect(root).not.toHaveProperty('members');
+  const lookup = await app.inject({ method: 'POST', url: '/api/device/task-targets',
+    headers: { authorization: authorDevice.authorization },
+    payload: [childId, '20261211120000-absent0'].map(documentId => ({ documentId, publicationId: first.publicationId })) });
+  expect(lookup.json().data.targets).toEqual([
+    { title: '子文档', publicationId: first.publicationId, notebookId: documentId, remark: '' }, null,
+  ]);
   const replace = async (body: Buffer) => {
     const job = replaceChild(first.publicationId, first.revisionId, body);
     expect((await upload(job, [{ path: 'docs/source.html', type: 'text/html', bytes: body }])).statusCode).toBe(202);
