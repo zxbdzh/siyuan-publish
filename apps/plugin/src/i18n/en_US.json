@@ -1,4 +1,6 @@
 {
+  "blogScanCounts": "Scanned {scanned}, exported {exported}, including {rechecked} rechecked against the site",
+  "blogPartial": "Completed {done} of {total} documents. Review the remaining articles.",
   "reviewResolved": "A later update succeeded",
   "reviewNowPaused": "Paused here",
   "reviewPauseHint": "Only this document changes. Access and other items stay as they are. Automatic updates remain paused.",

@@ -1,4 +1,6 @@
 {
+  "blogScanCounts": "扫描 {scanned} 篇，完整导出 {exported} 篇，其中线上差异复查 {rechecked} 篇",
+  "blogPartial": "本次 {total} 篇中有 {done} 篇已完成。请重新核对其余文章。",
   "reviewResolved": "后续任务已成功",
   "reviewNowPaused": "本篇已暂停",
   "reviewPauseHint": "只替换本篇，其他篇目和权限保持原样。本篇自动更新仍暂停。",

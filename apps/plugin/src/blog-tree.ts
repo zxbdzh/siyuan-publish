@@ -102,12 +102,14 @@ export async function fetchDrafts(ids: readonly string[], transport: PublishTran
 }
 
 /** 分页读取整本笔记本的文档行；遇到截断按已收到的行数继续，避免漏掉大子树。 */
-export async function fetchBlogTree(notebookId: string, transport: PublishTransport = fetch): Promise<BlogTreeRow[]> {
+export async function fetchBlogTree(notebookId: string, transport: PublishTransport = fetch, strict = false): Promise<BlogTreeRow[]> {
   if (!siyuanId.test(notebookId)) throw pluginError('errorSiyuanNotebookIdInvalid', '思源笔记本 ID 无效。');
   const rows: Omit<BlogTreeRow, 'ownDraft'>[] = [];
+  const seen = new Set<string>();
+  let offset = 0;
   for (;;) {
     const stmt = `SELECT id, path, hpath, content FROM blocks WHERE type = 'd' AND box = '${notebookId}'`
-      + ` ORDER BY path LIMIT ${pageSize} OFFSET ${rows.length}`;
+      + ` ORDER BY path LIMIT ${pageSize} OFFSET ${offset}`;
     const response = await transport('/api/query/sql', {
       ...sameOrigin, method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ stmt }), signal: AbortSignal.timeout(30_000),
@@ -117,17 +119,27 @@ export async function fetchBlogTree(notebookId: string, transport: PublishTransp
     if (result?.code !== 0 || !Array.isArray(result.data)) throw pluginError('errorSiyuanDocumentTreeReadFailed', '思源未能读取文档树。');
     for (const entry of result.data as KernelRow[]) {
       const path = typeof entry?.path === 'string' ? entry.path : '';
-      if (typeof entry?.id !== 'string' || !siyuanId.test(entry.id) || !internalPath(path)) continue;
+      if (typeof entry?.id !== 'string' || !siyuanId.test(entry.id) || !internalPath(path) ||
+          !path.endsWith('/' + entry.id + '.sy') || seen.has(entry.id)) {
+        if (strict) throw pluginError('errorSiyuanDocumentTreeChanged', '文档清单不完整，请重新扫描。');
+        continue;
+      }
+      seen.add(entry.id);
       rows.push({
         id: entry.id, path,
         hpath: typeof entry.hpath === 'string' ? entry.hpath : '',
         title: typeof entry.content === 'string' ? entry.content : '',
       });
     }
-    if (result.truncated !== true || !(result.data as unknown[]).length) break;
-    if (rows.length > maxDocuments) {
+    // LIMIT 恰好取满时内核可不标 truncated。按原始行数翻页，不能把漏掉的后半本当成撤下清单。
+    offset += result.data.length;
+    if (offset > maxDocuments) {
       throw pluginError('errorSiyuanDocumentTreeTooLarge', '思源文档数量超过单次发布上限（5000 篇）。', { limit: maxDocuments });
     }
+    if (!result.data.length || (result.truncated !== true && result.data.length < pageSize)) break;
+  }
+  if (strict && rows.some(row => row.path.slice(1, -3).split('/').some(id => !seen.has(id)))) {
+    throw pluginError('errorSiyuanDocumentTreeChanged', '缺少祖先文档，无法核对草稿范围。');
   }
   const drafts = await fetchDrafts(rows.map((row) => row.id), transport);
   return rows.map((row) => ({ ...row, ownDraft: drafts.has(row.id) }));

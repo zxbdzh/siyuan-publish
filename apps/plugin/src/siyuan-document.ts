@@ -304,7 +304,7 @@ export async function freezeDocument(documentId: string, notebookId: string, tra
     }
     return true;
   };
-  return { share, blog: source, path, unchanged };
+  return { share, blog: source, path, raw, unchanged };
 }
 
 async function readExport(documentId: string, notebookId: string, transport: PublishTransport,

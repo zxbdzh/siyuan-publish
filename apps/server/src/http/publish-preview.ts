@@ -66,7 +66,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
     }
   });
 
-  app.post<{ Querystring: { withdraw?: unknown; automatic?: unknown } }>('/api/publish/preview', { bodyLimit: 1_048_576 },
+  app.post<{ Querystring: { withdraw?: unknown; automatic?: unknown; metadata?: unknown } }>('/api/publish/preview', { bodyLimit: 1_048_576 },
     async (request, reply) => {
       reply.header('cache-control', 'no-store');
       const auth = authenticateDevice(db, request.headers.authorization);
@@ -105,6 +105,6 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
         });
         return ok(request, { epoch, ...computePostDiff(db, target, documents, false, true), baselines, blocked });
       }
-      return ok(request, { epoch, ...computePostDiff(db, target, documents, withdraw.data !== '0') });
+      return ok(request, { epoch, ...computePostDiff(db, target, documents, withdraw.data !== '0', request.query.metadata === '1') });
     });
 }

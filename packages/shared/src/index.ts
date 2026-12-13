@@ -17,7 +17,7 @@ export const REVIEWED_PROTOCOL_VERSION = 7;
 export const isAutomaticPostProtocol = (protocol: number) => protocol === 3 || protocol === AUTO_POST_PROTOCOL_VERSION;
 
 // 博客保留原有篇数上限；分享每篇正文都占一个上传文件名额。
-const MAX_POST_DOCUMENTS = 1_000;
+export const MAX_POST_DOCUMENTS = 1_000;
 export const MAX_PUBLISH_FILES = 2_000;
 /** 单次分享的正文与附件合计上限；服务端只限制 256 MiB 上传体量，这里留出打包与表单开销。 */
 export const SHARE_SOURCE_MIB = 200;

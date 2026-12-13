@@ -338,6 +338,10 @@ it('父子文档首发后仅思源块属性顺序变化时不误报，实际正�
     await publish(first, before.epoch);
 
     parent.reversed = true;
+    const reordered = await preparePostBatch([{ ...first[0]!, siblingOrder: 1 }, first[1]!], target, device);
+    const diff = await site.previewBatch(device, reordered.manifest, { noWithdraw: true, metadata: true });
+    expect(diff.modified.map(item => item.documentId)).toEqual([parentId]);
+    expect(diff.withdrawn).toEqual([]);
     expect(await preview(await exportTree())).toMatchObject({ firstPublish: false, added: [], modified: [], withdrawn: [] });
     const read = async (id: string) => {
       const page = await fetch(`${origin}/blog/${id}`);

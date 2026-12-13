@@ -182,10 +182,11 @@ export class PublishSite {
   }
 
   async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>,
-    options: { noWithdraw?: boolean } = {}): Promise<BatchPreview> {
+    options: { noWithdraw?: boolean; metadata?: boolean } = {}): Promise<BatchPreview> {
     // 与提交保持同一撤下标记：仅更新/自动更新不恢复已下线文章，预览也不把它算作新增。
     const { epoch, firstPublish, added, modified, withdrawn } = await this.request(
-      `/api/publish/preview${options.noWithdraw ? '?withdraw=0' : ''}`, {
+      '/api/publish/preview' + (options.metadata ? (options.noWithdraw ? '?withdraw=0&metadata=1' : '?metadata=1') :
+        options.noWithdraw ? '?withdraw=0' : ''), {
         method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' },
         body: JSON.stringify({ target, documents }),
       });
