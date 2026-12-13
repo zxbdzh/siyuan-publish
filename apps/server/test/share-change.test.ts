@@ -81,6 +81,32 @@ function treeManifest(childScope: DynamicScope = []): PublishManifest {
   };
 }
 
+it('新建分享预览只处理指定篇，使用上线清洗规则且不生成链接或任务', async () => {
+  const url = '/api/publish/review/share';
+  const headers = { authorization: authorDevice.authorization };
+  const { target, documents } = treeManifest();
+  const html = rootHtml.toString() + '<span data-type="tag">内部标签</span><script>bad()</script>';
+  const doc = { ...documents[0], digest: digest(Buffer.from(html)) };
+  const payload = { doc, html, notebookId: target.notebookId, collection: true };
+  const post = (body: object) => app.inject({ method: 'POST', url, headers, payload: body });
+  expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
+  expect((await post({ ...payload, html: '未核对的新稿' })).statusCode).toBe(400);
+  expect((await post({ ...payload, access: { visibility: 'link' } })).statusCode).toBe(400);
+  const response = await post(payload);
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  const preview = response.json().data;
+  expect(preview.html).toContain('根文档正文');
+  expect(preview.html).toContain('/assets/' + digest(png) + '/pixel.png');
+  expect(preview.html).not.toMatch(/内部标签|bad\(\)|子文档|<script/);
+  expect(preview.layoutCss).toContain('.reader-share-page');
+  expect(preview).not.toHaveProperty('signature');
+  for (const table of ['shares', 'publish_jobs', 'revisions', 'assets']) {
+    expect(db.prepare('SELECT count(*) FROM ' + table).pluck().get()).toBe(0);
+  }
+  db.prepare('UPDATE devices SET revoked_at = ? WHERE id = ?').run(Date.now(), authorDevice.id);
+  expect((await post(payload)).statusCode).toBe(401);
+});
 function replaceChild(publicationId: string, baseRevisionId: string, body: Buffer,
   options: { confirmedScope?: boolean; dynamicScope?: DynamicScope; documentId?: string; epoch?: number } = {}): PublishManifest {
   const targetId = options.documentId ?? childId;

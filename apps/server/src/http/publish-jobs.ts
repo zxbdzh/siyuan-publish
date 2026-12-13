@@ -24,7 +24,7 @@ const previewEpochSchema = z.string().regex(/^(0|[1-9]\d*)$/).transform(Number)
 const withdrawSchema = z.enum(['0', '1']).optional();
 type Job = { jobId: string; state: string; digest: string | null };
 type JobStatus = Job & { publicationId: string | null; revisionId: string | null; shortId: string | null;
-  resultJson: string | null; legacyDocumentCount: number | null; errorCode: string | null; errorMessage: string | null };
+  resultJson: string | null; burnAfterRead: number | null; legacyDocumentCount: number | null; errorCode: string | null; errorMessage: string | null };
 const ok = (request: FastifyRequest, { jobId, state }: Job) => ({ code: 0, message: '', data: { jobId, state }, requestId: request.id });
 function fail(request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) {
   reply.code(status);
@@ -37,6 +37,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
   const root = join(dataDir, 'uploads');
   const byId = db.prepare('SELECT id AS jobId, state, digest FROM publish_jobs WHERE id = ?');
   const byOwner = db.prepare(`SELECT j.id AS jobId, j.state, j.digest, j.publication_id AS publicationId,
+    s.burn_after_read AS burnAfterRead,
     j.revision_id AS revisionId, j.result_json AS resultJson, s.short_id AS shortId,
     CASE WHEN r.id IS NOT NULL THEN MAX(1, (SELECT COUNT(*) FROM share_revision_documents d WHERE d.revision_id = r.id)) END AS legacyDocumentCount,
     j.error_code AS errorCode, j.error_message AS errorMessage
@@ -187,6 +188,7 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
         return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,
           ...(result?.unchanged === undefined ? {} : { unchanged: result.unchanged }),
           documentCount: result?.documentCount ?? job.legacyDocumentCount,
+          ...(job.burnAfterRead === 1 ? { burnAfterRead: true } : {}),
           shareUrl: shareLink(shareUrl, job.shortId), shareOrigin: shareOriginOf(shareUrl) } };
       }
       if (job.state === 'done' && job.resultJson) {

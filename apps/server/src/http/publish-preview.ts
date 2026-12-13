@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { load } from 'cheerio';
-import { REVIEW_IMAGE_CHUNK, reviewImageChunk, sha256HexSchema } from '@siyuan-publish/shared';
+import { manifestDocumentSchema, REVIEW_IMAGE_CHUNK, reviewImageChunk, sha256HexSchema } from '@siyuan-publish/shared';
 import { PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, publishManifestSchema, publishPreviewSchema } from '@siyuan-publish/shared';
 import { reviewLifetime, reviewPublication, verifiedReview } from '../publish/review.js';
 import { protectionVersion } from '../publish/document-protection.js';
@@ -24,6 +24,9 @@ function fail(request: FastifyRequest, reply: FastifyReply, status: number, code
   return reply.code(status).send({ code, message, data: null, requestId: request.id });
 }
 
+function matchesBody(html: string, digest: string) {
+  return Buffer.byteLength(html) <= 4 * 1024 * 1024 && createHash('sha256').update(html).digest('hex') === digest;
+}
 function ok(request: FastifyRequest, data: unknown) {
   return { code: 0, message: '', data, requestId: request.id };
 }
@@ -40,6 +43,27 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
   // 与上传接口的 withdraw 同义：0 表示这次提交不会撤下缺席文章，也不恢复已下线文章。
   const withdrawSchema = z.enum(['0', '1']).optional();
 
+  // 首次分享只排版作者点开的这一篇，既不接收分享密码，也不生成可访问的地址或发布凭证。
+  const shareInput = z.object({ doc: manifestDocumentSchema, html: z.string(), notebookId: z.string().min(1),
+    collection: z.boolean() }).strict();
+  app.post('/api/publish/review/share', { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const auth = authenticateDevice(db, request.headers.authorization);
+    if (auth.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请重新绑定发布设备。');
+    const input = shareInput.safeParse(request.body);
+    if (!input.success) return fail(request, reply, 400, 'INVALID_MANIFEST', '分享预览格式无效。');
+    const { doc, html, notebookId, collection } = input.data;
+    if (!doc.htmlPath || !matchesBody(html, doc.digest)) {
+      return fail(request, reply, 400, 'INVALID_MANIFEST', '预览正文与清单不一致。');
+    }
+    try {
+      const cleaned = rewriteDocumentLinks(renderDynamicSnapshots(html, doc.av, notebookId), doc.assets);
+      const layout = previewLayout(false, collection);
+      return ok(request, { html: layout.render(doc.title, prepareArticleHtml(cleaned)), layoutCss: layout.layoutCss });
+    } catch {
+      return fail(request, reply, 400, 'INVALID_MANIFEST', '无法生成可核对的预览。');
+    }
+  });
   const reviewInput = z.object({ manifest: publishManifestSchema, html: z.string() }).strict();
   app.post('/api/publish/review', { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -52,7 +76,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
     if (!doc || !doc.htmlPath || manifest.deviceId !== auth.device.id ||
         manifest.protocol !== (manifest.kind === 'share' ? SHARE_CHANGE_PROTOCOL_VERSION : PROTOCOL_VERSION) ||
         manifest.protectionVersion === undefined || manifest.protectionVersion > protectionVersion(db) ||
-        Buffer.byteLength(html) > 4 * 1024 * 1024 || createHash('sha256').update(html).digest('hex') !== doc.digest) {
+        !matchesBody(html, doc.digest)) {
       return fail(request, reply, 400, 'INVALID_MANIFEST', '预览正文与清单不一致。');
     }
     const review = reviewPublication(db, manifest, Date.now() + reviewLifetime);

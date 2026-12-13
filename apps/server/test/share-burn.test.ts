@@ -102,6 +102,7 @@ async function publishShare(access: ShareAccess, documents: 'doc' | 'tree' | 'de
   const manifest = fixture(access, documents);
   expect((await upload(manifest)).statusCode).toBe(202);
   const result = await finished(manifest.jobId);
+  if (access.burnAfterRead) expect(result).toHaveProperty('burnAfterRead', true);
   return { path: new URL(result.shareUrl).pathname, ...result };
 }
 
