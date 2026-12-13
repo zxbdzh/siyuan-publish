@@ -1,8 +1,8 @@
-import { cp, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { openDatabase } from '../src/db.js';
+import { migrate, openDatabase } from '../src/db.js';
 
 let dataDir: string | undefined;
 
@@ -91,6 +91,27 @@ describe('数据库迁移', () => {
     }
   });
 
+  it('同次升级中途失败时撤销整批脚本，修复后可直接重试', async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-upgrade-'));
+    const db = await openDatabase(dataDir);
+    try {
+      const folder = path.join(dataDir, 'pending');
+      await mkdir(folder);
+      const before = db.prepare('SELECT * FROM schema_migrations').all();
+      await writeFile(path.join(folder, '9001_add.sql'), 'ALTER TABLE shares ADD COLUMN sample TEXT;');
+      const last = path.join(folder, '9002_verify.sql');
+      await writeFile(last, "INSERT INTO site_settings VALUES ('probe', 'new', 1); SELECT * FROM missing_table;");
+      await expect(migrate(db, folder)).rejects.toThrow(/missing_table/);
+      expect(db.prepare('SELECT * FROM schema_migrations').all()).toEqual(before);
+      expect(db.prepare('SELECT value FROM site_settings WHERE key = ?').get('probe')).toBeUndefined();
+      expect(db.pragma('table_info(shares)')).not.toContainEqual(expect.objectContaining({ name: 'sample' }));
+      await writeFile(last, 'SELECT sample FROM shares;');
+      await migrate(db, folder);
+      expect(db.prepare('SELECT COUNT(*) FROM schema_migrations').pluck().get()).toBe(before.length + 2);
+    } finally {
+      db.close();
+    }
+  });
   it('重复打开不会重复应用迁移', async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), 'siyuan-publish-'));
 
