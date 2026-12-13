@@ -465,6 +465,8 @@ body.blog-lightbox-open { overflow: hidden; }
 }
 @media (max-width: 65.999rem) {
   .blog-toc a { min-block-size: 44px; }
+  /* 滚到文末时，固定目录按钮不能盖住最后一个页脚链接。 */
+  .blog-article-page:has(.toc-jump) .blog-foot { padding-block-end: calc(5rem + env(safe-area-inset-bottom)); flex-wrap: wrap; }
   /* 手机滚到中段后目录已离开视口，用固定入口把它找回；无标题时按钮不会渲染。 */
   .blog-toc .toc-jump:not([hidden]) { display: inline-flex; position: fixed; inset: auto 1rem 1rem auto; z-index: 30;
     align-items: center; justify-content: center; min-block-size: 2.75rem; padding: .55rem .9rem; border: 1px solid var(--book-line);
@@ -492,6 +494,9 @@ body.blog-lightbox-open { overflow: hidden; }
 .share-recommend a:is(:hover,:focus-visible) { text-decoration: underline; }
 .blog-home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, .46fr); gap: clamp(2rem, 5vw, 4rem); }
 .blog-section { min-inline-size: 0; overflow-wrap: anywhere; }
+.blog-explore { margin-block-start: 1.6rem; }
+.blog-explore > summary { font-weight: 650; line-height: 2.75rem; cursor: pointer; }
+.blog-explore > .blog-section { margin-block-start: 1.25rem; }
 .blog-section > h2 { font-size: 1.18rem; margin: 0 0 .65rem; padding-block-end: .65rem; border-block-end: 2px solid var(--text); }
 .blog-shelf .blog-section + .blog-section, .blog-reading-nav { margin-block-start: 1.75rem; }
 .blog-page :is(.blog-roots, .blog-recent, .blog-tags, .blog-years, .blog-tree, .blog-backlinks, .blog-related) { list-style: none; margin: 0; padding: 0; }

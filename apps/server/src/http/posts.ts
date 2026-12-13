@@ -158,7 +158,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const tags = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     return reply.send(renderArticlePage({ ...page, nonce, title: '标签', html: null, showSiteName: true,
-      blog: { section: 'tags', note: `按主题翻阅文章，当前收录 ${tags.length} 个公开标签。` }, listing: tagIndex(tags) }));
+      hasTopics: topics.hasLive(), blog: { section: 'tags', note: `按主题翻阅文章，当前收录 ${tags.length} 个公开标签。` }, listing: tagIndex(tags) }));
   });
 
   // 思源标签可以嵌套（#笔记/子类#），用通配段接收带斜杠的名字。
@@ -172,7 +172,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       }));
     }
     return reply.send(renderArticlePage({ ...page, nonce, title: `#${name}`, html: null, showSiteName: true,
-      blog: { section: 'tags', parent: { url: '/tags', label: '全部标签' }, note: `收录 ${entries.length} 篇文章` },
+      hasTopics: topics.hasLive(), blog: { section: 'tags', parent: { url: '/tags', label: '全部标签' }, note: `收录 ${entries.length} 篇文章` },
       listing: postListing(entries, '这个标签下还没有文章。'),
     }));
   });
@@ -192,7 +192,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const years = [...counts].map(([year, count]) => ({ year, count })).sort((a, b) => b.year - a.year);
     return reply.send(renderArticlePage({ ...page, nonce, title: '归档', html: null, showSiteName: true,
-      blog: { section: 'archive', note: `按首次发表时间整理，共 ${years.length} 个年份。` }, listing: archiveIndex(years) }));
+      hasTopics: topics.hasLive(), blog: { section: 'archive', note: `按首次发表时间整理，共 ${years.length} 个年份。` }, listing: archiveIndex(years) }));
   });
 
   app.get<{ Params: { year: string } }>('/archive/:year', async (request, reply) => {
@@ -205,7 +205,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       }));
     }
     return reply.send(renderArticlePage({ ...page, nonce, title: `${year} 年`, html: null, showSiteName: true,
-      blog: { section: 'archive', parent: { url: '/archive', label: '全部年份' }, note: `这一年首次发表了 ${entries.length} 篇文章` },
+      hasTopics: topics.hasLive(), blog: { section: 'archive', parent: { url: '/archive', label: '全部年份' }, note: `这一年首次发表了 ${entries.length} 篇文章` },
       listing: postListing(withTags(entries), '这一年还没有文章。'),
     }));
   });
@@ -216,7 +216,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const roots = discovery.roots();
     const recent = discovery.recent(maxRecentSeed).filter((entry) => roots.some((root) => discovery.coveredBy(entry, root)));
     return reply.send(renderArticlePage({ ...page, nonce, title: '关系图', html: null, showSiteName: true,
-      blog: { section: 'graph', note: '文章之间的引用关系，只包含公开文章。' },
+      hasTopics: topics.hasLive(), blog: { section: 'graph', note: '文章之间的引用关系，只包含公开文章。' },
       extraStyle: graphStyles,
       listing: graphSection(recent.map((entry) => ({ title: entry.title, url: blogUrl(entry.alias) })), nonce) }));
   });
@@ -239,7 +239,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const more = next ? `<a class="blog-more" rel="next" href="/search?q=${encodeURIComponent(query)}&amp;before=${next}">下一页</a>` : '';
     return reply.send(renderArticlePage({ ...page, nonce, title: query ? `搜索：${query}` : '搜索', html: null,
       showSiteName: true,
-      blog: { section: 'search', note: query ? `本页找到 ${results.length} 篇文章` : '搜索标题、正文和标签。' },
+      hasTopics: topics.hasLive(), blog: { section: 'search', note: query ? `本页找到 ${results.length} 篇文章` : '搜索标题、正文和标签。' },
       listing: searchForm(query) + (query ? searchResults(results, query) : '') + more,
     }));
   });
@@ -266,7 +266,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     }
     const tree = blogTree(entries);
     return reply.send(renderArticlePage({ ...page, nonce, title, html: null, showSiteName: true,
-      blog: { section: 'directory', note: '依照笔记目录，逐篇阅读。' },
+      hasTopics: topics.hasLive(), blog: { section: 'directory', note: '依照笔记目录，逐篇阅读。' },
       listing: `<nav aria-label="目录">${renderBlogTree(tree) || '<p class="blog-empty">这个目录还没有文章。</p>'}</nav>`,
     }));
   });
@@ -379,7 +379,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       ...(post.commentsEnabled ? { discussion: { publicationId:post.publicationId, seq:post.seq, email:!!page.commentEmail } } : {}),
       headings: body.headings,
       ...(current ? { readingInfo: `<div data-reading data-mode="blog" data-topic="${topic?.id ?? ''}" data-progress="blog" data-doc="${escapeHtml(post.publicationId)}" data-seq="${post.seq}" data-content-seq="${post.seq}"></div>` } : {}),
-      hasTopics: !!topic,
+      hasTopics: !!topic || topics.hasLive(),
       blog: { section: 'article', ...(topic ? { parent: { url: topicUrl(topic.id), label: `${topic.title} · 第 ${index+1} / ${topic.articles.length} 篇` } }
         : root ? { parent: { url: rootUrl(root.id), label: root.navName } } : {}),
         note: [current?.publishedAt && '首发 ' + new Date(current.publishedAt).toISOString().slice(0,10),
@@ -387,8 +387,10 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
       features: body.features, showSiteName: true, meta,
       ...(backlinkGraph ? { extraStyle: graphStyles } : {}),
       // 包一层容器，桌面上整段跟正文同列，右栏只留目录。
-      afterArticle: `<div class="blog-after">${afterArticle}${backlinkGraph}`
-        + `${backlinkSection(backlinks)}${relatedSection(related)}</div>${previewHtml}`,
+      afterArticle: `<div class="blog-after">${afterArticle}`
+        + (backlinks.length || related.length ? `<details class="blog-explore"><summary>关联阅读${backlinks.length ? '与关系图' : ''}</summary>
+            ${backlinkGraph}${backlinkSection(backlinks)}${relatedSection(related)}</details>` : '')
+        + `</div>${previewHtml}`,
     }));
   });
 }

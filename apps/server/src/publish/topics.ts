@@ -11,6 +11,9 @@ export type Topics = ReturnType<typeof createTopics>;
 export function createTopics(db: AppDatabase) {
   const row = db.prepare('SELECT id, version, draft, published FROM blog_topics WHERE id = ?');
   const published = db.prepare('SELECT id, published FROM blog_topics WHERE published IS NOT NULL');
+  // 导航只需知道是否有可读专题，命中第一篇就停止，不为每次开文展开全部专题。
+  const available = db.prepare(`SELECT 1 FROM blog_topics t, json_each(t.published, '$.members') m
+    WHERE EXISTS (SELECT 1 ${discoverableBlogPost} AND r.has_body = 1 AND po.publication_id = m.value) LIMIT 1`);
   const byIds = db.prepare(`SELECT po.publication_id AS id, po.alias, r.title ${discoverableBlogPost}
     AND r.has_body = 1 AND po.publication_id IN (SELECT value FROM json_each(?))`);
   const link = db.prepare('SELECT post_id AS post, topic_id AS topic FROM share_recommendations WHERE publication_id = ?');
@@ -52,5 +55,5 @@ export function createTopics(db: AppDatabase) {
     if (!value) return;
     return value.kind === 'topic' ? live(value.id) : articles([value.id])[0];
   }
-  return { find, articles, resolve, live, list, target, recommended };
+  return { find, articles, resolve, live, list, hasLive: () => !!available.get(), target, recommended };
 }

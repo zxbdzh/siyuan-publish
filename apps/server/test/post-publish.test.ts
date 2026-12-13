@@ -878,6 +878,7 @@ it('引用已发布文章后，双方出现反链、相关文章与块引用预�
   expect(target.statusCode).toBe(200);
   expect(target.body).toContain('引用这篇文章');
   expect(target.body).toContain('相关文章');
+  expect(target.body).toContain('<details class="blog-explore"><summary>关联阅读与关系图</summary>');
   expect(target.body).toContain(`href="/blog/${childId}"`);
 
   // 撤下引用者后，反链随之消失。
