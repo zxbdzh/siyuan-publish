@@ -118,7 +118,7 @@ TRUST_PROXY_CIDRS=127.0.0.1/32,::1/128
 Nginx 与 Caddy 示例见 `deploy/nginx.conf.example`、`deploy/Caddyfile.example`。要点：
 
 - 必须传递 `X-Forwarded-For` 与 `X-Forwarded-Proto`。
-- 访问日志不要记录查询串：`/unsubscribe?token=`、`/auth/github/callback?code=`、`/p/<id>` 都是凭据。
+- 博客和分享域名均需隐藏查询串、来源地址和 `/p/` 下的完整路径。短码在路径里，去掉问号后的参数仍会留下分享入口。不要在访问日志中加入请求体、Cookie 或授权头。
 - 上传上限不低于 256 MiB（一次博客批次），并放宽 `client_max_body_size` 与超时。
 
 ## 4. 环境变量
@@ -157,7 +157,7 @@ Nginx 与 Caddy 示例见 `deploy/nginx.conf.example`、`deploy/Caddyfile.exampl
 
 - `GET /healthz`：数据库可用返回 200，恢复实例额外带 `restoreMode: true`；503 表示数据库异常。
 - 日志为 pino JSON，容器内 `docker compose logs -f app`。请求日志自动跳过 `/p`、`/assets`、`/auth/github/callback`、`/unsubscribe`。
-- 反向代理日志需自行去掉查询串，见第 3 节。
+- 反向代理也要按第 3 节配置访问日志。升级站点不会更改已有的代理配置。
 
 ### 5.2 数据目录
 
@@ -303,7 +303,7 @@ docker compose logs --since 10m app | grep -i error
 
 - [ ] 只通过 HTTPS 反向代理暴露；容器端口仅绑定 `127.0.0.1`。
 - [ ] `MASTER_KEY`、`BACKUP_KEY`、OAuth Secret 只放在环境变量或密钥文件，不进仓库、不进镜像。
-- [ ] 反向代理访问日志不记录查询串。
+- [ ] 两个域名的反向代理访问日志都不记录分享短码、查询串或来源地址。
 - [ ] 备份目录与密钥异地保存；定期做一次恢复演练。
 - [ ] 不把 `deploy/data` 放进任何同步盘或公开仓库。
 - [ ] 升级前先备份；升级后核对 `/healthz` 与首页。

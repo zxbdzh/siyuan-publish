@@ -7,10 +7,10 @@
 #
 # 启用 SHARE_URL 时，为分享域名再加一个 server，反代到同一应用端口。
 #
-# 查询串里有凭据（/unsubscribe?token=、/auth/github/callback?code=、/p/<id>），
-# 因此访问日志只记录 $uri（不含参数）。
+# 分享短码在路径中，授权码和退订凭据在查询串中。
+# 两个域名共用此格式，只记录请求方法、协议和响应信息，省略地址和来源。
 
-log_format siyuan '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+log_format siyuan '$remote_addr - $remote_user [$time_local] "$request_method $server_protocol" '
                   '$status $body_bytes_sent "$http_user_agent"';
 
 server {

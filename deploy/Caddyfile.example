@@ -7,8 +7,8 @@
 #
 # 启用 SHARE_URL 时，两个站点都反代到同一个应用端口。
 #
-# Caddy 默认不写访问日志；如需开启，请确认日志不包含查询串
-# （/unsubscribe?token=、/auth/github/callback?code= 等是凭据）。
+# 默认不启用访问日志。若自行开启，两个域名都要隐藏 /p/ 下的分享短码、
+# 查询串和来源地址，避免记录分享、登录回调或退订凭据。
 
 publish.example.com {
     encode zstd gzip
