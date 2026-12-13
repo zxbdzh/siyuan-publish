@@ -242,6 +242,11 @@ it('插件通过真实 HTTP 绑定设备并发布文档，访客可读取正文�
       // 每页只带一组标题。通过翻页接口核对整本顺序，再独立访问首、中、尾正文。
       if (scope === 'notebook') {
         expect(entry('main').text()).not.toContain(preview[1_000]);
+        // 禁用脚本时，首屏优先读正文，主动翻目录则保持展开并留在同一篇。
+        expect(entry('#documents details[open]')).toHaveLength(0);
+        const second = load(await (await fetch(new URL(entry('#documents [data-offset="20"]').attr('href')!, origin))).text());
+        expect(second('#documents details[open] li a').first().text()).toBe(preview[20]);
+        expect(second('h1').text()).toBe(entry('h1').text());
         for (let offset = names.length; offset < preview.length;) {
           const response = await fetch(status.shareUrl + '/contents', { method: 'POST',
             headers: { 'content-type': 'application/json' }, body: JSON.stringify({ documentId, offset }) });

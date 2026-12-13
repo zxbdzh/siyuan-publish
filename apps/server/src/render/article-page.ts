@@ -1004,6 +1004,7 @@ export function renderArticlePage(options: ArticlePageOptions): string {
 ${head}
 <style nonce="${options.nonce}">${siteStyles}${controls ? readerStyles : ''}${merged ? readingStyles(Boolean(options.manifest.base)) : ''}${sharePage ? shareReaderStyles : ''}${sharePage || article ? shareTableStyles : ''}${discussion ? discussionStyles : ''}${options.extraStyle ?? ''}</style>
 <script nonce="${options.nonce}">${themeScript}</script>
+<noscript><style nonce="${options.nonce}">[data-theme-toggle], [data-settings] { display: none !important; }</style></noscript>
 </head>
 <body class="${unavailable ? 'reader-page unavailable-page' : blog ? `blog-page blog-${blog.section}-page` : `reader-page${sharePage ? ' reader-share-page' : ''}`}">
 ${textureLayer}${bar}

@@ -244,8 +244,9 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
       }));
     }
     const id = (requested ?? share.documentId) as string;
-    const context = reading.context(share.revisionId!, id, /^[1-9]\d{0,2}$/.test(String(request.query.part)) ? Number(request.query.part) : 0);
-    const collection = collectionView(sharePath(shortId), context);
+    const part = /^[1-9]\d{0,2}$/.test(String(request.query.part)) ? Number(request.query.part) : 0;
+    const context = reading.context(share.revisionId!, id, part);
+    const collection = collectionView(sharePath(shortId), context, part > 0);
     const updatedAt = context ? context.current.changedAt : share.createdAt;
     const memberSeq = context?.current.seq ?? share.seq;
     const end = share.burnedAt === null ? share.expiresAt : Math.min(share.expiresAt ?? Infinity, share.burnedAt + BURN_SESSION_MS);

@@ -79,9 +79,11 @@ export const shareReaderStyles = `
 @keyframes share-index-enter { from { opacity: .35; transform: translateX(-3px); } }
 @media (max-width: 760px) {
   .reader-share-page .share-reading { grid-template-columns: minmax(0, 1fr); gap: 1.4rem; padding-block-start: 1rem; }
+  /* 无脚本翻页会定位到 #documents，给吸顶栏留出标题和折叠按钮。 */
+  .reader-share-page #documents { scroll-margin-block-start: 4.5rem; }
   .reader-share-page .share-reading > .share-side { position: static; grid-row: 1; max-block-size: none; overflow: visible; gap: .25rem;
     border-block-end: 1px solid var(--folio-rule); padding-block-end: .5rem; }
-  .reader-share-page .share-side :is(ul, ol) { max-block-size: 35svh; overflow: auto; }
+  .reader-share-page .share-side > :is(.blog-toc, .share-directory) :is(ul, ol) { max-block-size: 35svh; overflow: auto; }
   .reader-share-page .share-side .toc-jump:not([hidden]) { border: 1px solid var(--folio-rule); border-radius: 999px;
     box-shadow: 0 2px 12px color-mix(in srgb, var(--text) 12%, transparent); }
 }
