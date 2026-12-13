@@ -7,6 +7,8 @@
   overflow-wrap: anywhere;
 }
 .syp-dialog .syp-section:first-child { border-top: 0; padding-top: 0; }
+/* 已绑定时连接区隐藏，发布表单就是宿主标题栏下的第一个可见分组。 */
+.syp-dialog > [data-connection][hidden] ~ [data-publish-form] { border-top: 0; padding-top: 0; }
 .syp-dialog .syp-result { display: grid; gap: 8px; min-width: 0; }
 .syp-dialog [data-share-count] { white-space: pre-line; }
 .syp-dialog [data-confirm-impact] { white-space: pre-line; max-height: 35vh; overflow: auto; color: var(--b3-theme-on-surface); }

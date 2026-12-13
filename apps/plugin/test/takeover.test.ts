@@ -533,6 +533,50 @@ it('从分享记录更新只认所选链接，不替换成同文档的其他分�
   expect(panel.element.querySelector('#syp-share-target').value).toBe('');
 });
 
+it.each(['share', 'blog'])('首次绑定中断后从原文继续 %s，核对前不上传', async action => {
+  const origin = 'https://share.example.test';
+  plugin.onunload();
+  storage.set('siyuan-publish:device:v1', JSON.stringify({ origin }));
+  plugin = new (SiyuanPublish as unknown as new () => typeof plugin)();
+  Object.assign(plugin, { i18n: zh_CN });
+  plugin.onload();
+  const request = host.request.getMockImplementation()!;
+  let disconnected = true;
+  host.request.mockImplementation(async (url, init) => {
+    const ok = (data: unknown) => Response.json({ code: 0, data });
+    if (String(url).endsWith('/api/auth/device/info')) return ok({ service: 'siyuan-publish', origin, pairingReady: true });
+    if (String(url).endsWith('/api/auth/device/start')) return ok({ deviceCode: 'a'.repeat(43), userCode: 'ABCD-2345',
+      expiresAt: Date.now() + 60_000, verificationUrl: origin + '/admin/devices' });
+    if (String(url).endsWith('/api/auth/device/status')) {
+      if (disconnected) throw Error('offline');
+      return ok({ state: 'awaitingClaim' });
+    }
+    if (String(url).endsWith('/api/auth/device/token')) return ok(device);
+    return request(url, init);
+  });
+  host.setActiveEditor({ protyle: { block: { rootID: target.id }, notebookId: target.notebookId,
+    title: { getText: () => '原文' } } });
+  host.getTopBar()!.callback();
+  host.dialogs.at(-1)!.homeButtons().find(button => button.dataset.homeAction === action)!.click();
+  const setup = host.dialogs.at(-1)!;
+  const bind = setup.element.querySelector('[data-bind]');
+  setup.element.querySelector('[data-test-connection]').click();
+  await vi.waitFor(() => expect(bind.disabled).toBe(false));
+  bind.click();
+  await vi.waitFor(() => expect(bind.textContent).toBe(zh_CN.resumePairing));
+  expect(callsTo('/api/auth/device/token')).toHaveLength(0);
+  disconnected = false;
+  host.setActiveEditor(undefined);
+  bind.click();
+  await vi.waitFor(() => expect(setup.destroyed).toBe(true));
+  const next = host.dialogs.at(-1)!.element;
+  if (action === 'share') {
+    expect(next.querySelector('[data-title]').textContent).toBe('原文');
+    await vi.waitFor(() => expect(next.querySelector('#syp-share-target').value).toBe('new'));
+  } else expect(next.querySelector('[data-blog-document]').textContent).toContain('原文');
+  expect(callsTo('/api/auth/device/start')).toHaveLength(1);
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
 it('打开文档时首页显示标题，分享入口带入该文档', () => {
   host.setActiveEditor({ protyle: { block: { rootID: target.id }, notebookId: target.notebookId,
     title: { getText: () => '笔记' } } });

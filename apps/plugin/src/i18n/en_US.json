@@ -466,6 +466,7 @@
   "publishedDocumentsWithDrafts": "Published {count} documents, skipped {skipped} drafts.",
   "singleDocumentDescription": "Anyone with the published link can read this document and the attachments uploaded with it.",
   "selectDocumentDescription": "Open a document to share, then run Publish current document.",
+  "continueAfterBinding": "After pairing, resume reviewing “{title}”. Nothing will be published automatically.",
   "autoUpdatePaused": "Paused after restoring an earlier version",
   "backgroundNoSecret": "Background updates are off: add SIYUAN_PUBLISH_BACKGROUND in Settings → Secrets.",
   "backgroundNotAutoDevice": "This device is no longer the site's auto-publish device. Take over again on the site.",

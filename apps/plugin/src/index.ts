@@ -555,7 +555,8 @@ export default class SiyuanPublish extends Plugin {
     for (const button of root.querySelectorAll<HTMLButtonElement>('[data-home-action]')) {
       button.onclick = () => this.onHomeAction(button.dataset.homeAction as PublishHomeAction, target);
     }
-    root.querySelector<HTMLButtonElement>('[data-home-settings]')!.onclick = () => this.switchDialog(() => this.open());
+    root.querySelector<HTMLButtonElement>('[data-home-settings]')!.onclick = () => this.switchDialog(() =>
+      this.open(this.session.current.device ? undefined : { title: target.title, afterBinding: () => this.openHome(target) }));
     root.querySelector<HTMLButtonElement>('[data-home-changelog]')!.onclick =
       () => this.switchDialog(() => this.openChangelog(changelog));
     const { origin, device } = this.session.current;
@@ -918,13 +919,10 @@ export default class SiyuanPublish extends Plugin {
       if (status) status.textContent = this.t('openDocumentToPublish');
       return;
     }
-    if (!this.session.current.device) {
-      this.switchDialog(() => this.open());
-      showMessage(this.t('bindDeviceFirst'));
-      return;
-    }
-    if (action === 'share') this.switchDialog(() => this.open(target, undefined, 'new'));
-    else this.switchDialog(() => this.openBlogFromTree({ kind: 'doc', id: target.id, notebookId: target.notebookId }, target.title));
+    if (action === 'share') {
+      const share = () => this.open(target, undefined, 'new');
+      this.switchDialog(() => this.session.current.device ? share() : this.open({ title: target.title, afterBinding: share }));
+    } else this.switchDialog(() => this.openBlogFromTree({ kind: 'doc', id: target.id, notebookId: target.notebookId }, target.title));
   }
 
   private openBlogNavigation() {
@@ -954,6 +952,11 @@ export default class SiyuanPublish extends Plugin {
   private openBlogFromTree(target: DocTreeTarget, currentTitle?: string) {
     if (this.dialog || this.blogBusy) return;
     const isNotebook = target.kind === 'notebook';
+    if (!this.session.current.device) {
+      this.open({ title: currentTitle ?? (isNotebook ? target.notebookId : target.id),
+        afterBinding: () => this.openBlogFromTree(target, currentTitle) });
+      return;
+    }
     const titleKey = isNotebook ? 'blogPublishNotebookTitle' : 'currentDocumentWithTitle';
     const descriptionKey = isNotebook ? 'blogPublishNotebookDescription' : 'blogPublishDescription';
     const dialog = new Dialog({ title: this.t('publishBlogTree'), width: 'min(540px, 94vw)',
@@ -1644,9 +1647,12 @@ export default class SiyuanPublish extends Plugin {
    * workflowShare 由首页按相关链接接口精确传入，选择器据此标明跟随策略排除的分支。
    * proposedAdditions 是首页解除排除前已展示过的候选，只在本次确实读到且未排除时预勾选。
    */
-  private open(target?: DocumentTarget, preferredShareUrl?: string, startMode?: 'manage' | 'new',
+  private open(source?: DocumentTarget | { title: string; afterBinding: () => void }, preferredShareUrl?: string, startMode?: 'manage' | 'new',
     initialWorkflow?: WorkflowShare, proposedAdditions: readonly string[] = []) {
     if (this.dialog) return;
+    // 绑定只延续本窗口发起的核对。中途切换编辑器不能改变原文，也不能直接触发上传。
+    const target = source && 'id' in source ? source : undefined;
+    const binding = source && 'afterBinding' in source ? source : undefined;
     let discardReview = () => {};
     const dialog = new Dialog({ title: this.t('pluginTitle'), content: markup((key, params) => this.t(key, params)), width: target ? 'min(760px, 94vw)' : 'min(540px, 94vw)',
       destroyCallback: () => {
@@ -1703,7 +1709,8 @@ export default class SiyuanPublish extends Plugin {
       else localStorage.removeItem(aliasStorageKey(target.id));
     });
     get('[data-document]').hidden = !!target;
-    get('[data-document]').textContent = target ? '' : this.t('selectDocumentDescription');
+    get('[data-document]').textContent = binding ? this.t('continueAfterBinding', { title: binding.title })
+      : target ? '' : this.t('selectDocumentDescription');
     get('[data-share-fields]').hidden = !target;
     get('[data-blog-settings]').hidden = !target;
     const scopeOptions = Array.from(root.querySelectorAll<HTMLInputElement>('input[name="syp-scope"]'));
@@ -2422,9 +2429,9 @@ export default class SiyuanPublish extends Plugin {
       const blockedHint = !action.disabled ? '' : unfinished ? ''
         : dirty ? this.t('blockedSiteDirty') : !device ? this.t('blockedNoDevice')
         : shareLookup === 'loading' ? this.t('blockedLoading') : updating && !update.membersComplete ? this.t('shareMembersIncomplete') : '';
-      actionHint.hidden = !blockedHint;
+      actionHint.hidden = !blockedHint || !target;
       actionHint.textContent = blockedHint;
-      action.hidden = !!link.value;
+      action.hidden = !!link.value || (!target && !unfinished && !retryTask);
       reset.hidden = !jobId || terminal || !missing;
       reset.disabled = this.busy;
       resumeAutoUpdate.disabled = this.busy;
@@ -2718,6 +2725,7 @@ export default class SiyuanPublish extends Plugin {
           // 服务端令牌只发一次，本机保存失败时重试保存同一份结果。
           this.session.bind(site.origin, pairing.received);
           this.pairing = undefined;
+          if (binding) { this.switchDialog(binding.afterBinding); return; }
           say(this.t('deviceBound'));
           void refreshShares();
           void refreshPostState();

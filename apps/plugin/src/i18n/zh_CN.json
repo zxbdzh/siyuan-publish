@@ -466,6 +466,7 @@
   "publishedDocumentsWithDrafts": "已发布 {count} 篇，跳过 {skipped} 篇草稿。",
   "singleDocumentDescription": "发布后，取得链接的人可阅读这篇文档和随文上传的附件。",
   "selectDocumentDescription": "打开要分享的文档，再运行「发布当前文档」。",
+  "continueAfterBinding": "绑定后继续核对《{title}》，不会自动发布。",
   "autoUpdatePaused": "因恢复历史版本已暂停",
   "backgroundNoSecret": "后台更新未启用：请在 设置 → 密钥 添加 SIYUAN_PUBLISH_BACKGROUND。",
   "backgroundNotAutoDevice": "当前设备不是站点的自动发布设备，请在站点重新接管。",
