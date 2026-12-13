@@ -194,8 +194,7 @@ export function registerCommentRoutes(app: FastifyInstance, db: AppDatabase,
       .all(...params,offset) as CommentRow[];
     return ok(request,{ offset, hasMore:rows.length>20, comments:rows.slice(0,20).map(row => {
       const current = page(row.publicationId,row.documentId)!;
-      const { alias, burn, ...detail } = current;
-      return { ...detail, ...authorView(row), canReply:current.enabled && current.readable && visible(row),
+      return { ...current, ...authorView(row), canReply:current.enabled && current.readable && visible(row),
         parentBody:row.parentId ? find(row.parentId)?.body ?? null : null };
     }) });
   });
@@ -213,7 +212,7 @@ export function registerCommentRoutes(app: FastifyInstance, db: AppDatabase,
     const input = settingsInput.safeParse(request.body);
     if (!input.success) return fail(request, reply, 400, 'BAD_REQUEST', '请提供页面 ID 和开关状态。');
     const current = page(input.data.publicationId);
-    if (input.data.enabled && (!current?.readable || current.burn)) return stale(request,reply);
+    if (input.data.enabled && !current?.readable) return stale(request,reply);
     if (!toggle.run(input.data.enabled ? 1 : 0, Date.now(), input.data.publicationId).changes) {
       return fail(request, reply, 404, 'NOT_FOUND', '页面不存在。');
     }

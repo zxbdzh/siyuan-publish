@@ -296,6 +296,8 @@ it('留言权限不包含统计，撤回后拒绝已打开的回复，访客身�
   const row = (await app.inject({url, headers})).json().data.comments[0];
   expect(row).toMatchObject({isAuthor:false, documentId, seq:1,kind:'post'});
   expect(row).not.toHaveProperty('emailEnc');
+  expect(row).not.toHaveProperty('alias');
+  expect(row).not.toHaveProperty('burn');
   await app.inject({url:'/api/comments/'+row.id,method:'PATCH',headers,payload:{status:'approved'}});
   db.prepare('DELETE FROM device_permissions').run();
   expect((await app.inject({url,headers})).statusCode).toBe(401);

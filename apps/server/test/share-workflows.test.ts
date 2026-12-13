@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { load } from 'cheerio';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -354,7 +355,8 @@ describe('跟随策略', () => {
     expect(page.statusCode).toBe(200);
     expect(page.body).toContain('目录正文');
     expect(page.body).not.toContain('内部备注名-不要外泄');
-    expect(page.body).not.toContain('og:');
+    // 只检查站外卡片元数据，样式中的 dialog::backdrop 同样含有 “og:”。
+    expect(load(page.body)('meta[property^="og:"], meta[name^="twitter:"]')).toHaveLength(0);
   });
 
   it('停用后再开启必须重新确认整棵树，不能沿用旧基线偷偷纳入', async () => {

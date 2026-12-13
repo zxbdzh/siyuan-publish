@@ -434,7 +434,7 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
       const scopeChanged = input.data.scope !== undefined && input.data.scope !== current.scope;
       const rootChanged = input.data.rootPath !== undefined && input.data.rootPath !== current.rootPath;
 
-      let scope: WorkflowScope | null = input.data.scope ?? (existing?.scope ?? null);
+      const scope: WorkflowScope | null = input.data.scope ?? (existing?.scope ?? null);
       if (enabled && scope === null) {
         return fail(request, reply, 400, 'WORKFLOW_SCOPE_REQUIRED', '请先选择跟随范围（目录或整个笔记本）。');
       }

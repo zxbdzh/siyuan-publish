@@ -64,7 +64,7 @@ export function createCommentNotifier(db: AppDatabase, options: NotifierOptions)
       : '请从收到的原分享链接打开留言所在篇目。';
   }
   return {
-    pending(comment) {
+    pending() {
       const to = options.authorEmail;
       if (!to) return Promise.resolve();
       return send(to, '新评论待审核', '有新留言，请在思源发布中心审核。');
