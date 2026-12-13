@@ -1,4 +1,4 @@
-import { SHARE_CHANGE_PROTOCOL_VERSION, type PublishManifest } from '@siyuan-publish/shared';
+import { REVIEWED_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, type PublishManifest } from '@siyuan-publish/shared';
 import type { AppDatabase } from '../db.js';
 import { readShareMembers } from './auto-share.js';
 import { checkAvSnapshotScopes, checkShareDynamicScopes } from './dynamic-scope.js';
@@ -41,7 +41,7 @@ const deviceActive = (db: AppDatabase) => db.prepare('SELECT 1 FROM devices WHER
 export function checkShareChange(db: AppDatabase, deviceId: string, epoch: number, manifest: PublishManifest,
   now: number): string | undefined {
   const change = manifest.shareChange;
-  if (manifest.protocol !== SHARE_CHANGE_PROTOCOL_VERSION || !change) return 'INVALID_MANIFEST';
+  if ((manifest.protocol !== SHARE_CHANGE_PROTOCOL_VERSION && manifest.protocol !== REVIEWED_PROTOCOL_VERSION) || !change) return 'INVALID_MANIFEST';
   if (manifest.deviceEpoch !== epoch) return 'EPOCH_STALE';
   if (!deviceActive(db).get(deviceId)) return 'DEVICE_REVOKED';
   if (manifest.kind !== 'share' || manifest.target.scope !== 'doc' || manifest.documents.length !== 1 ||

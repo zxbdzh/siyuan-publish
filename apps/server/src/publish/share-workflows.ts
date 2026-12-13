@@ -233,6 +233,7 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     JOIN documents d ON d.id = p.document_id
     LEFT JOIN share_workflows w ON w.publication_id = p.id
     WHERE p.kind = 'share' AND r.state = 'active'
+      AND (? IS NULL OR p.id = ?)
       AND s.revoked_at IS NULL AND s.burned_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
       AND (p.document_id = ? OR EXISTS (
         SELECT 1 FROM share_revision_documents sd WHERE sd.revision_id = r.id AND sd.document_id = ?))
@@ -286,11 +287,42 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     WHERE share_workflows.version = ? AND EXISTS (SELECT 1 FROM publications p
       WHERE p.id = share_workflows.publication_id AND p.current_revision_id = ?)`);
 
-  app.get<{ Params: { documentId: string } }>('/api/device/related-shares/:documentId', async (request, reply) => {
+  // 首屏只返回当前成员，详情点击时再对整套成员与跟随策略进行完整校验。
+  const summaries = db.prepare(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
+      r.id AS revisionId, r.title AS rootTitle, r.created_at AS updatedAt, s.visibility,
+      CASE WHEN sd.document_id IS NULL THEN r.created_at ELSE sd.changed_at END AS memberUpdatedAt,
+      COALESCE(sd.position, 0) AS position, COALESCE(NULLIF(r.share_directory_count, 0), 1) AS memberCount,
+      s.burn_after_read AS burnAfterRead, '/p/' || s.short_id AS shareUrl, COALESCE(w.remark, '') AS remark
+    FROM publications p JOIN documents d ON d.id = p.document_id
+    JOIN shares s ON s.publication_id = p.id
+    JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
+    LEFT JOIN share_workflows w ON w.publication_id = p.id
+    LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = ?
+    WHERE p.kind = 'share' AND r.state = 'active' AND s.revoked_at IS NULL AND s.burned_at IS NULL
+      AND (s.expires_at IS NULL OR s.expires_at > ?) AND p.id > ?
+      AND ((r.share_directory_count = 0 AND p.document_id = ?) OR
+        (sd.document_id IS NOT NULL AND r.share_directory_count =
+          (SELECT COUNT(*) FROM share_revision_documents WHERE revision_id = r.id)))
+    ORDER BY p.id LIMIT 51`);
+  app.get<{ Params: { documentId: string }; Querystring: { after?: string } }>('/api/device/destinations/:documentId', async (request, reply) => {
+    if (!requireDevice(db, request, reply)) return;
+    const id = documentIdSchema.safeParse(request.params.documentId);
+    const after = publicationIdSchema.optional().safeParse(request.query.after);
+    if (!id.success || !after.success) return fail(request, reply, 400, 'BAD_REQUEST', '文档或翻页位置无效。');
+    const rows = summaries.all(id.data, Date.now(), after.data ?? '', id.data) as Array<{ publicationId: string; burnAfterRead: number }>;
+    const shares = rows.slice(0, 50).map(row => ({ ...row, burnAfterRead: !!row.burnAfterRead,
+      latestFailure: latestFailure(row.publicationId) }));
+    return { code: 0, message: '', requestId: request.id, data: { shares, shareOrigin: shareOriginOf(shareUrl),
+      next: rows.length > 50 ? shares.at(-1)!.publicationId : null, verifiedAt: Date.now() } };
+  });
+
+  app.get<{ Params: { documentId: string }; Querystring: { publicationId?: string } }>('/api/device/related-shares/:documentId', async (request, reply) => {
     if (!requireDevice(db, request, reply)) return;
     const parsed = documentIdSchema.safeParse(request.params.documentId);
     if (!parsed.success) return fail(request, reply, 400, 'BAD_REQUEST', '文档 ID 无效。');
-    const rows = relatedShares.all(Date.now(), parsed.data, parsed.data) as RelatedRow[];
+    const selected = publicationIdSchema.optional().safeParse(request.query.publicationId);
+    if (!selected.success) return fail(request, reply, 400, 'BAD_REQUEST', '分享标识无效。');
+    const rows = relatedShares.all(selected.data ?? null, selected.data ?? null, Date.now(), parsed.data, parsed.data) as RelatedRow[];
     // 同一条链接可能同时命中「根直接」和「目录成员」两个条件；按 publication 去重，避免列表重复。
     const seen = new Set<string>();
     const shares = rows.flatMap((row) => {

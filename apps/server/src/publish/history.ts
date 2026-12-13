@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDatabase } from '../db.js';
 import { copyShareDynamicScopes, saveDynamicScope } from './dynamic-scope.js';
+import { markMemberChanges } from './share-members.js';
 import { removeInteractions, saveInteractions } from '../interactions.js';
 import { prepareArticleHtml } from '../render/article-body.js';
 import { renderArticlePage } from '../render/article-page.js';
@@ -91,6 +92,7 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
     copySnapshots.run(newId, revisionId);
     if (target.kind === 'share') {
       copyShareDocuments.run(newId, revisionId);
+      markMemberChanges(db, newId, target.currentRevisionId);
       copyShareDynamicScopes(db, revisionId, newId);
     } else {
       saveDynamicScope(db, newId, undefined, revisionId);

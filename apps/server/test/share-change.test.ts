@@ -156,6 +156,54 @@ it('手机暂停后拒绝另一设备的在途更新、旧整套任务和嵌入�
   expect(await finished(refreshed.jobId)).toMatchObject({ state: 'done', documentCount: 2 });
 });
 
+it('读者预览只允许指定设备确认这一处，设置、动态范围或清单变化后不覆盖旧版', async () => {
+  const tree = treeManifest();
+  expect((await upload(tree, treeParts)).statusCode).toBe(202);
+  const first = await finished(tree.jobId);
+  const headers = { authorization: authorDevice.authorization };
+  const url = '/api/publish/review';
+  const parts = [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }];
+  await app.inject({ method: 'POST', url: '/api/device/protection/' + childId, headers, payload: { version: 0, paused: true } });
+  const manifest = { ...replaceChild(first.publicationId, first.revisionId, childV2,
+    { confirmedScope: true, dynamicScope: queryScope }), protectionVersion: 1 };
+  const preview = () => app.inject({ method: 'POST', url, headers, payload: { manifest, html: childV2.toString() } });
+  const response = await preview();
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.json().data).toMatchObject({ expanded: true, html: childV2.toString(), previousHtml: childV1.toString() });
+  const { signature, expiresAt } = response.json().data;
+  const confirmed = { ...manifest, protocol: 7 as const, review: { signature, expiresAt, confirmedScope: true } };
+  expect((await upload({ ...confirmed, review: { signature, expiresAt, confirmedScope: false } }, parts)).json().code).toBe('DYNAMIC_SCOPE_EXPANDED');
+  expect((await upload({ ...confirmed, jobId: randomUUID() }, parts)).json().code).toBe('BASE_CONFLICT');
+  db.prepare("UPDATE shares SET visibility = 'public' WHERE publication_id = ?").run(first.publicationId);
+  expect((await upload(confirmed, parts)).json().code).toBe('BASE_CONFLICT');
+  expect((await app.inject(new URL(first.shareUrl).pathname + '?doc=' + childId)).body).toContain('子文档第一版');
+  const retry = (await preview()).json().data;
+  const reviewed = { ...confirmed, review: { ...confirmed.review, signature: retry.signature, expiresAt: retry.expiresAt } };
+  expect((await upload(reviewed, parts)).statusCode).toBe(202);
+  expect(await finished(manifest.jobId)).toMatchObject({ state: 'done', documentCount: 2 });
+  expect((await app.inject(new URL(first.shareUrl).pathname + '?doc=' + childId)).body).toContain('子文档第二版');
+  expect((await app.inject({ url: '/api/device/protection/' + childId, headers })).json().data.paused).toBe(true);
+});
+it('去向摘要不传成员，更新一篇保留同套其他成员的上线时间，原稿确认不新增版本', async () => {
+  const tree = treeManifest();
+  expect((await upload(tree, treeParts)).statusCode).toBe(202);
+  const first = await finished(tree.jobId);
+  const get = async (id: string) => (await app.inject({ url: '/api/device/destinations/' + id,
+    headers: { authorization: authorDevice.authorization } })).json().data.shares[0];
+  const root = await get(documentId);
+  expect(root).toMatchObject({ memberCount: 2, position: 0, publicationId: first.publicationId });
+  expect(root).not.toHaveProperty('members');
+  const replace = async (body: Buffer) => {
+    const job = replaceChild(first.publicationId, first.revisionId, body);
+    expect((await upload(job, [{ path: 'docs/source.html', type: 'text/html', bytes: body }])).statusCode).toBe(202);
+    return finished(job.jobId);
+  };
+  expect(await replace(childV1)).toMatchObject({ unchanged: true, revisionId: first.revisionId });
+  const second = await replace(childV2);
+  expect(await get(documentId)).toMatchObject({ memberUpdatedAt: root.memberUpdatedAt, revisionId: second.revisionId });
+  expect((await get(childId)).memberUpdatedAt).toBeGreaterThan(root.memberUpdatedAt);
+});
 it('replace 只替换目标成员，保留目录顺序、主文档正文和线上资源', async () => {
   const initial = treeManifest();
   expect((await upload(initial, treeParts)).statusCode).toBe(202);

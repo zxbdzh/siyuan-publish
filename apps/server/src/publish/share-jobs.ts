@@ -4,8 +4,9 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema, publishManifestSchema, sharePasswordSchema, type ManifestDocument } from '@siyuan-publish/shared';
 import { checkProtection, protectionMessages } from './document-protection.js';
+import { markMemberChanges } from './share-members.js';
 import { checkAutoPost } from './auto-post.js';
 import { checkAutoShare, readShareMembers } from './auto-share.js';
 import { checkShareChange, getShareChangeTarget, shareChangeErrorMessage } from './share-change.js';
@@ -366,7 +367,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         return;
       }
     }
-    if (manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION) {
+    if (manifest.shareChange) {
       const change = manifest.shareChange;
       if (!change) {
         failed.run('INVALID_MANIFEST', shareChangeErrorMessage('INVALID_MANIFEST'), now, job.id);
@@ -469,13 +470,23 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         members: digestMembers,
         summary: mainSummary,
       })).digest('hex');
-      const resultJson = JSON.stringify({ documentCount: hasDirectoryAfter ? resultMembers.length : 1,
+      const resultJson = JSON.stringify({ unchanged: false, documentCount: hasDirectoryAfter ? resultMembers.length : 1,
         hasDirectory: hasDirectoryAfter });
-      if (current.digest === revisionDigest) {
+      // 整套发布和单篇替换的摘要格式不同，同一篇连续两种方式提交也不能制造新版本。
+      const oldMember = members.find(member => member.documentId === doc.documentId);
+      const oldHtml = doc.documentId === current.rootDocumentId ? current.html : htmlByDocument.get(doc.documentId);
+      const sameMember = change.action === 'replace' && !doc.av.length && !db.prepare(`SELECT 1 FROM av_snapshots WHERE revision_id = ? AND av_id LIKE ?`).get(current.revisionId, doc.documentId + '/%') && oldMember?.title === doc.title &&
+        oldHtml === newHtml && mainSummary === current.summary &&
+        JSON.stringify((revisionAssetRows.all(current.revisionId) as Array<{ path: string; hash: string }>)
+          .filter(ref => !hasDirectory || ref.path.startsWith(doc.documentId + '/'))
+          .map(ref => JSON.stringify([hasDirectory ? ref.path.slice(doc.documentId.length + 1) : ref.path, ref.hash])).sort()) ===
+          JSON.stringify(digestTarget.assets);
+      if (current.digest === revisionDigest || sameMember) {
         // 同一内容重复提交只补确认范围，不新建版本，也不改动其他成员。
         saveShareDirectoryCount.run(directoryCount, current.revisionId);
         if (change.confirmedScope === true) saveShareDynamicScopes(db, current.revisionId, [doc]);
-        done.run(current.publicationId, current.revisionId, resultJson, now, job.id);
+        done.run(current.publicationId, current.revisionId, JSON.stringify({ documentCount: hasDirectoryAfter ? resultMembers.length : 1,
+          hasDirectory: hasDirectoryAfter, unchanged: true }), now, job.id);
         return;
       }
       const revisionId = randomUUID();
@@ -490,6 +501,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       }
       // 保留其他成员的线上资源；被替换成员旧的引用不再带入新版本。
       // 单篇升级成目录时旧引用都属于根文档，必须补上根 ID 前缀，后续替换根才能准确移除旧附件。
+      if (hasDirectoryAfter) markMemberChanges(db, revisionId, current.revisionId);
       const upgradingToDirectory = !hasDirectory && hasDirectoryAfter;
       for (const reference of revisionAssetRows.all(current.revisionId) as Array<{ hash: string; path: string }>) {
         if (change.action === 'replace' &&
@@ -579,6 +591,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         saveShareDocument.run(revisionId, item.documentId, position, item.title, item.treePath!, htmls[position]!);
       }
     }
+    if (hasDirectory) markMemberChanges(db, revisionId, current?.revisionId ?? null);
     // 附件授权按整个分享版本；不同文档的同名附件不能撞到同一个引用键。
     store.addReferences(revisionId, documents.flatMap((item) => item.assets.map((asset) => target.scope === 'doc'
       ? asset : { ...asset, path: `${item.documentId}/${asset.path}` })));
@@ -680,7 +693,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     } else if (!hasBody) {
       removeInteractions(db, publicationId);
     }
-    return { documentId: doc.documentId, alias, revisionId: revisionId ?? null, hasBody: Boolean(hasBody) };
+    return { documentId: doc.documentId, alias, revisionId: revisionId ?? null, hasBody: Boolean(hasBody), ...(manifest.review ? { unchanged: current?.revisionId === revisionId } : {}) };
   });
 
   /** 批次里没有的、仍在本根覆盖范围内的旧文章按下一次成功发布撤下（D13）。 */
@@ -730,7 +743,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   async function executePosts(job: QueuedJob, manifest: ReturnType<typeof publishManifestSchema.parse>, folder: string) {
     const posts: PublishedPost[] = [];
     // 自动更新请求带此标记：只上线清单内文章，缺席文章留待作者确认。
-    const keepMissing = isAutomaticPostProtocol(manifest.protocol) || existsSync(join(folder, 'no-withdraw'));
+    const keepMissing = Boolean(manifest.review) || isAutomaticPostProtocol(manifest.protocol) || existsSync(join(folder, 'no-withdraw'));
     let stale = false;
     let conflict = false;
     for (const doc of manifest.documents) {
@@ -738,7 +751,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
         const html = await preparePost(job, manifest, folder, doc);
         const metadata = blogBodyMetadata(html);
         const result = commitPost.immediate(job, manifest, doc, html, metadata, !keepMissing);
-        if (result === 'DOCUMENT_PAUSED' || result === 'PROTECTION_STALE') {
+        if (result === 'DOCUMENT_PAUSED' || result === 'PROTECTION_STALE' || result === 'BASE_CONFLICT' || result === 'DYNAMIC_SCOPE_EXPANDED') {
           failed.run(result, protectionMessages[result], Date.now(), job.id);
           return;
         }

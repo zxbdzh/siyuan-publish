@@ -10,7 +10,7 @@ import { authenticateDevice } from './device-auth.js';
 import { freeSpace, pruneHistory, type RetentionOptions } from '../publish/retention.js';
 import { MAX_UPLOAD, receivePublishUpload, UploadError } from './publish-upload.js';
 import { shareLink, shareOriginOf } from '../share-links.js';
-import { AUTO_SHARE_PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, isAutomaticPostProtocol } from '@siyuan-publish/shared';
+import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol } from '@siyuan-publish/shared';
 import { checkAutoPost } from '../publish/auto-post.js';
 import { checkAutoShare } from '../publish/auto-share.js';
 import { checkShareChange, shareChangeErrorMessage, shareChangeErrorStatus } from '../publish/share-change.js';
@@ -128,14 +128,14 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
             : automatic ? checkAutoPost(db, deviceId, manifest.deviceEpoch, manifest.target, manifest.documents[0]!) : undefined;
           if (autoError) return { autoError };
           // 部分更新在受理时就核对身份、轮次、链接状态和基线，避免过期请求占用上传目录。
-          const shareError = manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION
+          const shareError = manifest.shareChange
             ? checkShareChange(db, deviceId, epoch, manifest, Date.now()) : undefined;
           if (shareError) return { shareError };
           const now = Date.now();
           // 单篇任务能准确指出失败文档；多篇分享失败时无法定位到某篇，保持为空。
           const documentId = manifest.documents.length === 1 ? manifest.documents[0]!.documentId : null;
           const publicationId = manifest.kind !== 'share' ? null
-            : manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION
+            : manifest.shareChange
               ? manifest.shareChange!.publicationId
               : manifest.baseRevisionId
                 ? (sharePublicationByBase.get(manifest.target.documentId, manifest.baseRevisionId, now) as string | undefined) ?? null
@@ -183,8 +183,9 @@ export function registerPublishJobRoutes(app: FastifyInstance, db: AppDatabase, 
       const response = ok(request, job);
       if (job.state === 'done' && job.shortId) {
         // 旧任务只从自己提交的历史版本恢复篇数；该版本已清理时返回未知，不能用后来更新的版本替代。
-        const result = job.resultJson ? JSON.parse(job.resultJson) as { documentCount?: number } : undefined;
+        const result = job.resultJson ? JSON.parse(job.resultJson) as { documentCount?: number; unchanged?: boolean } : undefined;
         return { ...response, data: { ...response.data, publicationId: job.publicationId, revisionId: job.revisionId,
+          ...(result?.unchanged === undefined ? {} : { unchanged: result.unchanged }),
           documentCount: result?.documentCount ?? job.legacyDocumentCount,
           shareUrl: shareLink(shareUrl, job.shortId), shareOrigin: shareOriginOf(shareUrl) } };
       }

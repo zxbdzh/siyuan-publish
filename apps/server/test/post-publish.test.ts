@@ -179,6 +179,32 @@ function root(id: string, path: string, name: string, sort: number, enabled = 1)
     VALUES (?, ?, ?, ?, ?, ?, 0, 0)`).run(id, notebookId, path, name, sort, enabled);
 }
 
+it('核对博客本篇后改别名会拦截旧确认，重新预览只更新本篇并保留其余文章', async () => {
+  const initial = docs.map((doc, i) => ({ ...doc, treePath: '/' + docs.slice(0, i + 1).map(item => item.id).join('/'), siblingOrder: 0 }));
+  await publish(initial);
+  const original = revisionIds(rootId);
+  const draft = { ...docs[1]!, text: '核对后的内容', tags: ['公开', '不展示'] };
+  textById.set(childId, draft.text);
+  const job = publishManifestSchema.parse({ ...manifest([draft], { documentId: childId, scope: 'doc',
+    baseRevisionId: revisionIds(childId)[0]! }), protectionVersion: 0 });
+  job.documents[0]!.dynamicScope = [];
+  const preview = async () => {
+    const result = await app.inject({ method: 'POST', url: '/api/publish/review', headers: { authorization: device.authorization },
+      payload: { manifest: job, html: html(draft.text).toString() } });
+    expect(result.statusCode).toBe(200);
+    const { signature, expiresAt, tags } = result.json().data;
+    expect(tags).toEqual(['公开']);
+    return { ...job, protocol: 7 as const, review: { signature, expiresAt, confirmedScope: false } };
+  };
+  const old = await preview();
+  db.prepare("UPDATE posts SET alias = 'updated-address' WHERE alias = ?").run(childId);
+  expect((await upload(old)).json().code).toBe('BASE_CONFLICT');
+  expect((await upload(await preview())).statusCode).toBe(202);
+  expect(await finished(job.jobId)).toMatchObject({ state: 'done', posts: [{ documentId: childId, alias: 'updated-address' }] });
+  expect(revisionIds(rootId)).toEqual(original);
+  expect(posts().map(item => item.status)).toEqual(['active', 'active', 'active']);
+  expect((await app.inject('/blog/updated-address')).body).toContain('核对后的内容');
+});
 it('没有配置导航时单篇重发父文仍可直达，且不撤下或纳入子文', async () => {
   const parent = { ...docs[0]!, treePath: `/${rootId}`, siblingOrder: 0 };
   const child = { ...docs[1]!, treePath: `/${rootId}/${childId}`, siblingOrder: 0 };

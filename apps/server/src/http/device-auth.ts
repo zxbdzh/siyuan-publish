@@ -209,7 +209,7 @@ export function registerDeviceAuthRoutes(
 
   // 与读者打开文章的条件对齐：在线目录没有正文，也不能提示为可读文章。
   const postState = db.prepare(`SELECT po.alias, po.status, po.auto_update_paused AS autoUpdatePaused,
-      p.id AS publicationId, r.title, COALESCE(po.status = 'active' AND r.state = 'active' AND r.has_body = 1, 0) AS readable
+      p.id AS publicationId, r.title, r.id AS revisionId, r.created_at AS updatedAt, COALESCE(po.status = 'active' AND r.state = 'active' AND r.has_body = 1, 0) AS readable
     FROM posts po JOIN publications p ON p.id = po.publication_id AND p.kind = 'post'
     LEFT JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     WHERE p.document_id = ? ORDER BY p.updated_at DESC LIMIT 1`);

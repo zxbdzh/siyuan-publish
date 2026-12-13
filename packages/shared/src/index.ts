@@ -11,6 +11,8 @@ export const AUTO_POST_PROTOCOL_VERSION = 4;
 export const AUTO_SHARE_PROTOCOL_VERSION = 5;
 // 单篇替换/受控追加协议；旧站必须拒绝，不能忽略 shareChange 后按整条链接覆盖。
 export const SHARE_CHANGE_PROTOCOL_VERSION = 6;
+// 逐处核对的任务单独编号，旧站点不能忽略预览凭据后继续发布。
+export const REVIEWED_PROTOCOL_VERSION = 7;
 /** 旧插件的普通文章仍按自动任务校验；缺失动态范围时不能覆盖已保护的文章。 */
 export const isAutomaticPostProtocol = (protocol: number) => protocol === 3 || protocol === AUTO_POST_PROTOCOL_VERSION;
 
@@ -212,12 +214,14 @@ const storedShareAccessSchema = z.object({ ...shareAccessFields,
 
 export const publishManifestSchema = z
   .object({
-    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION), z.literal(AUTO_SHARE_PROTOCOL_VERSION), z.literal(SHARE_CHANGE_PROTOCOL_VERSION)]),
+    protocol: z.union([z.literal(PROTOCOL_VERSION), z.literal(SHARE_PROTOCOL_VERSION), z.literal(3), z.literal(AUTO_POST_PROTOCOL_VERSION), z.literal(AUTO_SHARE_PROTOCOL_VERSION), z.literal(SHARE_CHANGE_PROTOCOL_VERSION), z.literal(REVIEWED_PROTOCOL_VERSION)]),
     jobId: z.string().uuid(),
     deviceId: z.string().min(1),
     deviceEpoch: z.number().int().nonnegative(),
     // 只有导出前读到的检查序号才能随任务重试，恢复自动更新不会让旧稿变新。
     protectionVersion: z.number().int().nonnegative().safe().optional(),
+    review: z.object({ signature: sha256HexSchema, expiresAt: z.number().int().positive().safe(),
+      confirmedScope: z.boolean() }).strict().optional(),
     kind: z.enum(['share', 'post']),
     target: publishTargetSchema,
     baseRevisionId: z.string().nullable(),
@@ -254,7 +258,14 @@ export const publishManifestSchema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['protocol'], message: '自动分享任务必须绑定现有版本及动态范围' });
       }
     }
-    if (manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION) {
+    const reviewed = manifest.protocol === REVIEWED_PROTOCOL_VERSION;
+    if (reviewed !== Boolean(manifest.review) || (reviewed && (manifest.protectionVersion === undefined ||
+        !z.string().uuid().safeParse(manifest.baseRevisionId).success || target.scope !== 'doc' ||
+        documents.length !== 1 || documents[0]?.alias !== undefined || documents[0]?.dynamicScope === undefined ||
+        (manifest.kind === 'share' && manifest.shareChange?.action !== 'replace')))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['review'], message: '预览确认仅适用于指定去向的现有单篇' });
+    }
+    if (manifest.protocol === SHARE_CHANGE_PROTOCOL_VERSION || (reviewed && manifest.kind === 'share')) {
       const change = manifest.shareChange;
       const doc = documents[0];
       // 部分更新只上传目标一篇；目录和顺序全部由服务端从当前版本继承。
