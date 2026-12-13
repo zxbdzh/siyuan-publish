@@ -275,6 +275,40 @@ export async function readAutomaticSource(documentId: string, notebookId: string
 
 export async function exportDocument(documentId: string, notebookId: string, transport: PublishTransport = fetch,
   blog = false, untitledTitle = '无标题', budget?: ShareBudget): Promise<SourceDocument> {
+  return (await readExport(documentId, notebookId, transport, blog, untitledTitle, budget)).source;
+}
+
+/** 分享和博客取同一份源稿。题头图不在正文中时只能进入博客，不能凭文件名跨去向补图。 */
+export async function freezeDocument(documentId: string, notebookId: string, transport: PublishTransport, blog: boolean, untitled: string) {
+  const snapshot = await readExport(documentId, notebookId, transport, blog, untitled);
+  const { source, content, raw, path, paths, directory } = snapshot;
+  const shared = collectAssets(content, notebookId, false);
+  const share: SourceDocument = { documentId, notebookId, title: source.title, hpath: source.hpath,
+    sourceUpdatedAt: source.sourceUpdatedAt, html: shared.html, assets: source.assets.filter(asset => shared.paths.has(asset.path)),
+    ...(source.av ? { av: source.av } : {}), dynamicScope: source.dynamicScope ?? [] };
+  const unchanged = async () => {
+    if (await documentPath(documentId, notebookId, transport) !== path ||
+        await readAutomaticSource(documentId, notebookId, path, transport) !== raw) return false;
+    if (source.dynamicScope?.length) {
+      const dynamic = await exportDynamicDocument(raw, documentId,
+        (endpoint, body) => kernelJson(transport, endpoint, body, maxPreview));
+      if (dynamic?.html !== content || JSON.stringify(dynamic.dynamicScope) !== JSON.stringify(source.dynamicScope) ||
+          JSON.stringify(dynamic.av) !== JSON.stringify(source.av)) return false;
+    }
+    for (const asset of source.assets) {
+      const fresh = await readAsset(transport, asset.path, paths.get(asset.path)!, notebookId, directory, maxAsset, SHARE_SOURCE_MIB);
+      if (fresh.size !== asset.blob.size || fresh.type !== asset.blob.type) return false;
+      const bytes = new Uint8Array(await fresh.arrayBuffer());
+      const before = new Uint8Array(await asset.blob.arrayBuffer());
+      if (!bytes.every((value, index) => before[index] === value)) return false;
+    }
+    return true;
+  };
+  return { share, blog: source, path, unchanged };
+}
+
+async function readExport(documentId: string, notebookId: string, transport: PublishTransport,
+  blog: boolean, untitledTitle: string, budget?: ShareBudget) {
   const id = { id: documentId };
   const path = await documentPath(documentId, notebookId, transport);
   const hpath = await kernelJson(transport, '/api/filetree/getHPathByID', id);
@@ -342,12 +376,13 @@ export async function exportDocument(documentId: string, notebookId: string, tra
   }
   const source = { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets,
     ...(dynamic ? { av: dynamic.av, dynamicScope: dynamic.dynamicScope } : {}) };
-  if (!blog) return budget ? { ...source, treePath: path.slice(0, -3) } : source;
+  const finish = (source: SourceDocument) => ({ source, raw, path, paths, directory, content });
+  if (!blog) return finish(budget ? { ...source, treePath: path.slice(0, -3) } : source);
   const attrs = preview.attrs;
   const summary = typeof attrs?.['custom-blog-summary'] === 'string' ? attrs['custom-blog-summary'].trim().slice(0, 2_000) : undefined;
   const tags = typeof attrs?.tags === 'string' ? attrs.tags.split(',').map((tag) => tag.trim()) : [];
-  return { ...source, dynamicScope: dynamic?.dynamicScope ?? [], treePath: path.slice(0, -3), summary: summary || undefined, titleImage,
-    tags: tags.filter((tag) => tag && tag.length <= 128).slice(0, 100) };
+  return finish({ ...source, dynamicScope: dynamic?.dynamicScope ?? [], treePath: path.slice(0, -3), summary: summary || undefined, titleImage,
+    tags: tags.filter((tag) => tag && tag.length <= 128).slice(0, 100) });
 }
 
 /** 普通分享只查询指定范围的目录，不请求或继承博客草稿属性。 */

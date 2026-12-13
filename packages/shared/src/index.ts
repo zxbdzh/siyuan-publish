@@ -314,6 +314,24 @@ export const publishPreviewSchema = z.object({
 });
 export type PublishPreview = z.infer<typeof publishPreviewSchema>;
 
+export const destinationPageSchema = z.object({
+  next: z.string().uuid().nullable(), verifiedAt: z.number().int().safe().nonnegative(),
+  shares: z.array(z.object({
+    publicationId: z.string().uuid(), revisionId: z.string().uuid(), rootDocumentId: documentIdSchema,
+    notebookId: z.string().min(1).max(128), rootTitle: z.string(), remark: z.string().max(200),
+    shareUrl: z.string(), visibility: z.enum(['link', 'public', 'password']), burnAfterRead: z.boolean(),
+    position: z.number().int().nonnegative(), memberCount: z.number().int().positive(),
+    updatedAt: z.number().int().nonnegative(), memberUpdatedAt: z.number().int().nonnegative().nullable(),
+    latestFailure: z.unknown(),
+  })).max(50),
+});
+export const readerReviewSchema = z.object({
+  signature: sha256HexSchema, expiresAt: z.number().int().positive().safe(), expanded: z.boolean(),
+  title: z.string(), html: z.string(), tags: z.array(z.string()), summary: z.string(),
+  previousTitle: z.string(), previousHtml: z.string(), previousSummary: z.string(), bodyChanged: z.boolean(),
+});
+export type ReaderReview = z.infer<typeof readerReviewSchema>;
+
 export const apiResponseSchema = <T extends z.ZodTypeAny>(data: T) =>
   z.object({
     code: z.number().int(),

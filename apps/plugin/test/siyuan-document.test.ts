@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { exportDocument, exportSelectedShareDocuments } from '../src/siyuan-document.js';
+import { exportDocument, freezeDocument, exportSelectedShareDocuments } from '../src/siyuan-document.js';
 
 const documentId = '20261203120000-abcdefg';
 const notebookId = '20261203110000-hijklmn';
@@ -28,6 +28,19 @@ function kernel(html = content, preview: Record<string, unknown> = {}, readAsset
   });
 }
 
+it('一次导出分成分享与博客，题头图不进入分享，附件同路径变化也不能沿用确认', async () => {
+  let bytes = 'old';
+  const transport = kernel(content, { attrs: { 'title-img': 'background-image: url("assets/cover.png")', tags: '博客' } },
+    async () => new Response(bytes, { headers: { 'content-type': 'image/png' } }));
+  const frozen = await freezeDocument(documentId, notebookId, transport, true, '无标题');
+  expect(frozen.blog.titleImage).toBe('assets/cover.png');
+  expect(frozen.share.assets).toHaveLength(0);
+  expect(frozen.share.tags).toBeUndefined();
+  expect(await frozen.unchanged()).toBe(true);
+  bytes = 'new';
+  expect(await frozen.unchanged()).toBe(false);
+  expect(transport.mock.calls.filter(([path]) => path === '/api/export/exportPreviewHTML')).toHaveLength(1);
+});
 it('从根文档导出纯文本标题、正文和本地 IAL 更新时间', async () => {
   const transport = kernel();
   await expect(exportDocument(documentId, notebookId, transport)).resolves.toEqual({
