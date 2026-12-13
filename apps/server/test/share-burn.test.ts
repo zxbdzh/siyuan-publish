@@ -340,14 +340,21 @@ it('阅读窗口结束后清掉正文与附件，旧链接仍显示已焚毁', a
 });
 
 it('确认页说明 12 小时窗口与清理范围，已焚页不再承诺可重开', async () => {
-  const { path } = await publishShare({ visibility: 'link', burnAfterRead: true });
+  const { path, publicationId } = await publishShare({ visibility: 'link', burnAfterRead: true });
   const confirm = await app.inject(path);
+  const customer = await publishShare({ visibility: 'link' });
+  const impact = async () => (await app.inject({ url: `/api/device/records/${customer.publicationId}/impact`,
+    headers: { authorization: authorDevice.authorization } })).json().data;
+  expect(await impact()).toMatchObject({ total: 1, others: [{ reading: false }] });
   expect(confirm.body).toContain('12 小时');
   expect(confirm.body).toContain('其他浏览器无法访问');
   expect(confirm.body).toContain('整站备份');
   await confirmBurn(path);
   const page = await app.inject(path);
   expect(page.body).toContain('阅读窗口已结束或不属于此浏览器');
+  expect(await impact()).toMatchObject({ total: 1, others: [{ reading: true }] });
+  db.prepare('UPDATE shares SET burned_at = ? WHERE publication_id = ?').run(Date.now() - BURN_SESSION_MS, publicationId);
+  expect(await impact()).toMatchObject({ total: 0, others: [] });
 });
 
 it('记录列表把焚毁分享标成 burned 并带时间', async () => {

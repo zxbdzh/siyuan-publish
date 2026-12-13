@@ -657,6 +657,21 @@ export class PublishSite {
       return { records: await this.listRecords(device, input.filter), hasMore: false, limited: true };
     }
   }
+  async recordImpact(device: Device, publicationId: string) {
+    if (!uuidPattern.test(publicationId)) throw new SiteError('INVALID_RESPONSE');
+    const { count, total, others } = await this.request(`/api/device/records/${publicationId}/impact`,
+      { headers: this.authorization(device), signal: AbortSignal.timeout(5_000) });
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 ||
+        typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 ||
+        !Array.isArray(others) || others.length !== Math.min(total, 5)) throw new SiteError('INVALID_RESPONSE');
+    return { count, total, others: others.map(row => {
+      if (!row || !uuidPattern.test(row.publicationId) || row.publicationId === publicationId ||
+          !['share', 'post'].includes(row.kind) || typeof row.title !== 'string' ||
+          typeof row.remark !== 'string' || typeof row.reading !== 'boolean') throw new SiteError('INVALID_RESPONSE');
+      return { kind: row.kind as 'share' | 'post', title: row.title as string, remark: row.remark as string,
+        reading: row.reading as boolean };
+    }) };
+  }
   private parseRecord(entry: unknown, shareOrigins: string[]): PublishRecord {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new SiteError('INVALID_RESPONSE');
     const { publicationId, kind, documentId, notebookId, title, path, status, updatedAt,

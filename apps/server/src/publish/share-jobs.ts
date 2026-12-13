@@ -20,6 +20,7 @@ import { hashSharePassword } from '../http/publish-upload.js';
 import { rewriteDocumentLinks } from './html-link-rewriter.js';
 import { blogBodyMetadata } from './blog-metadata.js';
 import { readableBlogPost } from './blog-discovery.js';
+import { BURN_SESSION_MS } from './burn.js';
 import { snapshotBlog } from './blog-history.js';
 import { isPostInScope, postRevisionDigest } from './post-diff.js';
 import { freeSpace, pruneFailedUploads, pruneHistory, type RetentionOptions } from './retention.js';
@@ -258,6 +259,41 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
   app.get('/api/device/records', async (request, reply) => listRecords(request, reply, request.query, 200));
   app.post('/api/device/records/search', { bodyLimit: 8192 }, async (request, reply) => {
     return listRecords(request, reply, request.body, 20);
+  });
+
+  // 每条去向只算一次。只取当前版本的交集，不能把已移出资料集的旧成员当成仍在分享。
+  const affected = db.prepare(`SELECT p.document_id AS documentId, r.id, r.title, r.share_directory_count AS directoryCount
+    FROM publications p JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id WHERE p.id = ?`);
+  const otherDestinations = db.prepare(`WITH members AS (SELECT value AS id FROM json_each(@members)), candidates AS (
+      SELECT id FROM publications WHERE document_id IN (SELECT id FROM members)
+      UNION SELECT p.id FROM share_revision_documents m JOIN revisions r ON r.id = m.revision_id
+        JOIN publications p ON p.id = r.publication_id AND p.current_revision_id = m.revision_id
+        WHERE m.document_id IN (SELECT id FROM members)
+    ) SELECT p.id AS publicationId, p.kind, r.title, COALESCE(w.remark,'') AS remark,
+      s.burned_at IS NOT NULL AS reading, count(*) OVER () AS total
+    FROM candidates c JOIN publications p ON p.id = c.id JOIN documents d ON d.id = p.document_id
+    JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
+    LEFT JOIN shares s ON s.publication_id = p.id LEFT JOIN share_workflows w ON w.publication_id = p.id
+    LEFT JOIN posts po ON po.publication_id = p.id
+    WHERE p.id <> @id AND (
+      (p.kind = 'post' AND po.status = 'active' AND r.state = 'active' AND r.has_body = 1 AND ${readableBlogPost})
+      OR (p.kind = 'share' AND s.publication_id IS NOT NULL AND s.revoked_at IS NULL
+        AND (s.expires_at IS NULL OR s.expires_at > @now)
+        AND ((s.burned_at IS NULL AND r.state = 'active') OR s.burned_at > @cutoff)))
+    ORDER BY row_number() OVER (PARTITION BY p.kind ORDER BY reading, p.updated_at DESC, p.id), p.kind DESC LIMIT 5`);
+  app.get<{ Params: { id: string } }>('/api/device/records/:id/impact', async (request, reply) => {
+    if (!requireDevice(request, reply)) return;
+    const id = publicationIdSchema.safeParse(request.params.id);
+    if (!id.success) return badRequest(request, reply, '发布编号无效。');
+    const row = affected.get(id.data) as { documentId: string; id: string; title: string; directoryCount: number | null } | undefined;
+    if (!row) return notFound(request, reply, '找不到发布记录。');
+    const { members, membersComplete } = readShareMembers(db, row.id, row.documentId, row.title, row.directoryCount);
+    if (!membersComplete) return reply.code(409).send({ code: 'MEMBERS_INCOMPLETE', message: '无法核实完整目录。', data: null, requestId: request.id });
+    const now = Date.now();
+    const rows = otherDestinations.all({ id: id.data, members: JSON.stringify(members.map(m => m.documentId)),
+      now, cutoff: now - BURN_SESSION_MS }) as Array<{ publicationId: string; kind: string; title: string; remark: string; reading: number; total: number }>;
+    return { code: 0, message: '', data: { count: members.length, total: rows[0]?.total ?? 0,
+      others: rows.map(({ publicationId, kind, title, remark, reading }) => ({ publicationId, kind, title, remark, reading: !!reading })) }, requestId: request.id };
   });
 
   /** 改分享的可见性、密码或有效期；撤销后的记录须先恢复。 */

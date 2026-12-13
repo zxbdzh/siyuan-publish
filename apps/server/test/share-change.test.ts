@@ -122,6 +122,37 @@ function replaceChild(publicationId: string, baseRevisionId: string, body: Buffe
   };
 }
 
+it('撤销前按当前整套成员核对其余可读去向，排除已撤销和旧版成员', async () => {
+  const team = treeManifest();
+  expect((await upload(team, treeParts)).statusCode).toBe(202);
+  const first = await finished(team.jobId);
+  const single = treeManifest();
+  single.target = { documentId: childId, notebookId: documentId, scope: 'doc', rootPath: '/合成文档/子文档' };
+  single.documents = [{ ...replaceChild(first.publicationId, first.revisionId, childV1).documents[0]! }];
+  expect((await upload(single, [{ path: 'docs/source.html', type: 'text/html', bytes: childV1 }])).statusCode).toBe(202);
+  const customer = await finished(single.jobId);
+  const headers = { authorization: authorDevice.authorization };
+  const url = `/api/device/records/${first.publicationId}/impact`;
+  const read = async (id: string) => (await app.inject({ url: `/api/device/records/${id}/impact`, headers })).json().data;
+  expect((await app.inject(url)).statusCode).toBe(401);
+  const impact = await read(first.publicationId);
+  expect(impact).toMatchObject({ count: 2, total: 1, others: [{ publicationId: customer.publicationId, title: '子文档', kind: 'share' }] });
+  expect(JSON.stringify(impact)).not.toContain('/p/');
+  expect(await read(customer.publicationId)).toMatchObject({ count: 1, total: 1, others: [{ publicationId: first.publicationId }] });
+  const next = treeManifest();
+  next.baseRevisionId = first.revisionId;
+  next.documents.pop();
+  expect((await upload(next, [treeParts[0]!, treeParts[2]!])).statusCode).toBe(202);
+  expect((await finished(next.jobId)).state).toBe('done');
+  expect(await read(customer.publicationId)).toMatchObject({ total: 0, others: [] });
+  const extra = treeManifest();
+  expect((await upload(extra, treeParts)).statusCode).toBe(202);
+  const link = await finished(extra.jobId);
+  expect((await read(customer.publicationId)).total).toBe(1);
+  await app.inject({ method: 'POST', url: `/api/device/shares/${link.publicationId}/revoke`, headers });
+  expect((await read(customer.publicationId)).total).toBe(0);
+});
+
 const treeParts = [
   { path: 'docs/source.html', type: 'text/html', bytes: rootHtml },
   { path: 'docs/child.html', type: 'text/html', bytes: childV1 },

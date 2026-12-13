@@ -1128,11 +1128,24 @@ export default class SiyuanPublish extends Plugin {
     } catch { showMessage(this.t('copyBackgroundFailed'), 4_000, 'error'); }
   }
 
-  private confirmAction(message: string): Promise<boolean> {
+  private async describeImpact(site: PublishSite, device: Device, publicationId: string) {
+    const { count, total, others } = await site.recordImpact(device, publicationId);
+    const lines = count > 1 ? [this.t('impactScope', { count })] : [];
+    lines.push(total ? this.t('impactOther', { count: total }) : this.t('impactNone'));
+    for (const row of others) {
+      lines.push('• ' + [this.t(row.kind === 'post' ? 'recordKindPost' : 'recordKindShare'), row.remark,
+        row.title || this.t('untitledDocument'), row.reading && this.t('impactReading')].filter(Boolean).join(' · '));
+    }
+    if (total > others.length) lines.push(this.t('impactMore', { count: total - others.length }));
+    return lines.join('\n');
+  }
+
+  private confirmAction(message: string, impact?: Promise<string>): Promise<boolean> {
     return new Promise((resolve) => {
       let confirmed = false;
       const dialog = new Dialog({ title: this.t('confirmActionTitle'), content: `<div class="syp-dialog">
         <p data-confirm-message></p>
+        <p data-confirm-impact role="status" hidden></p>
         <div class="syp-actions">
           <button class="b3-button b3-button--outline" data-confirm-cancel type="button">${buttonIcon('iconClose')}${this.t('cancel')}</button>
           <button class="b3-button" data-confirm-ok type="button">${buttonIcon('iconCheck')}${this.t('confirmAction')}</button>
@@ -1141,12 +1154,26 @@ export default class SiyuanPublish extends Plugin {
       const root = dialog.element;
       root.querySelector<HTMLElement>('[data-confirm-message]')!.textContent = message;
       root.querySelector<HTMLButtonElement>('[data-confirm-cancel]')!.onclick = () => dialog.destroy();
-      root.querySelector<HTMLButtonElement>('[data-confirm-ok]')!.onclick = () => { confirmed = true; dialog.destroy(); };
+      const ok = root.querySelector<HTMLButtonElement>('[data-confirm-ok]')!;
+      ok.onclick = () => { if (!ok.disabled) { confirmed = true; dialog.destroy(); } };
+      if (impact) {
+        const note = root.querySelector<HTMLElement>('[data-confirm-impact]')!;
+        note.hidden = false;
+        note.textContent = this.t('impactChecking');
+        ok.disabled = true;
+        // 旧站查不到范围也要保留紧急撤销能力，不能把查询失败当成没有其他去向。
+        void impact.catch(() => this.t('impactUnknown')).then(text => {
+          note.textContent = text;
+          ok.disabled = false;
+        });
+      }
     });
   }
 
   private async revokeShare(record: PublishRecord, site: PublishSite, device: Device, reload: () => void) {
-    if (!await this.confirmAction(this.t('revokeShareConfirm'))) return;
+    const title = [record.remark, record.title || this.t('untitledDocument')].filter(Boolean).join(' · ');
+    if (!await this.confirmAction(this.t('revokeShareConfirm', { title }), this.describeImpact(site, device, record.publicationId))) return;
+    if (this.session.current.origin !== site.origin || this.session.current.device !== device) return showMessage(this.t('takeoverDeviceChanged'));
     try {
       await site.revokeShare(device, record.publicationId);
       showMessage(this.t('revokeShareDone'));
@@ -1163,7 +1190,9 @@ export default class SiyuanPublish extends Plugin {
   }
 
   private async withdrawPublishedPost(record: PublishRecord, site: PublishSite, device: Device, reload: () => void) {
-    if (!await this.confirmAction(this.t('withdrawPostConfirm'))) return;
+    if (!await this.confirmAction(this.t('withdrawPostConfirm', { title: record.title || this.t('untitledDocument') }),
+      this.describeImpact(site, device, record.publicationId))) return;
+    if (this.session.current.origin !== site.origin || this.session.current.device !== device) return showMessage(this.t('takeoverDeviceChanged'));
     try {
       await site.withdrawPost(device, record.publicationId);
       showMessage(this.t('withdrawPostDone'));
@@ -1296,7 +1325,7 @@ export default class SiyuanPublish extends Plugin {
         withdraw.onclick = async () => {
           withdraw.disabled = true;
           try {
-            if (!await this.confirmAction(this.t('draftWithdrawConfirm', { title })) || !alive()) return;
+            if (!await this.confirmAction(this.t('draftWithdrawConfirm', { title }), this.describeImpact(site, device, publicationId)) || !alive()) return;
             if (!sameSite()) throw new Error(this.t('takeoverDeviceChanged'));
             await site.withdrawPost(device, publicationId);
             if (!alive()) return;

@@ -193,6 +193,13 @@ beforeEach(() => {
   } });
   host.request.mockImplementation(async (url, options) => {
     if (String(url).endsWith('/api/device/me')) return Response.json({ code: 0, data: me });
+    if (String(url).endsWith('/impact')) {
+      if (!String(url).endsWith('011/impact')) return Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+      return Response.json({ code: 0, data: { count: 12, total: 2, others: [
+        { publicationId: '00000000-0000-4000-8000-000000000012', kind: 'post', title: '合成文章', remark: '', reading: false },
+        { publicationId: '00000000-0000-4000-8000-000000000015', kind: 'share', title: '合成分享', remark: '客户版', reading: true }
+      ] } });
+    }
     if (String(url).endsWith('/api/device/records/search')) {
       const { filter } = JSON.parse(String(options?.body));
       if (filter === 'history' && recordsHistoryGate) await recordsHistoryGate;
@@ -398,7 +405,13 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
   await vi.waitFor(() => expect(list.children).toHaveLength(2));
   list.children[0]!.children[1]!.children[3]!.click();
   expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-message]').textContent)
-    .toBe('撤销后链接将无法访问，可从历史记录恢复。确定撤销这个分享？');
+    .toContain('确定撤销「合成分享」');
+  const impact = host.dialogs.at(-1)!.element.querySelector('[data-confirm-impact]');
+  expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').disabled).toBe(true);
+  await vi.waitFor(() => expect(impact.textContent).toContain('这条分享包含 12 篇'));
+  expect(impact.textContent).toContain('博客 · 合成文章');
+  expect(impact.textContent).toContain('客户版 · 合成分享 · 仅原读者');
+  expect(callsTo('/api/device/shares/00000000-0000-4000-8000-000000000011/revoke')).toHaveLength(0);
   host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').click();
   await vi.waitFor(() => expect(callsTo('/api/device/shares/00000000-0000-4000-8000-000000000011/revoke'))
     .toHaveLength(1));
@@ -406,7 +419,9 @@ it('已发布列表默认只列可访问记录，切换历史后标明状态并�
 
   list.children[1]!.children[1]!.children[2]!.click();
   expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-message]').textContent)
-    .toBe('下线后访客将无法打开这篇文章。确定下线？');
+    .toContain('确定下线「合成文章」');
+  await vi.waitFor(() => expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-impact]').textContent)
+    .toContain('未能核实其他去向'));
   host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').click();
   await vi.waitFor(() => expect(callsTo('/api/device/posts/00000000-0000-4000-8000-000000000012/withdraw'))
     .toHaveLength(1));
@@ -847,6 +862,7 @@ it('标草稿后保留线上文章，下线确认可取消且失败能重查', a
   expect(callsTo('/api/device/posts/' + publicationId + '/withdraw')).toHaveLength(0);
   postWithdrawFails = true;
   draft.element.querySelector('[data-draft-withdraw]').click();
+  await vi.waitFor(() => expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').disabled).toBe(false));
   host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').click();
   await vi.waitFor(() => expect(status.textContent).toContain('未能确认下线结果'));
   expect(draft.element.querySelector('[data-draft-retry]').hidden).toBe(false);
@@ -854,6 +870,7 @@ it('标草稿后保留线上文章，下线确认可取消且失败能重查', a
   draft.element.querySelector('[data-draft-retry]').click();
   await vi.waitFor(() => expect(status.textContent).toContain('线上版本仍可访问'));
   draft.element.querySelector('[data-draft-withdraw]').click();
+  await vi.waitFor(() => expect(host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').disabled).toBe(false));
   host.dialogs.at(-1)!.element.querySelector('[data-confirm-ok]').click();
   await vi.waitFor(() => expect(status.textContent).toBe('文章已下线。'));
   expect(callsTo('/api/device/posts/' + publicationId + '/withdraw')).toHaveLength(2);
