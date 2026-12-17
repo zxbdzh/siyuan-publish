@@ -18,6 +18,7 @@ export function reviewPublication(db: AppDatabase, manifest: PublishManifest, ex
       doc.dynamicScope === undefined || checkAvSnapshotScopes([doc])) return;
   let policy: unknown;
   let expanded: boolean;
+  let share: { visibility: string; burn: boolean; scope: string | null } | undefined;
   let current: { title: string; html: string; summary: string | null; collection?: number; publicationId?: string };
   if (input.kind === 'share') {
     if (input.shareChange?.action !== 'replace' || checkShareChange(db, input.deviceId, epoch, manifest, Date.now())) return;
@@ -25,14 +26,18 @@ export function reviewPublication(db: AppDatabase, manifest: PublishManifest, ex
         s.restored_at, s.discoverable, s.indexable, w.version, sc.scope_json
       FROM shares s LEFT JOIN share_workflows w ON w.publication_id = s.publication_id
       LEFT JOIN share_revision_dynamic_scopes sc ON sc.revision_id = ? AND sc.document_id = ?
-      WHERE s.publication_id = ?`).get(input.baseRevisionId, doc.documentId, input.shareChange.publicationId);
+      WHERE s.publication_id = ?`).get(input.baseRevisionId, doc.documentId, input.shareChange.publicationId) as
+      { visibility: string; burn_after_read: number; scope_json: string | null } | undefined;
     if (!row) return;
-    policy = row;
-    current = db.prepare(`SELECT COALESCE(sd.title, r.title) AS title, COALESCE(sd.html, r.html) AS html,
-        CASE WHEN p.document_id = ? THEN r.summary END AS summary, r.share_directory_count AS collection
+    share = { visibility: row.visibility, burn: !!row.burn_after_read, scope: row.scope_json };
+    const pause = db.prepare('SELECT version FROM history_pauses WHERE scope = ?').pluck().get(input.shareChange.publicationId);
+    policy = pause ? [row, pause] : row;
+    current = db.prepare(`SELECT CASE WHEN p.document_id = @id THEN r.title ELSE sd.title END AS title,
+        CASE WHEN p.document_id = @id THEN r.html ELSE sd.html END AS html,
+        CASE WHEN p.document_id = @id THEN r.summary END AS summary, r.share_directory_count AS collection
       FROM revisions r JOIN publications p ON p.id = r.publication_id
-      LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = ?
-      WHERE r.id = ?`).get(doc.documentId, doc.documentId, input.baseRevisionId) as typeof current;
+      LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = @id
+      WHERE r.id = @rev`).get({ id: doc.documentId, rev: input.baseRevisionId }) as typeof current;
     expanded = Boolean(checkShareDynamicScopes(db, input.baseRevisionId, [doc]));
   } else {
     // 手动更新不得顺带移动目录、换别名或恢复下线文章。
@@ -54,7 +59,7 @@ export function reviewPublication(db: AppDatabase, manifest: PublishManifest, ex
   const signature = createHmac('sha256', secret).update(JSON.stringify([
     { ...input, protocol: REVIEWED_PROTOCOL_VERSION }, policy, expanded, expiresAt,
   ])).digest('hex');
-  return { signature, expiresAt, expanded, current };
+  return { signature, expiresAt, expanded, current, share };
 }
 
 // 旧图与发布共用同一份短时凭据，读图不要求先同意扩大动态内容范围。

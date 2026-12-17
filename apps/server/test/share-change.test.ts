@@ -255,6 +255,67 @@ it('手机暂停后拒绝另一设备的在途更新、旧整套任务和嵌入�
   expect(await finished(refreshed.jobId)).toMatchObject({ state: 'done', documentCount: 2 });
 });
 
+it('普通单篇核对不排版、不建任务，核对附件和原版本后才允许跳过上传', async () => {
+  const tree = treeManifest();
+  expect((await upload(tree, treeParts)).statusCode).toBe(202);
+  const first = await finished(tree.jobId);
+  const headers = { authorization: authorDevice.authorization };
+  const check = (body: Buffer, id = childId, scope: DynamicScope = []) => {
+    const manifest = { ...replaceChild(first.publicationId, first.revisionId, body,
+      { documentId: id, confirmedScope: true, dynamicScope: scope }), protectionVersion: 0 };
+    const doc = manifest.documents[0]!;
+    if (id === documentId) Object.assign(doc, { title: '根文档', assets: tree.documents[0]!.assets });
+    return { manifest, html: body.toString() };
+  };
+  const post = (payload: object) => app.inject({ method: 'POST', url: '/api/publish/review?check=link', headers, payload });
+  const original = check(childV1);
+  const same = await post(original);
+  expect(same.statusCode).toBe(200);
+  expect(same.headers['cache-control']).toBe('no-store');
+  expect(same.json().data).toEqual({ unchanged: true, expanded: false, signature: expect.any(String), expiresAt: expect.any(Number) });
+  const root = check(rootHtml, documentId);
+  expect((await post(root)).json().data.unchanged).toBe(true);
+  root.manifest.documents[0]!.assets[0]!.hash = 'a'.repeat(64);
+  expect((await post(root)).json().data.unchanged).toBe(false);
+  original.manifest.documents[0]!.title = '只改标题';
+  expect((await post(original)).json().data.unchanged).toBe(false);
+  expect((await post({ ...original, html: '摘要不匹配' })).statusCode).toBe(400);
+  expect((await post(check(childV2, childId, queryScope))).json().data).toMatchObject({ expanded: true, html: expect.any(String) });
+  expect(db.prepare('SELECT count(*) FROM publish_jobs').pluck().get()).toBe(1);
+  const changed = check(childV2);
+  const { signature, expiresAt, unchanged } = (await post(changed)).json().data;
+  expect(unchanged).toBe(false);
+  const reviewed = { ...changed.manifest, protocol: 7 as const, review: { signature, expiresAt, confirmedScope: false } };
+  const parts = [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }];
+  db.prepare("UPDATE shares SET visibility = 'public' WHERE publication_id = ?").run(first.publicationId);
+  expect((await post(changed)).statusCode).toBe(409);
+  expect((await upload(reviewed, parts)).json().code).toBe('BASE_CONFLICT');
+  db.prepare("UPDATE shares SET visibility = 'link' WHERE publication_id = ?").run(first.publicationId);
+  expect((await upload(reviewed, parts)).statusCode).toBe(202);
+  expect(await finished(reviewed.jobId)).toMatchObject({ state: 'done', documentCount: 2 });
+  expect((await post(original)).statusCode).toBe(409);
+});
+
+it('暂停和焚毁链接保留完整确认，核对后暂停会拦住旧请求', async () => {
+  const tree = treeManifest();
+  expect((await upload(tree, treeParts)).statusCode).toBe(202);
+  const first = await finished(tree.jobId);
+  const headers = { authorization: authorDevice.authorization };
+  const manifest = { ...replaceChild(first.publicationId, first.revisionId, childV2, { confirmedScope: true }), protectionVersion: 0 };
+  const post = () => app.inject({ method: 'POST', url: '/api/publish/review?check=link', headers,
+    payload: { manifest, html: childV2.toString() } });
+  db.prepare('UPDATE shares SET burn_after_read = 1 WHERE publication_id = ?').run(first.publicationId);
+  expect((await post()).json().data.html).toContain('子文档第二版');
+  db.prepare('UPDATE shares SET burn_after_read = 0 WHERE publication_id = ?').run(first.publicationId);
+  const { signature, expiresAt } = (await post()).json().data;
+  await app.inject({ method: 'POST', url: '/api/device/protection/' + childId, headers, payload: { version: 0, paused: true } });
+  expect((await post()).statusCode).toBe(409);
+  const reviewed = { ...manifest, protocol: 7 as const, review: { signature, expiresAt, confirmedScope: false } };
+  expect((await upload(reviewed, [{ path: 'docs/source.html', type: 'text/html', bytes: childV2 }])).statusCode).toBe(409);
+  manifest.protectionVersion = 1;
+  expect((await post()).json().data.html).toContain('子文档第二版');
+});
+
 it('读者预览只允许指定设备确认这一处，设置、动态范围或清单变化后不覆盖旧版', async () => {
   const tree = treeManifest();
   expect((await upload(tree, treeParts)).statusCode).toBe(202);

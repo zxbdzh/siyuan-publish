@@ -9,7 +9,7 @@ import { checkProtection, protectionMessages } from './document-protection.js';
 import { markMemberChanges } from './share-members.js';
 import { checkAutoPost } from './auto-post.js';
 import { checkAutoShare, readShareMembers } from './auto-share.js';
-import { checkShareChange, getShareChangeTarget, shareChangeErrorMessage } from './share-change.js';
+import { checkShareChange, getShareChangeTarget, sameShareFiles, shareChangeErrorMessage } from './share-change.js';
 import { checkManualShareExclusions } from './share-workflows.js';
 import { copyShareDynamicScopes, saveDynamicScope, saveShareDynamicScopes } from './dynamic-scope.js';
 import { renderDynamicSnapshots, saveAvSnapshots } from './dynamic-snapshots.js';
@@ -523,10 +523,7 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
       const oldHtml = doc.documentId === current.rootDocumentId ? current.html : htmlByDocument.get(doc.documentId);
       const sameMember = change.action === 'replace' && !doc.av.length && !db.prepare(`SELECT 1 FROM av_snapshots WHERE revision_id = ? AND av_id LIKE ?`).get(current.revisionId, doc.documentId + '/%') && oldMember?.title === doc.title &&
         oldHtml === newHtml && mainSummary === current.summary &&
-        JSON.stringify((revisionAssetRows.all(current.revisionId) as Array<{ path: string; hash: string }>)
-          .filter(ref => !hasDirectory || ref.path.startsWith(doc.documentId + '/'))
-          .map(ref => JSON.stringify([hasDirectory ? ref.path.slice(doc.documentId.length + 1) : ref.path, ref.hash])).sort()) ===
-          JSON.stringify(digestTarget.assets);
+        sameShareFiles(db, current.revisionId, doc, hasDirectory);
       if (current.digest === revisionDigest || sameMember) {
         // 同一内容重复提交只补确认范围，不新建版本，也不改动其他成员。
         saveShareDirectoryCount.run(directoryCount, current.revisionId);

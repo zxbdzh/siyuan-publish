@@ -7,7 +7,8 @@ import { load } from 'cheerio';
 import { manifestDocumentSchema, REVIEW_IMAGE_CHUNK, reviewImageChunk, sha256HexSchema } from '@siyuan-publish/shared';
 import { PROTOCOL_VERSION, SHARE_CHANGE_PROTOCOL_VERSION, publishManifestSchema, publishPreviewSchema } from '@siyuan-publish/shared';
 import { reviewLifetime, reviewPublication, verifiedReview } from '../publish/review.js';
-import { protectionVersion } from '../publish/document-protection.js';
+import { sameShareFiles } from '../publish/share-change.js';
+import { checkProtection, protectionVersion } from '../publish/document-protection.js';
 import { renderDynamicSnapshots } from '../publish/dynamic-snapshots.js';
 import { rewriteDocumentLinks } from '../publish/html-link-rewriter.js';
 import { prepareArticleHtml } from '../render/article-body.js';
@@ -65,7 +66,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
     }
   });
   const reviewInput = z.object({ manifest: publishManifestSchema, html: z.string() }).strict();
-  app.post('/api/publish/review', { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
+  app.post<{ Querystring: { check?: string } }>('/api/publish/review', { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
     const auth = authenticateDevice(db, request.headers.authorization);
     if (auth.status !== 'authenticated') return fail(request, reply, 401, 'AUTH_REQUIRED', '请重新绑定发布设备。');
@@ -88,6 +89,26 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
       const metadata = blog ? blogBodyMetadata(cleaned) : undefined;
       if (metadata && !metadata.hasBody) return fail(request, reply, 400, 'INVALID_MANIFEST', '不能用空白目录替换文章。');
       const { signature, expiresAt, expanded, current } = review;
+      const mode = request.query.check;
+      if (mode !== undefined) {
+        if ((mode !== 'link' && mode !== 'password') || !review.share || review.share.visibility !== mode) {
+          return fail(request, reply, 409, 'BASE_CONFLICT', '访问方式已变化，请刷新链接。');
+        }
+        if (manifest.protectionVersion !== protectionVersion(db)) {
+          return fail(request, reply, 409, 'PROTECTION_STALE', '暂停状态已变化，请重新核对。');
+        }
+        // 未签名清单不能放行暂停中的手动更新；此时仍要生成完整预览供作者确认。
+        if (!review.share.burn && !expanded && !checkProtection(db, { ...manifest, review: undefined })) {
+          const revision = manifest.baseRevisionId!;
+          // 旧目录、结构化快照或未保存的题图无法证明一致时，仍交给正常提交流程。
+          const unchanged = current.collection != null && doc.title === current.title && current.html === cleaned &&
+            (doc.summary ?? null) === current.summary && !doc.titleImage && !doc.tags.length && !doc.av.length &&
+            review.share.scope === JSON.stringify(doc.dynamicScope) &&
+            !db.prepare('SELECT 1 FROM av_snapshots WHERE revision_id = ? AND av_id LIKE ?').get(revision, doc.documentId + '/%') &&
+            sameShareFiles(db, revision, doc, current.collection > 0);
+          return ok(request, { signature, expiresAt, expanded, unchanged });
+        }
+      }
       const tags = blog ? [...new Set(doc.tags.map(tag => tag.trim()).filter(visibleTag))].sort() : [];
       const previousTags = current.publicationId ? (currentTags.all(current.publicationId) as string[]).filter(visibleTag) : [];
       const layout = previewLayout(blog, (current.collection ?? 0) > 1);

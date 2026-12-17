@@ -32,6 +32,16 @@ export function getShareChangeTarget(db: AppDatabase, publicationId: string, now
   return targetByPublication(db).get(publicationId, now) as ShareChangeTarget | undefined;
 }
 
+/** 核对与提交共用同一份附件比较。目录内同名附件必须按本篇路径区分。 */
+export function sameShareFiles(db: AppDatabase, revisionId: string, doc: PublishManifest['documents'][number], directory: boolean) {
+  const prefix = directory ? doc.documentId + '/' : '';
+  const rows = db.prepare('SELECT logical_path AS path, asset_hash AS hash FROM revision_assets WHERE revision_id = ?')
+    .all(revisionId) as Array<{ path: string; hash: string }>;
+  const keys = (files: Array<{ path: string; hash: string }>) => files.map(f => JSON.stringify([f.path, f.hash])).sort();
+  const current = rows.filter(f => f.path.startsWith(prefix)).map(f => ({ path: f.path.slice(prefix.length), hash: f.hash }));
+  return JSON.stringify(keys(current)) === JSON.stringify(keys(doc.assets));
+}
+
 const deviceActive = (db: AppDatabase) => db.prepare('SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL');
 
 /**
