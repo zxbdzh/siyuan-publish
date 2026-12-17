@@ -161,9 +161,9 @@ const markup = (t: (key: MessageKey, params?: Record<string, string | number>) =
           <button class="b3-button b3-button--outline" data-share-add type="button" hidden>${buttonIcon('iconUsers')}${t('shareAddMembers')}</button>
           <label for="syp-visibility" data-share-access>${t('shareVisibility')}</label>
           <select id="syp-visibility" class="b3-select" data-share-access>
-            <option value="link">${t('shareVisibilityLink')}</option>
-            <option value="public">${t('shareVisibilityPublic')}</option>
-            <option value="password">${t('shareVisibilityPassword')}</option>
+            <option value="link">${t('shareVisibilityLinkOption')}</option>
+            <option value="public">${t('shareVisibilityPublicOption')}</option>
+            <option value="password">${t('shareVisibilityPasswordOption')}</option>
           </select>
           <label data-password-row hidden>${t('sharePassword')}
             <input id="syp-password" class="b3-text-field" type="password" maxlength="128" autocomplete="new-password">
@@ -1356,9 +1356,9 @@ export default class SiyuanPublish extends Plugin {
     const dialog = new Dialog({ title: this.t('shareSettingsTitle'), content: `<div class="syp-dialog syp-record-settings">
       <label for="syp-record-visibility">${this.t('shareVisibility')}</label>
       <select id="syp-record-visibility" class="b3-select" data-record-visibility>
-        <option value="link">${this.t('shareVisibilityLink')}</option>
-        <option value="public">${this.t('shareVisibilityPublic')}</option>
-        <option value="password">${this.t('shareVisibilityPassword')}</option>
+        <option value="link">${this.t('shareVisibilityLinkOption')}</option>
+        <option value="public">${this.t('shareVisibilityPublicOption')}</option>
+        <option value="password">${this.t('shareVisibilityPasswordOption')}</option>
       </select>
       <label data-record-password-row>${this.t('sharePassword')}
         <input class="b3-text-field" type="password" maxlength="128" autocomplete="new-password"

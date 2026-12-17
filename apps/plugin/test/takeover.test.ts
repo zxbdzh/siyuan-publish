@@ -1418,6 +1418,13 @@ function newSharePanel(mode: 'supported' | 'unsupported' | 'different-link' | 'f
   return panel;
 }
 
+it('访问方式直接说明哪些信息可能进入链接预览卡片', () => {
+  const content = newSharePanel().options.content;
+  expect(content).toContain(zh_CN.shareVisibilityLinkOption);
+  expect(content).toContain(zh_CN.shareVisibilityPublicOption);
+  expect(content).toContain(zh_CN.shareVisibilityPasswordOption);
+});
+
 it('新建分享仅核对后开放读者预览，密码单独复制且不落入任务记录', async () => {
   const panel = newSharePanel();
   const get = (selector: string) => panel.element.querySelector(selector);
