@@ -1,6 +1,6 @@
 import type { CreatedDocument, PublishSignal } from './kernel-events.js';
 
-export type AutoPublishWork = { reconcile: boolean; documentIds: readonly string[];
+export type AutoPublishWork = { reconcile: boolean; syncOnly?: boolean; documentIds: readonly string[];
   /** 本轮明确可信的新建证据；移动或再次保存不会让普通保存变成新增。 */
   creations: readonly CreatedDocument[] };
 
@@ -15,7 +15,7 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
   let syncTimeout: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let syncing = false;
-  let reconcile = false;
+  let reconcile: boolean | 'sync' = false;
   let due = 0;
   let failures = 0;
 
@@ -33,7 +33,8 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
 
   async function flush() {
     activeCreations = [...creations.values()];
-    const work = { reconcile, documentIds: [...dirty], creations: activeCreations };
+    const work = { reconcile: !!reconcile, documentIds: [...dirty], creations: activeCreations,
+      ...(reconcile === 'sync' && !dirty.size && !activeCreations.length ? { syncOnly: true } : {}) };
     dirty.clear();
     reconcile = false;
     creations.clear();
@@ -45,7 +46,7 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
       // 失败不能丢弃已合并的保存事件或尚未消费的创建证据；退避后重新读取源文档。
       for (const id of work.documentIds) dirty.add(id);
       for (const creation of activeCreations) if (!creations.has(creation.documentId)) creations.set(creation.documentId, creation);
-      reconcile ||= work.reconcile;
+      if (work.reconcile) reconcile = true;
       due = Math.max(due, Date.now() + Math.min(30_000 * 2 ** failures++, 300_000));
     } finally {
       running = false;
@@ -94,7 +95,8 @@ export function createAutoScheduler(run: (work: AutoPublishWork, signal: AbortSi
         if (syncTimeout !== undefined) clearTimeout(syncTimeout);
         syncTimeout = undefined;
         syncing = false;
-        if (signal.kind === 'sync-end') reconcile = true;
+        // 同步结束不能覆盖已排队的启动、重连、失败重试或定期核对。
+        if (signal.kind === 'sync-end') reconcile ||= 'sync';
         schedule(signal.kind === 'sync-end' ? 5_000 : 30_000);
         break;
       case 'reconcile':

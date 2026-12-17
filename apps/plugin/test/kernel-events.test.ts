@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { parsePublishSignal, watchPublishSignals } from '../src/kernel-events.js';
+import { autoSharesFile, autoShareStatusFile } from '../src/auto-share.js';
+import { PublishSite } from '../src/site.js';
 
 const id = '20261208120000-test001';
 const notebookId = '20261208110000-note001';
@@ -22,6 +24,59 @@ function socket() {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it('三条自动分享在空同步时不查成员，保存、待确认、失败和定期核对仍会查', async () => {
+  vi.useFakeTimers({ now: 0 });
+  const stream = socket();
+  const identity = { origin: 'https://publish.example.test', deviceId: '00000000-0000-4000-8000-000000000001' };
+  const entries = [1, 2, 3].map((n) => ({ ...identity, documentId: rootId, notebookId,
+    publicationId: `00000000-0000-4000-8000-00000000001${n}`, flags: { body: true, follow: true } }));
+  const publicationId = entries[0]!.publicationId;
+  const lifecycle = { onrunning() {}, onunload() {} };
+  const files = new Map<string, unknown>([[autoSharesFile, entries], [autoShareStatusFile, identity]]);
+  const query = vi.spyOn(PublishSite.prototype, 'listRelatedShares').mockResolvedValue([]);
+  vi.stubGlobal('siyuan', {
+    plugin: { lifecycle }, client: { socket: async (path: string) => path.startsWith('/ws?') ? stream : socket() },
+    secrets: { resolve: () => JSON.stringify({ ...identity, deviceToken: 'x'.repeat(43) }) },
+    storage: { get: async (path: string) => ({ json: async () => files.get(path) }), put: vi.fn(async () => {}) },
+  });
+  const finishSync = async () => {
+    stream.onmessage?.({ data: JSON.stringify({ cmd: 'syncing', code: 1 }) });
+    await vi.advanceTimersByTimeAsync(5_000);
+  };
+  try {
+    await import('../src/kernel.js');
+    lifecycle.onrunning();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(query).toHaveBeenCalledTimes(3);
+    query.mockClear();
+    await finishSync();
+    expect(query).not.toHaveBeenCalled();
+    stream.onmessage?.({ data: save });
+    await finishSync();
+    expect(query).toHaveBeenCalledTimes(3);
+    for (const status of [{ failures: { [publicationId]: 'UNREACHABLE' } },
+      { pending: [{ publicationId, documentId: id, code: 'MANUAL_INCLUDE_REQUIRED' }] }]) {
+      files.set(autoShareStatusFile, { ...identity, ...status });
+      query.mockClear();
+      await finishSync();
+      expect(query).toHaveBeenCalled();
+    }
+    files.delete(autoShareStatusFile);
+    query.mockClear();
+    await finishSync();
+    expect(query).toHaveBeenCalledTimes(3);
+    files.set(autoShareStatusFile, identity);
+    query.mockClear();
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000 - Date.now());
+    await finishSync();
+    expect(query).toHaveBeenCalledTimes(3);
+  } finally {
+    lifecycle.onunload();
+    vi.unstubAllGlobals();
+    query.mockRestore();
+  }
+});
 
 it('只识别有效保存事件和明确的同步状态', () => {
   expect(parsePublishSignal(save)).toEqual({ kind: 'saved', documentId: id });

@@ -147,6 +147,9 @@ siyuan.plugin.lifecycle.onrunning = () => {
     // 只继承当前站点+设备的状态；旧格式或别的设备不能让本机显示“已就绪”。
     const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined);
     const prior = readShareStatus(previous, { origin, deviceId });
+    // 只省去已知没有待办的空同步。状态未知仍查站点，跳过时也不刷新上次成功时间。
+    if (work.syncOnly && prior.kind === 'ready' && !prior.pending.length &&
+        !prior.documents.length && !Object.keys(prior.failures).length) return;
     shareFailures = prior.kind === 'ready' ? prior.failures : {};
     shareDocuments = prior.kind === 'ready' ? prior.documents : [];
     sharePending = prior.kind === 'ready' ? prior.pending : [];
