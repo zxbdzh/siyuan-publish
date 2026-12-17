@@ -2,7 +2,7 @@ import type { PublishManifest } from '@siyuan-publish/shared';
 import type { SourceDocument } from './siyuan-document.js';
 import type { DocumentTarget, Translate } from './document-home.js';
 import { appendDynamicPreview } from './dynamic-preview.js';
-import { lookupUpdate, prepareReviews, submitReviews, updateHistory, type Destination, type UpdateTask } from './multi-update.js';
+import { lookupUpdate, recoverUpdate, prepareReviews, submitReviews, updateHistory, type Destination, type UpdateTask } from './multi-update.js';
 import type { PublishTransport } from './publish-transport.js';
 import { SiteError, type Device, type PublishSite } from './site.js';
 
@@ -171,7 +171,7 @@ export function showSharePreview(view: HTMLElement, manifest: PublishManifest, s
 export function showReview(view: HTMLElement, options: {
   target: DocumentTarget; site: PublishSite; device: Device; transport: PublishTransport;
   t: Translate; error: (reason: unknown) => string; active: () => boolean; close: (retry?: string[]) => void;
-  destinations: Destination[]; selected: string[]; signal: AbortSignal;
+  destinations: Destination[]; selected: string[]; direct: boolean; copy: (url: string) => void; signal: AbortSignal;
   paused: boolean; incomplete: boolean; resume?: () => Promise<void>;
 }) {
   const { target, site, device, transport, t, error, active, close, destinations } = options;
@@ -225,14 +225,55 @@ export function showReview(view: HTMLElement, options: {
     list.querySelector('input')?.focus();
   };
 
-  async function preview() {
+  async function preview(direct = false) {
     const selected = destinations.filter(d => chosen.has(d.publicationId));
     list.querySelectorAll('input').forEach(input => { input.disabled = true; });
-    message.textContent = t('exportingCurrentDocument');
+    const dest = selected.length === 1 ? selected[0] : undefined;
+    if (dest) list.replaceChildren(element('h3', '', dest.name + ' · ' + dest.access));
+    message.textContent = t('reviewChecking');
     footer.replaceChildren();
+    let slow: ReturnType<typeof setTimeout> | undefined;
     try {
-      const plan = await prepareReviews(target, selected, site, device, transport, t('untitledDocument'));
+      if (direct && dest) {
+        const prior = await recoverUpdate(site, device, history, target.id, dest.publicationId);
+        if (!current()) return;
+        if (prior) { message.textContent = taskText(prior, t, error); return; }
+      }
+      const plan = await prepareReviews(target, selected, site, device, transport, t('untitledDocument'), {
+        direct, signal: options.signal, stage: stage => {
+          if (!current()) return;
+          clearTimeout(slow);
+          message.textContent = t(stage === 'source' ? 'exportingCurrentDocument' : stage === 'preview' ? 'sharePreviewLoading' : 'reviewChecking');
+          if (stage !== 'source') slow = setTimeout(() => {
+            if (current()) message.textContent = t(stage === 'preview' ? 'reviewStillPreviewing' : 'reviewStillChecking');
+          }, 3000);
+        },
+      });
+      clearTimeout(slow);
       if (!current()) return;
+      if (direct && plan.failures.size) throw plan.failures.values().next().value;
+      if (plan.quick) {
+        const item = plan.quick;
+        const show = (state: UpdateTask['state'], detail = '') => {
+          if (!current()) return;
+          const success = state === 'unchanged' || state === 'done';
+          message.textContent = success ? t(state === 'unchanged' ? 'reviewDirectSame' : 'reviewDirectSaved') : detail;
+          if (success) {
+            const read = element('a', '', t('reviewRead'));
+            read.href = item.destination.url;
+            read.target = '_blank';
+            read.rel = 'noopener noreferrer';
+            footer.replaceChildren(action(t('copyArticleLink'), () => options.copy(item.destination.url)), read);
+          }
+        };
+        if (item.preview.unchanged) show('unchanged');
+        else {
+          message.textContent = t('checkingPublishResult');
+          await submitReviews({ ...plan, items: [item] }, site, device, history,
+            task => show(task.state, taskText(task, t, error)), current);
+        }
+        return;
+      }
       const back = action(options.resume ? t('cancel') : t('reviewBack'), options.resume ? () => close() : showSelection);
       const confirm = action(options.resume ? t('reviewSubmitResume') : t('reviewConfirm', { count: plan.items.length }),
         () => void submit(), true);
@@ -272,7 +313,7 @@ export function showReview(view: HTMLElement, options: {
         result.setAttribute('role', 'status');
         statuses.set(d.publicationId, result);
         section.append(element('h3', '', d.name + ' · ' + d.access), result);
-        if (d.burn) section.append(element('p', '', t('reviewBurnNotice')));
+        if (d.burn || p.burnAfterRead) section.append(element('p', '', t('reviewBurnNotice')));
         const doc = batch.manifest.documents[0]!;
         const source = d.kind === 'post' ? plan.frozen.blog : plan.frozen.share;
         const files = localImages(doc, source, urls);
@@ -342,7 +383,7 @@ export function showReview(view: HTMLElement, options: {
           if (task.state === 'done' || task.state === 'unchanged') {
             finished.add(task.publicationId);
             const d = selected.find(entry => entry.publicationId === task.publicationId)!;
-            if (d.burn) return;
+            if (d.burn || plan.items.find(i => i.destination.publicationId === d.publicationId)?.preview.burnAfterRead) return;
             const link = element('a', '', t('reviewRead'));
             link.href = d.url;
             link.target = '_blank';
@@ -372,12 +413,12 @@ export function showReview(view: HTMLElement, options: {
       }
     } catch (reason) {
       if (!current()) return;
-      if (options.resume) footer.replaceChildren(action(t('cancel'), () => close()));
+      if (direct || options.resume) footer.replaceChildren(action(t('cancel'), () => close()));
       else showSelection();
       message.textContent = error(reason);
-    }
+    } finally { clearTimeout(slow); }
   }
-  if (options.resume || options.selected.length === 1) void preview();
+  if (options.resume || options.selected.length === 1) void preview(options.direct && !options.resume);
   else showSelection();
 }
 

@@ -149,6 +149,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       protection.append(toggle);
     }
     protection.append(action(t('refreshRecords'), () => void refresh()));
+    multi.hidden = legacy || (!cursor && !incomplete && !readingBlog && !readingShares && rows.size < 2);
     multi.disabled = !rows.size || legacy;
   }
   async function changeProtection(previous: NonNullable<typeof state>) {
@@ -167,7 +168,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     } finally { busy = false; risk(); }
   }
 
-  function review(selected: string[] = [], resume?: NonNullable<typeof state> | string) {
+  function review(selected: string[] = [], resume?: NonNullable<typeof state> | string, direct = false) {
     if (!available() || updating || busy) return;
     const valid = selected.filter(id => rows.has(id));
     if (valid.length !== selected.length) { homeStatus.textContent = t('sharePolicyChanged'); return; }
@@ -179,7 +180,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     actions.signal.addEventListener('abort', cancel, { once: true });
     view.scrollTop = 0;
     showReview(view, { target, t, device, site, transport: actions.transport, error: actions.error, active: actions.alive,
-      signal: lifecycle.signal, destinations: [...rows.values()], selected: valid,
+      signal: lifecycle.signal, destinations: [...rows.values()], selected: valid, direct: direct && !!state && !state.paused, copy: actions.copy,
       paused: !!state?.paused, incomplete: incomplete || !!cursor || !automatic,
       ...(resume ? { resume: async () => {
         if (!reviewing || lifecycle.signal.aborted) return;
@@ -232,7 +233,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     details.append(element('summary', '', t('reviewMore')));
     const tell = (text: string) => { if (available()) feedback.textContent = text; };
     if (!old && share.notebookId === target.notebookId) rows.set(publicationId, { kind: 'share', publicationId,
-      revisionId: share.revisionId, url, name, access, historyPaused: !!share.historyPaused, burn: share.burnAfterRead, count: memberCount, position });
+      revisionId: share.revisionId, visibility: share.visibility, url, name, access, historyPaused: !!share.historyPaused, burn: share.burnAfterRead, count: memberCount, position });
     async function detail() {
       const current = old ?? (await site.listRelatedShares(device, target.id, publicationId)).find(item => item.publicationId === publicationId);
       if (!current || current.revisionId !== share.revisionId || current.shareUrl !== share.shareUrl) throw new SiteError('BASE_CONFLICT');
@@ -240,7 +241,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     }
     async function publish(whole: boolean) {
       if (updating || !available()) return;
-      if (!whole && !old) { review([publicationId]); return; }
+      if (!whole && !old) { review([publicationId], undefined, true); return; }
       updating = true;
       try {
         const current = await detail();
@@ -255,11 +256,11 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     const update = action(t('reviewOne'), () => void publish(false));
     update.dataset.updateOne = '';
     const directLink = rootDocumentId === target.id;
-    buttons.append(directLink ? copy : update, details);
+    buttons.append(update, copy, details);
+    if (!old && rows.has(publicationId)) buttons.insertBefore(action(t('reviewCompare'), () => review([publicationId])), details);
     details.ontoggle = async () => {
       if (!details.open || details.childElementCount > 1) return;
       const tools = element('div', 'syp-record-actions');
-      tools.append(directLink ? update : copy);
       if (memberCount > 1) tools.append(action(t('copyCollectionLink'), () => actions.copy(share.shareUrl)));
       if (!old) tools.append(link(t('historyVersions'), site.origin + '/admin/history?publication=' + publicationId));
       details.append(tools);

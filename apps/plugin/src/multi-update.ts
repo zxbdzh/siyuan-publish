@@ -1,4 +1,4 @@
-import { publishManifestSchema, REVIEWED_PROTOCOL_VERSION, type PublishManifest, type ReaderReview } from '@siyuan-publish/shared';
+import { publishManifestSchema, REVIEWED_PROTOCOL_VERSION, type PublishManifest, type ReaderReview, type ShareCheck } from '@siyuan-publish/shared';
 import { fetchDrafts } from './blog-tree.js';
 import type { DocumentTarget } from './document-home.js';
 import { preparePostBatch, prepareShareChange, type PreparedShare } from './publish.js';
@@ -7,7 +7,7 @@ import { SiteError, type Device, type PublishSite } from './site.js';
 import { freezeDocument, standaloneDocument } from './siyuan-document.js';
 
 export type Destination = { kind: 'share' | 'post'; publicationId: string; revisionId: string;
-  burn?: boolean; historyPaused?: boolean; name: string; access: string; url: string; count: number; position: number };
+  visibility?: 'link' | 'password' | 'public'; burn?: boolean; historyPaused?: boolean; name: string; access: string; url: string; count: number; position: number };
 type Batch = PreparedShare & { manifest: PublishManifest };
 export type Reviewed = { destination: Destination; batch: Batch; preview: ReaderReview; confirmedScope: boolean };
 export type UpdateTask = Pick<Destination, 'publicationId' | 'kind'> & { group: string; jobId: string;
@@ -31,9 +31,11 @@ export function updateHistory(storage: Pick<Storage, 'setItem' | 'getItem'>, ori
 }
 
 export async function prepareReviews(target: DocumentTarget, selected: Destination[], site: PublishSite, device: Device,
-  transport: PublishTransport, untitled: string) {
+  transport: PublishTransport, untitled: string, options?: { direct: boolean; signal: AbortSignal; stage?: (value: 'source' | 'check' | 'preview') => void }) {
   const { epoch, protectionVersion } = await site.getDevice(device);
   if (protectionVersion === undefined) throw new SiteError('UPGRADE_REQUIRED');
+  options?.signal.throwIfAborted();
+  options?.stage?.('source');
   const frozen = await freezeDocument(target.id, target.notebookId, transport, selected.some(d => d.kind === 'post'), untitled);
   const blog = standaloneDocument(frozen.blog);
   const checkDraft = async () => {
@@ -41,6 +43,7 @@ export async function prepareReviews(target: DocumentTarget, selected: Destinati
     if ((await fetchDrafts(ids, transport)).size) throw new SiteError('BLOG_DRAFT');
   };
   const items: Reviewed[] = [];
+  let quick: (Omit<Reviewed, 'preview'> & { preview: ShareCheck }) | undefined;
   const failures = new Map<string, unknown>();
   for (const destination of selected) {
     try {
@@ -50,11 +53,22 @@ export async function prepareReviews(target: DocumentTarget, selected: Destinati
       const batch = kind === 'post' ? await preparePostBatch([blog], { ...blog, single: true }, device) :
         await prepareShareChange(frozen.share, device, revisionId, epoch, { publicationId, action: 'replace', confirmedScope: true });
       batch.manifest = publishManifestSchema.parse({ ...batch.manifest, baseRevisionId: revisionId, deviceEpoch: epoch, protectionVersion });
-      const preview = await site.review(device, batch.manifest, kind === 'post' ? blog.html : frozen.share.html);
-      items.push({ batch, destination, preview, confirmedScope: false });
+      options?.signal.throwIfAborted();
+      const mode = destination.visibility;
+      const direct = options?.direct && selected.length === 1 && kind === 'share' && !destination.historyPaused && !destination.burn &&
+        (mode === 'link' || mode === 'password');
+      options?.stage?.(direct ? 'check' : 'preview');
+      const preview = direct ? await site.checkShare(device, batch.manifest, frozen.share.html, mode, options.signal) :
+        await site.review(device, batch.manifest, kind === 'post' ? blog.html : frozen.share.html);
+      options?.signal.throwIfAborted();
+      if ('unchanged' in preview) {
+        // 慢请求期间也可能又存过稿。未变时在报结果前复查，已改时交给提交前的同一次复查。
+        if (preview.unchanged && !await frozen.unchanged()) throw new SiteError('SOURCE_CHANGED');
+        quick = { batch, destination, preview, confirmedScope: false };
+      } else items.push({ batch, destination, preview, confirmedScope: false });
     } catch (error) { failures.set(destination.publicationId, error); }
   }
-  return { frozen, checkDraft, items, failures };
+  return { frozen, checkDraft, quick, items, failures };
 }
 
 export async function lookupUpdate(site: PublishSite, device: Device, task: UpdateTask): Promise<UpdateTask> {
@@ -67,10 +81,30 @@ export async function lookupUpdate(site: PublishSite, device: Device, task: Upda
   return { ...task, state: result.unchanged ? 'unchanged' : 'done' };
 }
 
-export async function submitReviews(plan: Awaited<ReturnType<typeof prepareReviews>>, site: PublishSite, device: Device,
+
+/** 上次提交的响应丢失时，只查原任务。这次点击不发送另一份正文。 */
+export async function recoverUpdate(site: PublishSite, device: Device, history: ReturnType<typeof updateHistory>, documentId: string, publicationId: string) {
+  const task = history.list().find(t => t.state === 'sending' && t.documentId === documentId && t.publicationId === publicationId);
+  if (!task) return;
+  try {
+    const next = await lookupUpdate(site, device, task);
+    history.save([next]);
+    return next;
+  } catch (reason) {
+    // 明确未找到才允许下次点击重新核对；超时与断网仍保留原任务号。
+    if (!(reason instanceof SiteError && reason.code === 'NOT_FOUND' && reason.status === 404)) throw reason;
+    const next = { ...task, state: 'pending' as const };
+    history.save([next]);
+    return next;
+  }
+}
+type Plan = Awaited<ReturnType<typeof prepareReviews>>;
+export async function submitReviews(plan: Pick<Plan, 'frozen' | 'checkDraft'> & { items: Array<Reviewed | NonNullable<Plan['quick']>> }, site: PublishSite, device: Device,
   history: ReturnType<typeof updateHistory>, onChange: (task: UpdateTask) => void, active: () => boolean) {
   if (!plan.items.length || plan.items.some(item => item.preview.expanded && !item.confirmedScope)) throw new SiteError('DYNAMIC_SCOPE_EXPANDED');
   if (!await plan.frozen.unchanged()) throw new SiteError('SOURCE_CHANGED');
+  // 防止将“已经相同”的只读结果误当成一项待上传任务。
+  if (plan.items.some(item => 'unchanged' in item.preview && item.preview.unchanged)) throw new SiteError('INVALID_MANIFEST');
   const group = plan.items[0]!.batch.jobId;
   const tasks: UpdateTask[] = plan.items.map(({ batch, destination }) => ({
     group, jobId: batch.jobId, documentId: batch.manifest.target.documentId, kind: destination.kind,

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { prepareReviews, submitReviews, updateHistory, type Destination } from '../src/multi-update.js';
+import { prepareReviews, recoverUpdate, submitReviews, updateHistory, type Destination } from '../src/multi-update.js';
 import { PublishSite, SiteError } from '../src/site.js';
 
 const device = { deviceId: crypto.randomUUID(), deviceToken: 'device-secret' };
@@ -31,7 +31,7 @@ async function setup() {
   const plan = await prepareReviews(target, destinations, site, device, transport, '无标题');
   expect(plan.failures).toEqual(new Map());
   const history = updateHistory(store, site.origin, device);
-  return { site, history, plan };
+  return { site, history, plan, transport };
 }
 
 it('先记两条再发出，团队响应丢失后读回成功，博客冲突互不覆盖，换绑不串任务', async () => {
@@ -71,4 +71,43 @@ it('提交第一处后关窗，未发送的去向保持待提交', async () => {
   vi.spyOn(site, 'submitShare').mockImplementation(async () => { alive = false; });
   await submitReviews(plan, site, device, history, () => {}, () => alive);
   expect(history.list().map(item => item.state).sort()).toEqual(['pending', 'sending']);
+});
+
+it('快捷检查只认普通分享，旧站返回完整预览就等待确认，站点拒绝时不改走旧路径', async () => {
+  const { site, transport, history, plan } = await setup();
+  const destination = { ...destinations[0]!, visibility: 'password' as const };
+  const direct = () => prepareReviews(target, [destination], site, device, transport, '无标题',
+    { direct: true, signal: new AbortController().signal });
+  const check = vi.spyOn(site, 'checkShare').mockResolvedValueOnce({ expanded: false, unchanged: true,
+    signature: 'a'.repeat(64), expiresAt: Date.now() + 60_000 }).mockResolvedValueOnce(plan.items[0]!.preview)
+    .mockRejectedValueOnce(new SiteError('BASE_CONFLICT', 409));
+  vi.mocked(site.review).mockClear();
+  const same = await direct();
+  expect(same.quick?.preview.unchanged).toBe(true);
+  expect(same.items).toHaveLength(0);
+  expect(history.list()).toHaveLength(0);
+  const fallback = await direct();
+  expect(fallback.quick).toBeUndefined();
+  expect(fallback.items).toHaveLength(1);
+  const rejected = await direct();
+  expect(rejected.failures.get(destination.publicationId)).toMatchObject({ code: 'BASE_CONFLICT' });
+  expect(site.review).not.toHaveBeenCalled();
+  expect(check).toHaveBeenCalledTimes(3);
+});
+
+it('按篇和去向查回上次任务，断网保留原任务号，只有明确不存在才放开下次核对', async () => {
+  const { site, history, plan } = await setup();
+  const { batch, destination } = plan.items[0]!;
+  history.save([{ group: batch.jobId, jobId: batch.jobId, documentId: target.id, publicationId: destination.publicationId,
+    kind: 'share', createdAt: Date.now(), state: 'sending' }]);
+  const read = vi.spyOn(site, 'getJob').mockRejectedValueOnce(new SiteError('UNREACHABLE'))
+    .mockRejectedValueOnce(new SiteError('NOT_FOUND', 404));
+  const recover = (id = destination.publicationId) => recoverUpdate(site, device, history, target.id, id);
+  expect(await recover(destinations[1]!.publicationId)).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  await expect(recover()).rejects.toMatchObject({ code: 'UNREACHABLE' });
+  expect(history.list()[0]?.state).toBe('sending');
+  expect((await recover())?.state).toBe('pending');
+  expect(await recover()).toBeUndefined();
+  expect(read.mock.calls).toEqual([[device, batch.jobId], [device, batch.jobId]]);
 });

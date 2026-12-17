@@ -392,9 +392,13 @@ export const readerReviewSchema = z.object({
   signature: sha256HexSchema, expiresAt: z.number().int().positive().safe(), expanded: z.boolean(),
   title: z.string(), html: z.string(), tags: z.array(z.string()), summary: z.string(),
   previousTitle: z.string(), previousHtml: z.string(), previousSummary: z.string(), bodyChanged: z.boolean(),
-  previousTags: z.array(z.string()).optional(), layoutCss: z.string().max(256 * 1024).optional(),
+  burnAfterRead: z.boolean().optional(), previousTags: z.array(z.string()).optional(), layoutCss: z.string().max(256 * 1024).optional(),
 });
 export type ReaderReview = z.infer<typeof readerReviewSchema>;
+export const shareCheckSchema = readerReviewSchema.pick({ signature: true, expiresAt: true }).extend({
+  expanded: z.literal(false), unchanged: z.boolean(),
+}).strict();
+export type ShareCheck = z.infer<typeof shareCheckSchema>;
 
 /** 思源转发仅返回文本。分片读取旧图，避免在手机上一次性编码整份附件。 */
 export const REVIEW_IMAGE_CHUNK = 768 * 1024;

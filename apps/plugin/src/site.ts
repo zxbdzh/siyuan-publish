@@ -1,7 +1,7 @@
 import { parseUrl, publishOrigin, type PublishTransport } from './publish-transport.js';
 import { deviceStatusSchema, managementState, visitStatistics, managedPublication, managedComment, type ManagementScope } from '@siyuan-publish/shared';
 import { topicIndex, topicPreview, topicEditor, topicCandidates, recommendationList, type TopicDraft, type TopicTarget } from '@siyuan-publish/shared';
-import { postAliasSchema, destinationPageSchema, readerReviewSchema, type PublishManifest } from '@siyuan-publish/shared';
+import { postAliasSchema, destinationPageSchema, readerReviewSchema, shareCheckSchema, type PublishManifest } from '@siyuan-publish/shared';
 import type { MessageKey } from './i18n.js';
 import { PluginMessageError, pluginError } from './message-error.js';
 import type { PreparedShare } from './publish.js';
@@ -368,6 +368,18 @@ export class PublishSite {
       throw new SiteError('INVALID_RESPONSE');
     }
     return { html: body, layoutCss };
+  }
+  async checkShare(device: Device, manifest: PublishManifest, html: string, mode: 'link' | 'password', signal?: AbortSignal) {
+    const data = await this.request('/api/publish/review?check=' + mode, {
+      method: 'POST', headers: { ...this.authorization(device), 'content-type': 'application/json' }, signal: signal ?? null,
+      body: JSON.stringify({ manifest, html }),
+    });
+    const check = shareCheckSchema.safeParse(data);
+    if (check.success) return check.data;
+    // 旧站忽略查询参数、返回完整预览；只能展示并等待确认，不能当成快捷核对成功。
+    const preview = readerReviewSchema.safeParse(data);
+    if (!preview.success) throw new SiteError('INVALID_RESPONSE');
+    return preview.data;
   }
   async review(device: Device, manifest: PublishManifest, html: string) {
     const review = readerReviewSchema.safeParse(await this.request('/api/publish/review', {

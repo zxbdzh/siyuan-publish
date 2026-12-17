@@ -112,7 +112,7 @@ export function registerPublishPreviewRoutes(app: FastifyInstance, db: AppDataba
       const tags = blog ? [...new Set(doc.tags.map(tag => tag.trim()).filter(visibleTag))].sort() : [];
       const previousTags = current.publicationId ? (currentTags.all(current.publicationId) as string[]).filter(visibleTag) : [];
       const layout = previewLayout(blog, (current.collection ?? 0) > 1);
-      return ok(request, { signature, expiresAt, expanded, layoutCss: layout.layoutCss,
+      return ok(request, { signature, expiresAt, expanded, ...(review.share && { burnAfterRead: review.share.burn }), layoutCss: layout.layoutCss,
         title: doc.title, html: layout.render(doc.title, prepareArticleHtml(cleaned)),
         summary: blog ? doc.summary?.trim() || metadata?.autoSummary || doc.title : doc.summary ?? '', tags,
         previousTitle: current.title, previousHtml: layout.render(current.title, prepareArticleHtml(current.html)),
