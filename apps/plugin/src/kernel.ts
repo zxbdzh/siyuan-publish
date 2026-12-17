@@ -164,7 +164,16 @@ siyuan.plugin.lifecycle.onrunning = () => {
         return found ? autoShareFlags(found) : undefined;
       }, async (result) => {
         const { publicationId } = result;
-        if (result.kind === 'ok') {
+        if (result.kind === 'checked') {
+          // 只清理已恢复的查询错误。单篇更新失败仍需真正发布成功才能消除。
+          const code = shareFailures[publicationId];
+          if (code && ['INVALID_RESPONSE', 'UNREACHABLE', 'RATE_LIMITED', 'AUTH_REQUIRED', 'FORBIDDEN',
+            'DEVICE_REVOKED', 'SHARE_INACTIVE', 'NOT_FOUND'].includes(code)) {
+            const failed = shareDocuments.find((item) => item.publicationId === publicationId);
+            if (failed) shareFailures[publicationId] = failed.code;
+            else delete shareFailures[publicationId];
+          }
+        } else if (result.kind === 'ok') {
           if (result.documentId) {
             shareDocuments = shareDocuments.filter((item) =>
               !(item.publicationId === publicationId && item.documentId === result.documentId));

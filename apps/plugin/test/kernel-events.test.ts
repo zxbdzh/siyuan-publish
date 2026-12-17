@@ -34,11 +34,19 @@ it('三条自动分享在空同步时不查成员，保存、待确认、失败�
   const publicationId = entries[0]!.publicationId;
   const lifecycle = { onrunning() {}, onunload() {} };
   const files = new Map<string, unknown>([[autoSharesFile, entries], [autoShareStatusFile, identity]]);
-  const query = vi.spyOn(PublishSite.prototype, 'listRelatedShares').mockResolvedValue([]);
+  const query = vi.spyOn(PublishSite.prototype, 'listRelatedShares').mockResolvedValue(entries.map((entry) => ({
+    publicationId: entry.publicationId, rootDocumentId: rootId, notebookId, rootTitle: '目录', remark: '',
+    updatedAt: 1, visibility: 'link', revisionId: entry.publicationId, shareUrl: '/p/example',
+    hasDirectory: true, membersComplete: true, latestFailure: entry === entries[2]
+      ? { jobId: entry.publicationId, code: 'INVALID_RESPONSE', message: '发布失败', occurredAt: 1 } : null,
+    members: [{ documentId: rootId, title: '目录', treePath: `/${rootId}`, position: 0 }],
+    workflow: { enabled: false, scope: 'tree', rootPath: null, enabledAt: null, version: 1, excludedIds: [], baselineIds: [] },
+  })));
   vi.stubGlobal('siyuan', {
     plugin: { lifecycle }, client: { socket: async (path: string) => path.startsWith('/ws?') ? stream : socket() },
     secrets: { resolve: () => JSON.stringify({ ...identity, deviceToken: 'x'.repeat(43) }) },
-    storage: { get: async (path: string) => ({ json: async () => files.get(path) }), put: vi.fn(async () => {}) },
+    storage: { get: async (path: string) => ({ json: async () => files.get(path) }),
+      put: async (path: string, value: string) => { files.set(path, JSON.parse(value)); } },
   });
   const finishSync = async () => {
     stream.onmessage?.({ data: JSON.stringify({ cmd: 'syncing', code: 1 }) });
@@ -55,13 +63,28 @@ it('三条自动分享在空同步时不查成员，保存、待确认、失败�
     stream.onmessage?.({ data: save });
     await finishSync();
     expect(query).toHaveBeenCalledTimes(3);
-    for (const status of [{ failures: { [publicationId]: 'UNREACHABLE' } },
-      { pending: [{ publicationId, documentId: id, code: 'MANUAL_INCLUDE_REQUIRED' }] }]) {
-      files.set(autoShareStatusFile, { ...identity, ...status });
-      query.mockClear();
-      await finishSync();
-      expect(query).toHaveBeenCalled();
-    }
+    const failedDoc = { publicationId, documentId: id, code: 'BASE_CONFLICT' };
+    files.set(autoShareStatusFile, { ...identity, documents: [failedDoc],
+      failures: { [publicationId]: 'UNREACHABLE', [entries[1]!.publicationId]: 'INVALID_RESPONSE',
+        [entries[2]!.publicationId]: 'INVALID_RESPONSE' } });
+    query.mockClear();
+    await finishSync();
+    expect(query).toHaveBeenCalled();
+    expect(files.get(autoShareStatusFile)).toMatchObject({ documents: [failedDoc] });
+    expect((files.get(autoShareStatusFile) as { failures: unknown }).failures).toEqual({
+      [publicationId]: 'BASE_CONFLICT', [entries[2]!.publicationId]: 'INVALID_RESPONSE' });
+
+    files.set(autoShareStatusFile, { ...identity, pending: [{ publicationId, documentId: id, code: 'MANUAL_INCLUDE_REQUIRED' }] });
+    query.mockClear();
+    await finishSync();
+    expect(query).toHaveBeenCalled();
+    expect(files.get(autoShareStatusFile)).toMatchObject({ pending: [] });
+    files.set(autoShareStatusFile, { ...identity, failures: { [publicationId]: 'INVALID_RESPONSE' } });
+    await finishSync();
+    expect(files.get(autoShareStatusFile)).toMatchObject({ failures: {} });
+    query.mockClear();
+    await finishSync();
+    expect(query).not.toHaveBeenCalled();
     files.delete(autoShareStatusFile);
     query.mockClear();
     await finishSync();

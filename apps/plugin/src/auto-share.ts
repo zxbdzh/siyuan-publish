@@ -21,6 +21,7 @@ export type AutoShareEntry = {
 };
 
 export type AutoShareReport =
+  | { kind: 'checked'; publicationId: string }
   | { kind: 'ok'; publicationId: string; documentId?: string }
   | { kind: 'failed'; publicationId: string; documentId?: string; error: unknown }
   | { kind: 'pending'; publicationId: string; documentId: string; code: string; title?: string }
@@ -274,6 +275,8 @@ export function createAutoShareRunner(site: PublishSite, device: Device, transpo
         await report({ kind: 'failed', publicationId: entry.publicationId, error: new SiteError('SHARE_INACTIVE') });
         continue;
       }
+      // 成员核对只证明查询恢复，不能把站点上的失败任务算作已发布。
+      if (work.reconcile && !share.latestFailure) await report({ kind: 'checked', publicationId: entry.publicationId });
 
       const actions = new Map<string, DocumentAction>();
       if (flags.follow) {
