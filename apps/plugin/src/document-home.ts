@@ -7,7 +7,18 @@ import { SiteError, type Device, type PublishSite, type WorkflowShare } from './
 
 export type DocumentTarget = { id: string; notebookId: string; title: string };
 export type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
-
+export type IndicatorState = 'checking' | 'paused' | 'automatic' | 'unknown' | 'fixed';
+type ProtectionState = Awaited<ReturnType<PublishSite['protection']>>;
+type DestinationPage = Awaited<ReturnType<PublishSite['destinations']>>;
+type BlogState = Awaited<ReturnType<PublishSite['getPostState']>>;
+export type AutomaticState = {
+  shares: Set<string>;
+  blog: boolean;
+  unknown: MessageKey[];
+  protection: PromiseSettledResult<ProtectionState>;
+  destinations: PromiseSettledResult<DestinationPage>;
+  blogState?: PromiseSettledResult<BlogState>;
+};
 /** 按钮图标只引用思源图标集里现存的 symbol（如 iconShare 不存在，缺名会渲染空白）。 */
 const icon = (name: string) => `<svg class="syp-button-icon" aria-hidden="true"><use xlink:href="#${name}"></use></svg>`;
 /** 改按钮文字时先取出图标，写完再放回最前，避免 textContent 把图标一起清掉。 */
@@ -73,8 +84,8 @@ type HomeActions = {
   signal: AbortSignal;
   retry: string[];
   copy: (url: string) => void;
-  automatic: () => Promise<{ shares: Set<string>; blog: boolean } | undefined>;
-  indicator: (message: string) => void;
+  automatic: () => Promise<AutomaticState>;
+  indicator: (message: string, state: IndicatorState) => void;
   manage: (share: WorkflowShare) => void;
   settings: (share: WorkflowShare) => void;
   update: (share: WorkflowShare, whole: boolean, tell: (text: string) => void) => Promise<boolean>;
@@ -105,7 +116,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
   const rows = new Map<string, Destination>();
   const labels = new Map<string, HTMLElement>();
   let state: Awaited<ReturnType<PublishSite['protection']>> | undefined;
-  let automatic: Awaited<ReturnType<HomeActions['automatic']>>;
+  let automatic: Awaited<ReturnType<HomeActions['automatic']>> | undefined;
   let blogPaused = false, readingShares = true, readingBlog = true;
   let cursor: string | undefined;
   let legacy = false, updating = false, reviewing = false, busy = false, incomplete = false;
@@ -116,21 +127,36 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     if (!available() || busy) return;
     const names: string[] = [];
     const affected: string[] = [];
+    const uncertainty = new Set<MessageKey>(automatic?.unknown ?? []);
+    if (!automatic) uncertainty.add('reviewUnknownSite');
+    if (readingShares || cursor) uncertainty.add('reviewUnknownDestinations');
+    if (readingBlog) uncertainty.add('reviewUnknownBlogState');
+    if (!state) uncertainty.add('reviewUnknownProtection');
+    if (incomplete) uncertainty.add('reviewUnknownRecords');
+    const unknown = [...uncertainty].map(key => t(key)).join('、');
     for (const item of rows.values()) {
-      const enabled = !item.historyPaused && automatic && (item.kind === 'post' ? automatic.blog : automatic.shares.has(item.publicationId));
+      const configured = automatic ? (item.kind === 'post' ? automatic.blog : automatic.shares.has(item.publicationId)) : undefined;
+      const canBeUnverified = !automatic || uncertainty.has('reviewUnknownSite') || uncertainty.has('reviewUnknownOtherDevices') ||
+        uncertainty.has('reviewUnknownDestinations') || (item.kind === 'share' ? uncertainty.has('reviewUnknownShareSettings') :
+          uncertainty.has('reviewUnknownBlogDevice') || uncertainty.has('reviewUnknownBlogState'));
+      const enabled = item.historyPaused ? false : configured === true ? true : canBeUnverified ? undefined : configured;
       const label = labels.get(item.publicationId);
       if (label) label.textContent = [item.access, item.historyPaused ? t('historySharePaused') :
-        enabled === undefined ? '' : t(enabled ? state?.paused ? 'reviewNowPaused' : 'reviewAuto' : 'reviewFixed')].filter(Boolean).join(' · ');
+        enabled === undefined ? t('reviewUnknown') : t(enabled ? state?.paused ? 'reviewNowPaused' : 'reviewAuto' : 'reviewFixed')].filter(Boolean).join(' · ');
       if (enabled) names.push(item.name);
       if (enabled !== false) affected.push(item.publicationId);
     }
     // 自动目录也会收录尚未首发的文章。查询完成前不能误报为固定版本。
     if (automatic?.blog && !blogPaused && !names.includes(t('reviewPublic'))) names.push(t('reviewPublic'));
-    const uncertain = !automatic || readingShares || readingBlog || incomplete || !!cursor;
+    const uncertain = uncertainty.size > 0;
     const messageAfterResume = () => names.length ? t('reviewAutomatic', { names: names.join('、') }) : t('reviewFixed');
-    const message = state?.paused ? t('reviewPaused') :
-      !state || !automatic || readingShares || readingBlog ? t('reviewUnknown') : uncertain ? t('reviewRiskPartial') : messageAfterResume();
-    actions.indicator(message);
+    const checking = readingShares || readingBlog || automatic === undefined;
+    const message = state?.paused ? t('reviewPaused') : names.length && uncertain
+      ? t('reviewAutomaticPartial', { names: names.join('、'), reason: unknown })
+      : names.length ? messageAfterResume() : checking ? t('reviewAutoChecking')
+      : uncertain ? t('reviewUnknownWithReason', { reason: unknown }) : t('reviewFixed');
+    const indicator: IndicatorState = state?.paused ? 'paused' : names.length ? 'automatic' : checking ? 'checking' : uncertain ? 'unknown' : 'fixed';
+    actions.indicator(message, indicator);
     protection.classList.toggle('is-paused', !!state?.paused);
     protection.replaceChildren(element('span', '', message));
     if (state) {
@@ -155,7 +181,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
   async function changeProtection(previous: NonNullable<typeof state>) {
     busy = true;
     protection.replaceChildren(t('reviewRisk'));
-    actions.indicator(t('reviewRisk'));
+    actions.indicator(t('reviewAutoChecking'), 'checking');
     try {
       await site.protection(device, target.id, { paused: !previous.paused, version: previous.version });
       const verified = await site.protection(device, target.id);
@@ -282,7 +308,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     (directLink ? direct : containing).append(row);
   }
 
-  async function readShares(after?: string) {
+  async function readShares(after?: string, initial?: PromiseSettledResult<DestinationPage>) {
     const request = ++generation;
     readingShares = true;
     const current = () => available() && generation === request;
@@ -295,7 +321,8 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       legacy = false;
     }
     try {
-      const page = await site.destinations(device, target.id, after);
+      if (initial?.status === 'rejected') throw initial.reason;
+      const page = initial?.status === 'fulfilled' ? initial.value : await site.destinations(device, target.id, after);
       if (!current()) return;
       for (const item of page.shares) renderShare(item);
       cursor = page.next ?? undefined;
@@ -325,7 +352,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     containingStatus.textContent = containing.childElementCount || cursor ? '' : t('homeNoContaining');
   }
 
-  async function readBlog() {
+  async function readBlog(initial?: PromiseSettledResult<BlogState>) {
     const request = ++blogGeneration;
     readingBlog = true;
     blogPaused = false;
@@ -335,7 +362,8 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     setLabel(blogAction, t('publishBlogCurrent'));
     for (const [id, item] of rows) if (item.kind === 'post') rows.delete(id);
     try {
-      const post = await site.getPostState(device, target.id);
+      if (initial?.status === 'rejected') throw initial.reason;
+      const post = initial?.status === 'fulfilled' ? initial.value : await site.getPostState(device, target.id);
       if (!available() || request !== blogGeneration) return;
       blogStatus.textContent = t(!post ? 'homeBlogUnpublished' : post.readable ? 'homeBlogOnline' :
         post.status === 'withdrawn' ? 'recordStatusWithdrawn' : 'homeBlogUnknown');
@@ -375,11 +403,23 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     multi.disabled = true;
     incomplete = false;
     automatic = state = cursor = undefined;
-    protection.textContent = t('reviewUnknown');
-    await Promise.all([readShares(), readBlog(), site.protection(device, target.id).then(value => {
-      if (request === protectionGeneration) state = value;
-    }, () => { if (request === protectionGeneration) homeStatus.textContent = t('reviewRisk'); }),
-    actions.automatic().then(value => { if (request === protectionGeneration) automatic = value; }, () => {})]);
+    protection.textContent = t('reviewAutoChecking');
+    actions.indicator(t('reviewAutoChecking'), 'checking');
+    readingShares = readingBlog = true;
+    directStatus.textContent = t('readingShareLinks');
+    blogStatus.textContent = t('homeBlogLoading');
+    let inspection: AutomaticState;
+    try { inspection = await actions.automatic(); }
+    catch (reason) {
+      const failed = { status: 'rejected' as const, reason };
+      inspection = { shares: new Set(), blog: false, unknown: ['reviewUnknownSite'], protection: failed,
+        destinations: failed, blogState: failed };
+    }
+    if (!available() || request !== protectionGeneration) return;
+    automatic = inspection;
+    state = inspection.protection.status === 'fulfilled' ? inspection.protection.value : undefined;
+    if (!state) homeStatus.textContent = t('reviewRisk');
+    await Promise.all([readShares(undefined, inspection.destinations), readBlog(inspection.blogState)]);
     if (!available() || request !== protectionGeneration) return;
     risk();
     if (retry.length) {

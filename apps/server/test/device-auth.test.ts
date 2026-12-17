@@ -325,16 +325,16 @@ it('作者指定自动发布设备时递增发布版本，换设备才递增，�
     headers: { authorization: `Bearer ${deviceToken}` } })).json().data;
 
   // 新授权不会自动成为自动发布设备；指定后发布版本从 1 开始。
-  expect((await me(first.deviceToken)).autoPublish).toBe(false);
+  expect(await me(first.deviceToken)).toMatchObject({ autoPublish: false, autoPostDevice: null, otherAuthorizedDevices: true });
   expect((await designate(first.deviceId)).json().data).toEqual({ deviceId: first.deviceId, epoch: 1 });
-  expect(await me(first.deviceToken)).toMatchObject({ autoPublish: true, epoch: 1 });
+  expect(await me(first.deviceToken)).toMatchObject({ autoPublish: true, epoch: 1, autoPostDevice: 'current', otherAuthorizedDevices: true });
 
   // 重复指定同一台不算接管，不能让在途任务失效。
   expect((await designate(first.deviceId)).json().data).toEqual({ deviceId: first.deviceId, epoch: 1 });
 
   // 切换设备才递增，并清掉旧设备的标记。
   expect((await designate(second.deviceId)).json().data).toEqual({ deviceId: second.deviceId, epoch: 2 });
-  expect((await me(first.deviceToken)).autoPublish).toBe(false);
+  expect(await me(first.deviceToken)).toMatchObject({ autoPublish: false, epoch: 2, autoPostDevice: 'other', otherAuthorizedDevices: true });
   const list = (await app.inject({ url: '/api/devices', headers: { cookie } })).json().data as Array<{
     id: string; autoPublish: boolean }>;
   expect(list.find((entry) => entry.id === first.deviceId)?.autoPublish).toBe(false);
@@ -347,6 +347,7 @@ it('作者指定自动发布设备时递增发布版本，换设备才递增，�
   expect((await app.inject({ url: '/api/devices', headers: { cookie } })).json().data
     .find((entry: { id: string }) => entry.id === second.deviceId).autoPublish).toBe(false);
 
+  expect(await me(first.deviceToken)).toMatchObject({ autoPublish: false, autoPostDevice: null, otherAuthorizedDevices: false });
   // 未登录、跨站提交、未知或已撤销的设备都不能被指定。
   expect((await app.inject({ method: 'POST', url: `/api/devices/${first.deviceId}/auto-publish`,
     headers: { 'content-type': 'application/json' }, payload: {} })).statusCode).toBe(401);

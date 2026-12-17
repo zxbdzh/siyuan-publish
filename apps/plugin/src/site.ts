@@ -22,7 +22,7 @@ function isSiteOrigin(value: string): boolean {
     (url.protocol === 'https:' || (url.protocol === 'http:' && localHosts.includes(url.hostname)));
 }
 export type Device = { deviceId: string; deviceToken: string };
-export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number; protectionVersion?: number };
+export type DeviceState = { id: string; name: string; platform: string; autoPublish: boolean; epoch: number; protectionVersion?: number; autoPostDevice?: 'current' | 'other' | null; otherAuthorizedDevices?: boolean };
 export type PreviewEntry = { documentId: string; title: string; alias: string };
 export type BatchPreview = { epoch: number; firstPublish?: boolean; added: PreviewEntry[];
   modified: (PreviewEntry & { currentTitle: string; change?: 'title' | 'content' | 'address' | 'multiple' })[]; withdrawn: PreviewEntry[] };
@@ -189,16 +189,21 @@ export class PublishSite {
     }
   }
   async getDevice(device: Device): Promise<DeviceState> {
-    const { id, name, platform, autoPublish, epoch, protectionVersion } = await this.request('/api/device/me',
-      { headers: this.authorization(device) });
+    const { id, name, platform, autoPublish, epoch, protectionVersion, autoPostDevice, otherAuthorizedDevices } =
+      await this.request('/api/device/me', { headers: this.authorization(device) });
     if (id !== device.deviceId || typeof name !== 'string' || typeof platform !== 'string' ||
-      typeof autoPublish !== 'boolean' || !Number.isSafeInteger(epoch) || (epoch as number) < 0) {
+        typeof autoPublish !== 'boolean' || !Number.isSafeInteger(epoch) || (epoch as number) < 0 ||
+        (autoPostDevice !== undefined && autoPostDevice !== null && autoPostDevice !== 'current' && autoPostDevice !== 'other') ||
+        (autoPostDevice !== undefined && autoPublish !== (autoPostDevice === 'current')) ||
+        (otherAuthorizedDevices !== undefined && typeof otherAuthorizedDevices !== 'boolean')) {
       throw new SiteError('INVALID_RESPONSE');
     }
     if (protectionVersion !== undefined && (typeof protectionVersion !== 'number' ||
         !Number.isSafeInteger(protectionVersion) || protectionVersion < 0)) throw new SiteError('INVALID_RESPONSE');
     return { id: device.deviceId, name, platform, autoPublish, epoch: epoch as number,
-      ...(protectionVersion === undefined ? {} : { protectionVersion }) };
+      ...(protectionVersion === undefined ? {} : { protectionVersion }),
+      ...(autoPostDevice === undefined ? {} : { autoPostDevice }),
+      ...(otherAuthorizedDevices === undefined ? {} : { otherAuthorizedDevices }) };
   }
 
   async previewBatch(device: Device, { target, documents }: Pick<PublishManifest, 'target' | 'documents'>,

@@ -210,7 +210,10 @@ export function registerDeviceAuthRoutes(
     db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(Date.now(), result.device.id);
     // epoch 跟随设备接管递增，插件据此判断是否需要先展示差异并确认（D24）。
     const epoch = db.prepare('SELECT epoch FROM publish_state WHERE id = 1').pluck().get() as number | undefined;
-    return ok(request, { ...result.device, epoch: epoch ?? 0, protectionVersion: protectionVersion(db) });
+    const automatic = db.prepare('SELECT id FROM devices WHERE auto_publish = 1 AND revoked_at IS NULL').get() as { id: string } | undefined;
+    const otherAuthorizedDevices = !!db.prepare('SELECT 1 FROM devices WHERE id <> ? AND revoked_at IS NULL LIMIT 1').get(result.device.id);
+    return ok(request, { ...result.device, epoch: epoch ?? 0, protectionVersion: protectionVersion(db),
+      autoPostDevice: automatic ? automatic.id === result.device.id ? 'current' : 'other' : null, otherAuthorizedDevices });
   });
 
   // 只返回状态摘要。快照名、存储位置、错误详情和设备令牌都不属于发布设备可读信息。

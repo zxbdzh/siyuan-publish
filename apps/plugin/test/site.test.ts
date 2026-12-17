@@ -215,6 +215,14 @@ it('短码确认后才获得设备凭据，撤销后的请求提示重新绑定'
   expect(new Headers(transport.mock.calls[3]?.[1]?.headers).get('authorization')).toBe(`Bearer ${deviceToken}`);
   expect(transport.mock.calls.every(([, options]) => options?.credentials === 'omit' && options.redirect === 'error')).toBe(true);
 });
+it('读取站点报告的博客自动发布设备与其他已授权设备是否未核实', async () => {
+  const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: {
+    ...deviceState, autoPublish: false, autoPostDevice: 'other', otherAuthorizedDevices: true,
+  } }));
+  await expect(site.getDevice(device)).resolves.toMatchObject({ autoPublish: false,
+    autoPostDevice: 'other', otherAuthorizedDevices: true });
+});
+
 
 it('拒绝把设备授权引导到另一站点', async () => {
   const site = new PublishSite('https://share.example.test', async () => Response.json({ code: 0, data: {
@@ -236,6 +244,8 @@ it.each([true, false])('读取设备的自动发布状态 %s 与接管轮次', a
 it.each([
   { ...deviceState, id: 'another-device' }, { ...deviceState, name: null }, { ...deviceState, platform: 1 },
   { ...deviceState, autoPublish: 1 }, { ...deviceState, autoPublish: undefined },
+  { ...deviceState, autoPostDevice: 'other' }, { ...deviceState, autoPublish: false, autoPostDevice: 'current' },
+  { ...deviceState, autoPublish: false, autoPostDevice: 'invalid' }, { ...deviceState, otherAuthorizedDevices: 1 },
   { ...deviceState, epoch: '3' }, { ...deviceState, epoch: -1 }, { ...deviceState, epoch: 1.5 },
   { ...deviceState, epoch: Number.MAX_SAFE_INTEGER + 1 },
 ])('设备状态格式非法时拒绝响应 %#', async (data) => {

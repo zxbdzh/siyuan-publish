@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import SiyuanPublish from '../src/index.js';
 import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
 import type { DocTreeTarget } from '../src/blog-root.js';
+import type { DeviceState } from '../src/site.js';
 import { appendDynamicPreview } from '../src/dynamic-preview.js';
 import { autoSharesFile, autoShareStatusFile } from '../src/auto-share.js';
 
@@ -14,6 +15,7 @@ const host = vi.hoisted(() => {
     get textContent() { return this.text; }
     set textContent(value: string) { this.text = value; this.children.length = 0; }
     className = '';
+    title = '';
     value = '';
     hidden = false;
     disabled = false;
@@ -22,7 +24,7 @@ const host = vi.hoisted(() => {
     // 替身不渲染图标：真实 DOM 的按钮会插入 svg，这里只要调用不抛错。
     insertAdjacentHTML() {}
     after() {}
-    classList = { toggle() {} };
+    classList = { add() {}, toggle() {} };
     href = '';
     clicked = false;
     checked = false;
@@ -48,6 +50,7 @@ const host = vi.hoisted(() => {
   const dialogs: Dialog[] = [];
   const menuHandlers: Record<string, (event: unknown) => void> = {};
   let topBar: { callback: () => void } | undefined;
+  let topBarElement: Element | undefined;
   class Dialog {
     nodes = new Map(['[data-preview]', '[data-confirm]', '[data-cancel]'].map((key) => [key, new Element()]));
     element = new Element();
@@ -77,7 +80,7 @@ const host = vi.hoisted(() => {
   // 插件私有存储模拟内核与前端共用的 /data/storage/petal 目录。
   const petal = new Map<string, unknown>();
   class Plugin {
-    addTopBar(options: { callback: () => void }) { topBar = options; }
+    addTopBar(options: { callback: () => void }) { topBar = options; topBarElement = new Element(); return topBarElement; }
     addCommand() {}
     loadData(name: string) { return Promise.resolve(petal.get(name)); }
     saveData(name: string, data: unknown) { petal.set(name, data); return Promise.resolve(); }
@@ -85,7 +88,7 @@ const host = vi.hoisted(() => {
   }
   // 活动编辑器由各用例注入，首页要据此显示当前文档标题。
   let activeEditor: unknown;
-  return { Element, Dialog, Plugin, dialogs, menuHandlers, petal, getTopBar: () => topBar,
+  return { Element, Dialog, Plugin, dialogs, menuHandlers, petal, getTopBar: () => topBar, getTopBarElement: () => topBarElement,
     getActiveEditor: () => activeEditor, setActiveEditor: (value: unknown) => { activeEditor = value; },
     showMessage: vi.fn(), request: vi.fn<typeof fetch>(),
     frontend: vi.fn(() => 'desktop'),
@@ -139,7 +142,8 @@ const epochKey = `siyuan-publish:takeover-epoch:${device.deviceId}`;
 const sourceKey = `siyuan-publish:blog-published:https://share.example.test:${device.deviceId}:notebook:/${target.id}`;
 let onExport: (() => void) | undefined;
 const entry = { documentId: target.id, title: '<新标题>', alias: 'post' };
-let me = { ...device, id: device.deviceId, name: '思源设备', platform: 'desktop', autoPublish: true, epoch: 3 };
+let me: DeviceState = { id: device.deviceId, name: '思源设备', platform: 'desktop', autoPublish: true,
+  autoPostDevice: 'current', otherAuthorizedDevices: false, epoch: 3 };
 let preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
 let previewFails = false;
 let firstPublish: boolean | undefined = false;
@@ -160,10 +164,11 @@ const callsTo = (path: string) => host.request.mock.calls.filter(([url]) => Stri
 
 beforeEach(() => {
   vi.clearAllMocks();
+  host.request.mockReset();
   host.frontend.mockReturnValue('desktop');
   host.setActiveEditor(undefined);
   host.dialogs.length = 0;
-  me = { ...me, autoPublish: true, epoch: 3 };
+  me = { ...me, autoPublish: true, autoPostDevice: 'current', otherAuthorizedDevices: false, epoch: 3 };
   preview = { epoch: 3, added: [entry], modified: [{ ...entry, currentTitle: '旧标题' }], withdrawn: [entry] };
   previewFails = false;
   firstPublish = false;
@@ -200,6 +205,8 @@ beforeEach(() => {
   } });
   host.request.mockImplementation(async (url, options) => {
     if (String(url).endsWith('/api/device/me')) return Response.json({ code: 0, data: me });
+    if (String(url).includes('/api/device/protection/')) return Response.json({ code: 0, data: { documentId: target.id, version: 0, paused: false } });
+    if (String(url).includes('/api/device/destinations/')) return Response.json({ code: 0, data: { shares: documentShares, next: null, verifiedAt: 1 } });
     if (String(url).endsWith('/impact')) {
       if (!String(url).endsWith('011/impact')) return Response.json({ code: 'NOT_FOUND' }, { status: 404 });
       return Response.json({ code: 0, data: { count: 12, total: 2, others: [
@@ -249,6 +256,84 @@ beforeEach(() => {
 });
 
 afterEach(() => { plugin.onunload(); vi.unstubAllGlobals(); });
+
+it('博客未启用时仍标出本机课程分享的自动更新风险', async () => {
+  const publicationId = '00000000-0000-4000-8000-000000000021';
+  me = { ...me, autoPublish: false, autoPostDevice: null, otherAuthorizedDevices: false };
+  host.petal.set(autoSharesFile, [{ origin: 'https://share.example.test', deviceId: device.deviceId,
+    publicationId, documentId: target.id, notebookId: target.notebookId }]);
+  documentShares = [{ publicationId, revisionId: '00000000-0000-4000-8000-000000000022', rootDocumentId: target.id,
+    notebookId: target.notebookId, rootTitle: 'Power BI 课程', remark: '校外版',
+    shareUrl: `https://share.example.test/p/${'A'.repeat(22)}`, visibility: 'link', burnAfterRead: false,
+    historyPaused: false, position: 0, memberCount: 1, updatedAt: 1, memberUpdatedAt: null, latestFailure: null }];
+  host.setActiveEditor({ protyle: { block: { rootID: target.id }, notebookId: target.notebookId,
+    title: { getText: () => '笔记' } } });
+  host.menuHandlers['switch-protyle']!({});
+  await vi.waitFor(() => expect(host.getTopBarElement()?.dataset.protection).toBe('automatic'));
+  expect(host.getTopBarElement()?.title).toContain('校外版');
+});
+
+it('本机未设置博客时仍把其他授权设备标为未核实', async () => {
+  me = { ...me, autoPublish: false, autoPostDevice: null, otherAuthorizedDevices: true };
+  host.petal.set(autoSharesFile, []);
+  host.setActiveEditor({ protyle: { block: { rootID: target.id }, notebookId: target.notebookId,
+    title: { getText: () => '笔记' } } });
+  host.menuHandlers['switch-protyle']!({});
+  await vi.waitFor(() => expect(host.getTopBarElement()?.dataset.protection).toBe('unknown'));
+  expect(host.getTopBarElement()?.title).toContain('其他授权设备未核实');
+});
+
+it('顶栏与文档核对复用同一轮查询，切换笔记时迟到结果不串篇', async () => {
+  const publicationId = '00000000-0000-4000-8000-000000000021';
+  const otherId = '20261204120000-doc0002';
+  me = { ...me, autoPublish: false, autoPostDevice: null, otherAuthorizedDevices: false };
+  host.petal.set(autoSharesFile, [{ origin: 'https://share.example.test', deviceId: device.deviceId,
+    publicationId, documentId: target.id, notebookId: target.notebookId }]);
+  documentShares = [{ publicationId, revisionId: '00000000-0000-4000-8000-000000000022', rootDocumentId: target.id,
+    notebookId: target.notebookId, rootTitle: 'Power BI 课程', remark: '校外版', shareUrl: sharedUrl,
+    visibility: 'link', burnAfterRead: false, historyPaused: false, hasDirectory: false, position: 0, memberCount: 1,
+    updatedAt: 1, memberUpdatedAt: null, latestFailure: null }];
+  const release = new Map<string, () => void>();
+  const gates = new Map([target.id, otherId].map(id => [id, new Promise<void>(resolve => release.set(id, resolve))]));
+  const counts = new Map<string, number>();
+  const original = host.request.getMockImplementation()!;
+  host.request.mockImplementation(async (url, options) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.includes('/api/device/protection/')) {
+      return Response.json({ code: 0, data: { documentId: parsed.pathname.split('/').at(-1), version: 0, paused: false } });
+    }
+    if (parsed.pathname.includes('/api/device/destinations/')) {
+      const id = parsed.pathname.split('/').at(-1)!;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      await gates.get(id);
+      return Response.json({ code: 0, data: { shares: id === target.id ? documentShares : [], next: null, verifiedAt: 1 } });
+    }
+    return original(url, options);
+  });
+
+  const editor = (id: string) => ({ protyle: { block: { rootID: id }, notebookId: target.notebookId,
+    title: { getText: () => '笔记' } } });
+  host.setActiveEditor(editor(target.id));
+  host.menuHandlers['switch-protyle']!({});
+  await vi.waitFor(() => expect(counts.get(target.id)).toBe(1));
+  host.getTopBar()!.callback();
+  const home = host.dialogs.at(-1)!;
+  expect(home.options.title).toBe(zh_CN.publishHome);
+  expect(counts.get(target.id)).toBe(1);
+
+  host.setActiveEditor(editor(otherId));
+  host.menuHandlers['switch-protyle']!({});
+  await vi.waitFor(() => expect(counts.get(otherId)).toBe(1));
+  release.get(otherId)!();
+  await vi.waitFor(() => expect(host.getTopBarElement()?.title).toBe(zh_CN.reviewFixed));
+  release.get(target.id)!();
+  await vi.waitFor(() => expect(home.element.querySelector('[data-home-direct-status]')?.textContent)
+    .not.toBe(zh_CN.readingShareLinks));
+  await vi.waitFor(() => expect(home.element.querySelector('[data-home-blog-status]')?.textContent)
+    .toBe(zh_CN.homeBlogUnpublished));
+  expect(counts.get(target.id)).toBe(1);
+  expect(host.getTopBarElement()?.title).toBe(zh_CN.reviewFixed);
+});
 
 it('草稿菜单立即出现并在状态读取后更新', async () => {
   let resolveDraft!: (draft: boolean) => void;
@@ -642,7 +727,7 @@ it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博�
   await vi.waitFor(() => expect(plugin.blogBusy).toBe(false));
 
   // 已首发的手动设备依旧先看真实清单，期间不提交发布。
-  me.autoPublish = false;
+  Object.assign(me, { autoPublish: false, autoPostDevice: null });
   blog.click();
   const manualDialog = host.dialogs.at(-1)!;
   manualDialog.element.querySelector('[data-blog-confirm]').click();
@@ -718,7 +803,7 @@ it.each(['cancel', 'close', 'unload'])('%s 结束确认时不上传、不记录�
 
 it.each(['same-epoch', 'manual-device'])('%s 时已发布的目录也先确认清单', async (mode) => {
   if (mode === 'same-epoch') storage.set(epochKey, '3');
-  else me.autoPublish = false;
+  else Object.assign(me, { autoPublish: false, autoPostDevice: null });
   const publishing = plugin.publishTree(target);
   await vi.waitFor(() => expect(host.dialogs).toHaveLength(1));
   expect(callsTo('/api/publish/jobs')).toHaveLength(0);
@@ -729,7 +814,7 @@ it.each(['same-epoch', 'manual-device'])('%s 时已发布的目录也先确认�
 });
 
 it('手动设备首发列出发布项和跳过原因，取消后重试才上传同一清单', async () => {
-  me.autoPublish = false;
+  Object.assign(me, { autoPublish: false, autoPostDevice: null });
   firstPublish = true;
   preview = { epoch: 3, added: [entry], modified: [], withdrawn: [] };
   scannedDrafts = [
@@ -763,7 +848,7 @@ it('手动设备首发列出发布项和跳过原因，取消后重试才上传�
 });
 
 it('站点恢复到首发前时，本地有成功记录也必须确认', async () => {
-  me.autoPublish = false;
+  Object.assign(me, { autoPublish: false, autoPostDevice: null });
   storage.set(sourceKey, '1');
   firstPublish = true;
   preview = { epoch: 3, added: [entry], modified: [], withdrawn: [] };
@@ -775,7 +860,7 @@ it('站点恢复到首发前时，本地有成功记录也必须确认', async (
 });
 
 it.each([false, true])('旧站未返回首发状态时按本机记录处理：%s', async (knownPublished) => {
-  me.autoPublish = false;
+  Object.assign(me, { autoPublish: false, autoPostDevice: null });
   firstPublish = undefined;
   if (knownPublished) storage.set(sourceKey, '1');
   const publishing = plugin.publishTree(target);
@@ -786,11 +871,11 @@ it.each([false, true])('旧站未返回首发状态时按本机记录处理：%s
 });
 
 it('导出期间接管的设备按新轮次显示差异，取消后不上载', async () => {
-  me.autoPublish = false;
+  Object.assign(me, { autoPublish: false, autoPostDevice: null });
   storage.set(sourceKey, '1');
   storage.set(epochKey, '3');
   onExport = () => {
-    me = { ...me, autoPublish: true, epoch: 4 };
+    me = { ...me, autoPublish: true, autoPostDevice: 'current', otherAuthorizedDevices: false, epoch: 4 };
     preview.epoch = 4;
   };
   const publishing = plugin.publishTree(target);
@@ -802,7 +887,7 @@ it('导出期间接管的设备按新轮次显示差异，取消后不上载', a
 });
 
 it.each([true, false, undefined])('发布提示按成功结果的正文标记计数：%s', async (hasBody) => {
-  me.autoPublish = false;
+  Object.assign(me, { autoPublish: false, autoPostDevice: null });
   publishedPosts = [{ ...entry, url: '/blog/post', hasBody }];
   const publishing = plugin.publishTree(target);
   await vi.waitFor(() => expect(host.dialogs).toHaveLength(1));

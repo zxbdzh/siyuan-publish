@@ -9,7 +9,7 @@ import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources,
 import { DeviceSession } from './session.js';
 import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
-import { documentHomeMarkup, loadDocumentHome } from './document-home.js';
+import { documentHomeMarkup, loadDocumentHome, type AutomaticState, type IndicatorState } from './document-home.js';
 import { renderTasks, showSharePreview } from './review-panel.js';
 import { manage, pager, showInbox, showSiteSummary, showStatistics, type Inbox } from './management.js';
 import { showTopics } from './topics.js';
@@ -244,48 +244,128 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 export default class SiyuanPublish extends Plugin {
   private topBar: HTMLElement | undefined;
   private indicatorRequest = 0;
+  private readonly automaticInspections = new WeakMap<Device, Map<string, Promise<AutomaticState>>>();
 
-  private indicate(documentId: string, message: string) {
+  private indicate(documentId: string, message: string, state: IndicatorState) {
     if (!this.topBar || getActiveEditor()?.protyle.block.rootID !== documentId) return;
     this.topBar.setAttribute('aria-label', this.t(labelKey) + ' · ' + message);
-    this.topBar.dataset.protection = message === this.t('reviewPaused') ? 'paused' :
-      message === this.t('reviewFixed') ? 'fixed' : 'check';
+    this.topBar.title = message;
+    this.topBar.dataset.protection = state;
   }
 
-  private async automaticFor(target: DocumentTarget, site: PublishSite, device: Device) {
-    const info = await site.getDevice(device);
-    // 别的设备的配置没有回报时保持未知，不能把本机空清单当作全站关闭。
-    if (!info.autoPublish) return;
-    const [stored, roots, source] = await Promise.all([this.loadData(autoSharesFile), this.loadData(autoRootsFile),
-      resolvePublishRoot({ kind: 'doc', id: target.id, notebookId: target.notebookId }, this.transport)]);
-    if (!Array.isArray(stored) || !Array.isArray(roots)) return;
-    const shares = new Set(readAutoShares(stored, site.origin, device.deviceId).filter(entry => autoShareFlags(entry).body)
-      .map(entry => entry.publicationId));
-    const blog = roots.some(entry => entry?.origin === site.origin && entry.deviceId === device.deviceId &&
-      entry.notebookId === target.notebookId && (entry.path === '/' || source.path === entry.path ||
-        source.path.startsWith(entry.path + '/')));
-    return { shares, blog };
+  private clearIndicator() {
+    if (!this.topBar) return;
+    this.topBar.setAttribute('aria-label', this.t(labelKey));
+    this.topBar.title = this.t(labelKey);
+    this.topBar.dataset.protection = 'fixed';
+  }
+
+  private automaticFor(target: DocumentTarget, site: PublishSite, device: Device): Promise<AutomaticState> {
+    const key = `${site.origin}\0${target.notebookId}\0${target.id}`;
+    const cache = this.automaticInspections.get(device) ?? new Map<string, Promise<AutomaticState>>();
+    this.automaticInspections.set(device, cache);
+    const pending = cache.get(key);
+    if (pending) return pending;
+    const request = this.readAutomaticFor(target, site, device);
+    cache.set(key, request);
+    void request.then(() => { if (cache.get(key) === request) cache.delete(key); },
+      () => { if (cache.get(key) === request) cache.delete(key); });
+    return request;
+  }
+
+  private async readAutomaticFor(target: DocumentTarget, site: PublishSite, device: Device): Promise<AutomaticState> {
+    const unknown = new Set<MessageKey>();
+    const [deviceResult, storedResult, protection, destinations] = await Promise.allSettled([
+      site.getDevice(device), this.loadData(autoSharesFile), site.protection(device, target.id), site.destinations(device, target.id),
+    ]);
+    const shares = new Set<string>();
+    if (storedResult.status === 'fulfilled' && Array.isArray(storedResult.value)) {
+      readAutoShares(storedResult.value, site.origin, device.deviceId).filter(entry => autoShareFlags(entry).body)
+        .forEach(entry => shares.add(entry.publicationId));
+    } else unknown.add('reviewUnknownShareSettings');
+    if (protection.status === 'rejected') unknown.add('reviewUnknownProtection');
+    if (destinations.status === 'rejected') unknown.add('reviewUnknownDestinations');
+
+    let blog = false;
+    let blogState: AutomaticState['blogState'];
+    if (deviceResult.status === 'rejected') {
+      unknown.add('reviewUnknownSite');
+      unknown.add('reviewUnknownBlogDevice');
+    } else {
+      const info = deviceResult.value;
+      if (info.otherAuthorizedDevices !== false) unknown.add('reviewUnknownOtherDevices');
+      // 分享配置按设备独立；博客则必须是站点指定设备，不能拿当前设备资格代替全站状态。
+      const postDevice = info.autoPublish ? 'current' : info.autoPostDevice;
+      if (postDevice === 'current') {
+        try {
+          const [roots, source] = await Promise.all([this.loadData(autoRootsFile),
+            resolvePublishRoot({ kind: 'doc', id: target.id, notebookId: target.notebookId }, this.transport)]);
+          if (!Array.isArray(roots)) throw new SiteError('INVALID_RESPONSE');
+          blog = roots.some(entry => entry?.origin === site.origin && entry.deviceId === device.deviceId &&
+            entry.notebookId === target.notebookId && (entry.path === '/' || source.path === entry.path ||
+              source.path.startsWith(entry.path + '/')));
+        } catch { unknown.add('reviewUnknownBlogDevice'); }
+      } else if (postDevice !== null) unknown.add('reviewUnknownBlogDevice');
+    }
+    if (blog) {
+      [blogState] = await Promise.allSettled([site.getPostState(device, target.id)]);
+      if (blogState.status === 'rejected') unknown.add('reviewUnknownBlogState');
+    }
+    return { shares, blog, unknown: [...unknown], protection, destinations, ...(blogState && { blogState }) };
   }
 
   private readonly refreshIndicator = async () => {
     const request = ++this.indicatorRequest;
     const target = documentTarget(getActiveEditor()?.protyle, this.t('currentDocument'));
     const { device, origin } = this.session.current;
+    this.clearIndicator();
     if (!target || !device || !origin || !this.topBar) return;
     const site = new PublishSite(origin, this.transport);
-    this.indicate(target.id, this.t('reviewUnknown'));
-    try {
-      const state = await site.protection(device, target.id);
-      if (request !== this.indicatorRequest) return;
-      if (state.paused) { this.indicate(target.id, this.t('reviewPaused')); return; }
-      const auto = await this.automaticFor(target, site, device);
-      if (!auto || request !== this.indicatorRequest) return;
-      const [page, post] = await Promise.all([site.destinations(device, target.id), auto.blog && site.getPostState(device, target.id)]);
-      const names = page.shares.filter(item => !item.historyPaused && auto.shares.has(item.publicationId)).map(item => item.remark || item.rootTitle);
-      if (post !== false && !post?.blogPaused && !post?.autoUpdatePaused) names.push(this.t('reviewPublic'));
-      if (request === this.indicatorRequest) this.indicate(target.id, page.next ? this.t('reviewRiskPartial') :
-        names.length ? this.t('reviewAutomatic', { names: names.join('、') }) : this.t('reviewFixed'));
-    } catch { /* 离线或旧站不把上篇文档的自动配置留给当前文档。 */ }
+    this.indicate(target.id, this.t('reviewAutoChecking'), 'checking');
+    let automatic: AutomaticState | undefined;
+    const uncertainty = new Set<MessageKey>();
+    try { automatic = await this.automaticFor(target, site, device); }
+    catch { uncertainty.add('reviewUnknownSite'); }
+    if (request !== this.indicatorRequest) return;
+    automatic?.unknown.forEach(reason => uncertainty.add(reason));
+    if (automatic?.protection.status === 'fulfilled' && automatic.protection.value.paused) {
+      this.indicate(target.id, this.t('reviewPaused'), 'paused');
+      return;
+    }
+
+    const names: string[] = [];
+    if (automatic?.destinations.status === 'fulfilled') {
+      const page = automatic.destinations.value;
+      names.push(...page.shares.filter(item => !item.historyPaused && automatic.shares.has(item.publicationId))
+        .map(item => item.remark || item.rootTitle));
+      const visible = new Set(page.shares.map(item => item.publicationId));
+      if (page.next && [...automatic.shares].some(id => !visible.has(id))) {
+        names.push(this.t('reviewConfiguredShare'));
+        uncertainty.add('reviewUnknownDestinations');
+      }
+    } else {
+      uncertainty.add('reviewUnknownDestinations');
+      if (automatic?.shares.size) names.push(this.t('reviewConfiguredShare'));
+    }
+    if (automatic?.blog) {
+      if (automatic.blogState?.status === 'fulfilled') {
+        const post = automatic.blogState.value;
+        if (!post?.blogPaused && !post?.autoUpdatePaused) names.push(this.t('reviewPublic'));
+      } else {
+        names.push(this.t('reviewPublic'));
+        uncertainty.add('reviewUnknownBlogState');
+      }
+    }
+    if (request !== this.indicatorRequest) return;
+    if (!automatic || automatic.protection.status === 'rejected') uncertainty.add('reviewUnknownProtection');
+    const uniqueNames = [...new Set(names)];
+    const reason = [...uncertainty].map(key => this.t(key)).join('、');
+    const state: IndicatorState = uniqueNames.length ? 'automatic' : uncertainty.size ? 'unknown' : 'fixed';
+    const message = uniqueNames.length && uncertainty.size
+      ? this.t('reviewAutomaticPartial', { names: uniqueNames.join('、'), reason })
+      : uniqueNames.length ? this.t('reviewAutomatic', { names: uniqueNames.join('、') })
+        : uncertainty.size ? this.t('reviewUnknownWithReason', { reason }) : this.t('reviewFixed');
+    this.indicate(target.id, message, state);
   };
   private dialog: Dialog | undefined;
   private takeoverDialog: Dialog | undefined;
@@ -317,8 +397,15 @@ export default class SiyuanPublish extends Plugin {
     this.topBar = this.addTopBar({ id: 'siyuan-publish', title: this.t(labelKey), icon: 'iconPublish',
       callback: () => this.openForCurrentDocument(), position: 'right' });
     this.topBar?.classList.add('syp-top-publish');
+    const stateIcon = document.createElement('span');
+    stateIcon.className = 'syp-top-publish-state';
+    stateIcon.setAttribute('aria-hidden', 'true');
+    stateIcon.innerHTML = `<svg data-state="automatic" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 7.6A7 7 0 0 1 18.4 7L20 12M4 12l1.6 4.4A7 7 0 0 0 18.4 16"/></svg><svg data-state="unknown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.2 1.8c-1.1.9-1.8 1.2-1.8 2.7M12 17.5h.01"/></svg>`;
+    this.topBar?.append(stateIcon);
+    this.clearIndicator();
     this.eventBus.on('switch-protyle', this.refreshIndicator);
     this.eventBus.on('loaded-protyle-static', this.refreshIndicator);
+    void this.refreshIndicator();
     // 顶栏和命令面板都带入当前文档，设置面板从首页另行进入。
     // 显式使用当前语言的命令名称，让宿主菜单与命令面板共用同一份文案。
     this.addCommand({ langKey: labelKey, langText: this.t(labelKey), callback: (context) => {
@@ -572,7 +659,7 @@ export default class SiyuanPublish extends Plugin {
     const background = this.loadData(autoShareStatusFile).catch(() => undefined);
     loadDocumentHome(root, target, site, device, (key, params) => this.t(key, params), {
       transport: this.transport, retry, signal: lifecycle.signal, copy: url => void this.copyRecordLink(url),
-      indicator: message => { this.indicatorRequest++; this.indicate(target.id, message); },
+      indicator: (message, state) => { this.indicatorRequest++; this.indicate(target.id, message, state); },
       automatic: () => this.automaticFor(target, site, device),
       alive, manage: (share) => this.switchDialog(() => this.open({ id: share.rootDocumentId,
         notebookId: share.notebookId, title: share.rootTitle }, share.shareUrl, 'manage', share)),
