@@ -42,9 +42,10 @@ it('三条自动分享在空同步时不查成员，保存、待确认、失败�
     members: [{ documentId: rootId, title: '目录', treePath: `/${rootId}`, position: 0 }],
     workflow: { enabled: false, scope: 'tree', rootPath: null, enabledAt: null, version: 1, excludedIds: [], baselineIds: [] },
   })));
+  let binding = JSON.stringify({ ...identity, deviceToken: 'x'.repeat(43) });
   vi.stubGlobal('siyuan', {
     plugin: { lifecycle }, client: { socket: async (path: string) => path.startsWith('/ws?') ? stream : socket() },
-    secrets: { resolve: () => JSON.stringify({ ...identity, deviceToken: 'x'.repeat(43) }) },
+    secrets: { resolve: () => binding },
     storage: { get: async (path: string) => ({ json: async () => files.get(path) }),
       put: async (path: string, value: string) => { files.set(path, JSON.parse(value)); } },
   });
@@ -73,6 +74,12 @@ it('三条自动分享在空同步时不查成员，保存、待确认、失败�
     expect(files.get(autoShareStatusFile)).toMatchObject({ documents: [failedDoc] });
     expect((files.get(autoShareStatusFile) as { failures: unknown }).failures).toEqual({
       [publicationId]: 'BASE_CONFLICT', [entries[2]!.publicationId]: 'INVALID_RESPONSE' });
+    // 失败还在就要继续核对，但不能只更新时间戳，让思源反复同步这一个文件。
+    const unchanged = files.get(autoShareStatusFile);
+    query.mockClear();
+    await finishSync();
+    expect(query).toHaveBeenCalled();
+    expect(files.get(autoShareStatusFile)).toBe(unchanged);
 
     files.set(autoShareStatusFile, { ...identity, pending: [{ publicationId, documentId: id, code: 'MANUAL_INCLUDE_REQUIRED' }] });
     query.mockClear();
@@ -94,6 +101,15 @@ it('三条自动分享在空同步时不查成员，保存、待确认、失败�
     await vi.advanceTimersByTimeAsync(6 * 60 * 60_000 - Date.now());
     await finishSync();
     expect(query).toHaveBeenCalledTimes(3);
+
+    for (const [value, expected] of [['', { noSecret: true }], ['invalid', { broken: true }]] as const) {
+      binding = value;
+      await finishSync();
+      const status = files.get(autoShareStatusFile);
+      expect(status).toMatchObject(expected);
+      await finishSync();
+      expect(files.get(autoShareStatusFile)).toBe(status);
+    }
   } finally {
     lifecycle.onunload();
     vi.unstubAllGlobals();

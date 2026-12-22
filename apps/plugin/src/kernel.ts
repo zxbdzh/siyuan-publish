@@ -127,17 +127,17 @@ siyuan.plugin.lifecycle.onrunning = () => {
     if (!work.documentIds.length && !work.creations.length && !work.reconcile) return;
     const stored = await siyuan.storage.get(autoSharesFile).then((file) => file.json(), () => []);
     if (!Array.isArray(stored) || !stored.length) return;
+    const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined);
+    const reportShare = async (status: object) => {
+      // 状态文件也参与思源云同步。只刷新时间戳会让同步结束后的核对再次制造变更。
+      if (previous && typeof previous === 'object' &&
+          JSON.stringify({ ...previous, at: undefined }) === JSON.stringify(status)) return;
+      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ ...status, at: Date.now() })).catch(() => undefined);
+    };
     const value = siyuan.secrets.resolve(secret);
-    if (!value || value === secret) {
-      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ noSecret: true, at: Date.now() })).catch(() => undefined);
-      return;
-    }
+    if (!value || value === secret) return reportShare({ noSecret: true });
     const config = readSecretConfig(value);
-    if (!config) {
-      // 密钥内容损坏时无法确认属于哪台设备；写明确状态，前端按未配置处理。
-      await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ broken: true, at: Date.now() })).catch(() => undefined);
-      return;
-    }
+    if (!config) return reportShare({ broken: true });
     const { origin, deviceId, deviceToken } = config;
     const entries = readAutoShares(stored, origin, deviceId);
     if (!entries.length) return;
@@ -145,7 +145,6 @@ siyuan.plugin.lifecycle.onrunning = () => {
     const site = new PublishSite(origin, transport);
     if (site.origin !== origin) return;
     // 只继承当前站点+设备的状态；旧格式或别的设备不能让本机显示“已就绪”。
-    const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined);
     const prior = readShareStatus(previous, { origin, deviceId });
     // 只省去已知没有待办的空同步。状态未知仍查站点，跳过时也不刷新上次成功时间。
     if (work.syncOnly && prior.kind === 'ready' && !prior.pending.length &&
@@ -192,7 +191,7 @@ siyuan.plugin.lifecycle.onrunning = () => {
           if (result.documentId) {
             shareDocuments = [...shareDocuments.filter((item) =>
               !(item.publicationId === publicationId && item.documentId === result.documentId)),
-              { publicationId, documentId: result.documentId, code }];
+              { publicationId, code, documentId: result.documentId }];
           }
         } else if (result.kind === 'pending-cleared') {
           // 范围/排除/成员关系变化后，旧提示不再成立。
@@ -216,8 +215,7 @@ siyuan.plugin.lifecycle.onrunning = () => {
         const failures = Object.fromEntries(Object.entries(shareFailures).filter(([id]) => active.has(id)));
         const documents = shareDocuments.filter((item) => active.has(item.publicationId));
         const pending = sharePending.filter((item) => active.get(item.publicationId)?.follow === true);
-        await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ origin, deviceId, failures, documents, pending,
-          at: Date.now() })).catch(() => undefined);
+        await reportShare({ origin, deviceId, failures, documents, pending });
       }
     }
   });
