@@ -76,10 +76,15 @@ it('三条自动分享在空同步时不查成员，保存、待确认、失败�
       [publicationId]: 'BASE_CONFLICT', [entries[2]!.publicationId]: 'INVALID_RESPONSE' });
     // 失败还在就要继续核对，但不能只更新时间戳，让思源反复同步这一个文件。
     const unchanged = files.get(autoShareStatusFile);
+    // 内核读取 JSON 不保证对象字段顺序；与磁盘内容等价时也不能回写。
+    const reordered = JSON.parse(JSON.stringify(unchanged), (_, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).reverse()) : value);
+    files.set(autoShareStatusFile, reordered);
     query.mockClear();
     await finishSync();
     expect(query).toHaveBeenCalled();
-    expect(files.get(autoShareStatusFile)).toBe(unchanged);
+    expect(files.get(autoShareStatusFile)).toBe(reordered);
 
     files.set(autoShareStatusFile, { ...identity, pending: [{ publicationId, documentId: id, code: 'MANUAL_INCLUDE_REQUIRED' }] });
     query.mockClear();

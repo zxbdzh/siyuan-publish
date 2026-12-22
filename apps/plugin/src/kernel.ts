@@ -130,8 +130,13 @@ siyuan.plugin.lifecycle.onrunning = () => {
     const previous = await siyuan.storage.get(autoShareStatusFile).then((file) => file.json(), () => undefined);
     const reportShare = async (status: object) => {
       // 状态文件也参与思源云同步。只刷新时间戳会让同步结束后的核对再次制造变更。
-      if (previous && typeof previous === 'object' &&
-          JSON.stringify({ ...previous, at: undefined }) === JSON.stringify(status)) return;
+      // 内核读回的对象键序可能变化，包含按链接 ID 索引的 failures；数组顺序仍有意义。
+      const snapshot = (data: object) => JSON.stringify(data, (key, value) => {
+        if (key === 'at') return undefined;
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+        return Object.fromEntries(Object.keys(value).sort().map((name) => [name, value[name]]));
+      });
+      if (previous && typeof previous === 'object' && snapshot(previous) === snapshot(status)) return;
       await siyuan.storage.put(autoShareStatusFile, JSON.stringify({ ...status, at: Date.now() })).catch(() => undefined);
     };
     const value = siyuan.secrets.resolve(secret);
