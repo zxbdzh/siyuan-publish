@@ -106,6 +106,6 @@ pnpm --filter @siyuan-publish/server import-static --siyuan "D:/software/SiYuan"
 
 ## 许可证
 
-本仓库原创代码采用 [MIT 许可证](./LICENSE)。第三方依赖保留各自的许可证，见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
+本仓库原创代码采用 [MITNC-1.0 许可证](./LICENSE)。第三方依赖保留各自的许可证，见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
 
-服务端的 Neo / Neo-Plus 阅读样式快照采用 GPL-3.0，完整许可与来源说明随素材保留；Git 历史及 `v0.0.1` 标签中的同一快照也遵循该许可，不受根 MIT 许可证覆盖。插件安装包不包含这部分服务端素材。
+服务端的 Neo / Neo-Plus 阅读样式快照采用 GPL-3.0，完整许可与来源说明随素材保留；Git 历史及 `v0.0.1` 标签中的同一快照也遵循该许可，不受根 MITNC-1.0 许可证覆盖。插件安装包不包含这部分服务端素材。
