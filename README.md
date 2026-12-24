@@ -1,20 +1,18 @@
 # 思源发布站
 
-从思源把一篇笔记发给指定读者、整理成多篇资料集，或发布到个人博客。`0.3.2` 是插件修复版，站点仍用 `0.3.1`，无需重建。**先升级站点并检查原链接，再更新插件。** 详见[升级与回滚](./docs/deployment.md#7-升级与回滚)。
+[![GitHub release](https://img.shields.io/github/v/release/zxbdzh/siyuan-publish?color=3465A4)](https://github.com/zxbdzh/siyuan-publish/releases/latest) [![MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-3465A4)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/zxbdzh/siyuan-publish?color=3465A4)](https://github.com/zxbdzh/siyuan-publish/stargazers)
 
-[查看 0.3.2 更新说明](./docs/release-0.3.2.md)：修复后台在分享状态未变时反复触发云同步。[0.3.1 更新说明](./docs/release-0.3.1.md)记录更新本篇的简化流程、顶栏自动更新提示和无效查询的去除；[0.2.0 验收记录](./docs/verification-0.2.0-rc1.md)保留原地址核对、18 个场景与性能对照。
+[部署站点](#部署) · [下载插件](https://github.com/zxbdzh/siyuan-publish/releases/latest) · [使用指南](./apps/plugin/README_zh_CN.md) · [常见问题](#常见问题)
 
-## 设计资料
+从思源把一篇笔记发给指定读者、整理成多篇资料集，或发布到个人博客。
 
-- [需求访谈](./requirements.md)：记录已确认的产品决定与待讨论边界。
-- [领域术语表](./GLOSSARY.md)：统一产品领域用语。
-- [三端升级设计](./docs/superpowers/specs/2026-12-13-publish-upgrade-design.md)和[工程与验收说明](./docs/superpowers/specs/2026-12-13-publish-upgrade-acceptance.md)记录插件、Share 和 Blog 的目标体验与验收方法。
-- [同步事件调研](./sync-hook-research.md)：记录思源官方同步事件的源码核查及实测边界。
-- [完整设计](./DESIGN.md)：架构、数据模型、发布流程、接口、失败场景与验收清单（已批准）。
-- [实现计划](./PLAN.md)：M0—M5 里程碑、任务拆分、测试策略与交付顺序（已批准）。
-- [隔离验证报告](./verification-report.md)：HTML 导出产物、Neo 主题、公式与中文检索的实测结论。
+| 想把笔记给谁看？ | 从这里开始 |
+| --- | --- |
+| 发一篇给指定读者 | 打开「发布当前文档」，检查访问范围和读者预览 |
+| 把多篇资料一起分享 | 逐篇核对入选文档，留意是否包含博客草稿 |
+| 维护一个公开博客 | 在文档树右键发布博客目录，后续只更新新增和修改的文章 |
 
-代码位于 `apps/server`（发布服务）和 `apps/plugin`（思源插件），共享协议在 `packages/shared`。
+**版本搭配**　`0.3.2` 是插件修复版，站点仍用 `0.3.1`，无需重建。**若站点仍早于 0.3.1，先升级站点并检查原链接，再更新插件。** 详见[升级与回滚](./docs/deployment.md#7-升级与回滚)。
 
 ## 部署
 
@@ -26,6 +24,8 @@
 - 备份、隔离恢复、升级与回滚步骤均在手册中。
 
 ## 插件
+
+已有站点？从 [GitHub Releases](https://github.com/zxbdzh/siyuan-publish/releases/latest) 获取插件 `package.zip`。这是思源插件，不是站点镜像。每台设备需单独授权。
 
 - 在笔记中打开「发布当前文档」，查看已有链接、访问范围和自动更新状态。新建分享可逐篇查看读者预览。分享范围可能包含博客草稿。
 - 内部稿只给团队时，先暂停本篇自动更新，等站点确认后再保存。在「更新多处」只勾团队版并预览。漏选某处不会关闭那里的自动更新。
@@ -44,7 +44,52 @@ pnpm plugin:install -- --workspace "F:/SiYuan-note" --kernel http://127.0.0.1:68
 
 脚本会构建插件、复制到工作区 `data/plugins/siyuan-publish` 并通过内核 API 启用；`--site` 是首次打开时预填的发布站地址。需要思源已开启「集市 → 信任」，每台设备仍要在插件里获取短码并授权。加 `--no-build` 可跳过构建，直接复制现有 `dist`。
 
+## 常见问题
+
+<details>
+<summary>更新插件需要重新部署站点吗？</summary>
+
+站点已经是 0.3.1 时，只升级插件到 0.3.2，不用重建站点。更早版本请先按[升级与回滚](./docs/deployment.md#7-升级与回滚)核对原链接。
+
+</details>
+
+<details>
+<summary>关窗或断网时，怎么知道发布成功了没有？</summary>
+
+打开「发布中心 → 待处理」查原任务，再从「已发布」按原地址核对。只处理未成功的去向，不要重发整批。
+
+</details>
+
+<details>
+<summary>为什么手机改了笔记，读者看到的还是旧版？</summary>
+
+手机支持手动发布，后台自动发布由桌面端负责。检查本篇自动更新状态、目标站点和待处理任务。
+
+</details>
+
+## 反馈与贡献
+
+[反馈问题](https://github.com/zxbdzh/siyuan-publish/issues/new?template=bug_report.yml) · [提出建议](https://github.com/zxbdzh/siyuan-publish/issues/new?template=feature_request.yml) · [贡献指南](CONTRIBUTING.md)
+
+请用虚构笔记复现，注明是插件、分享页还是博客。不要贴发布密钥、授权短码、Setup 令牌或私密链接。
+
+## 设计资料
+
+- [需求访谈](./requirements.md)：记录已确认的产品决定与待讨论边界。
+- [领域术语表](./GLOSSARY.md)：统一产品领域用语。
+- [三端升级设计](./docs/superpowers/specs/2026-12-13-publish-upgrade-design.md)和[工程与验收说明](./docs/superpowers/specs/2026-12-13-publish-upgrade-acceptance.md)记录插件、Share 和 Blog 的目标体验与验收方法。
+- [同步事件调研](./sync-hook-research.md)：记录思源官方同步事件的源码核查及实测边界。
+- [完整设计](./DESIGN.md)：架构、数据模型、发布流程、接口、失败场景与验收清单（已批准）。
+- [实现计划](./PLAN.md)：M0—M5 里程碑、任务拆分、测试策略与交付顺序（已批准）。
+- [隔离验证报告](./verification-report.md)：HTML 导出产物、Neo 主题、公式与中文检索的实测结论。
+
+代码位于 `apps/server`（发布服务）和 `apps/plugin`（思源插件），共享协议在 `packages/shared`。
+
+[查看 0.3.2 更新说明](./docs/release-0.3.2.md)：修复后台在分享状态未变时反复触发云同步。[0.3.1 更新说明](./docs/release-0.3.1.md)记录更新本篇的简化流程、顶栏自动更新提示和无效查询的去除；[0.2.0 验收记录](./docs/verification-0.2.0-rc1.md)保留原地址核对、18 个场景与性能对照。
+
 ## 开发
+
+需要 Node.js 24.7.0 或更高版本和 [package.json](package.json) 指定的 pnpm。
 
 ```bash
 pnpm install

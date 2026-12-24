@@ -1,0 +1,27 @@
+name: "反馈问题 / Bug"
+description: "报告 思源发布站 的异常行为 / Report unexpected behavior"
+body:
+  - type: markdown
+    attributes:
+      value: "公开内容 / Public · 不要贴笔记正文、访问链接、授权码、令牌或服务配置。"
+  - type: input
+    id: environment
+    attributes:
+      label: "版本与环境 / Environment"
+      description: "思源、插件、站点版本及设备类型"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: "复现步骤 / Steps to reproduce"
+      description: "用虚构笔记复现，注明分享或博客、手动或自动更新、读者视角看到的内容。"
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: "预期和实际结果 / Expected vs. actual"
+      description: "哪一步开始不同？如有报错，只摘录脱敏后的关键一行。 / Where did it diverge? Quote only a redacted error line."
+    validations:
+      required: true
