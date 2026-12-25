@@ -42,6 +42,14 @@ const host = vi.hoisted(() => {
     querySelectorAll(selector: string) { return this.all.get(selector) ?? []; }
     setAll(selector: string, items: Element[]) { this.all.set(selector, items); }
     append(...children: Element[]) { this.children.push(...children); }
+    // 分享首屏会在“更多”前插入核对按钮，替身必须实际维护子节点顺序。
+    insertBefore(child: Element, reference: Element | null) {
+      if (reference !== null && !this.children.includes(reference)) throw new Error('Reference node is not a child');
+      if (child === reference) return child;
+      this.children = this.children.filter(node => node !== child);
+      this.children.splice(reference === null ? this.children.length : this.children.indexOf(reference), 0, child);
+      return child;
+    }
     replaceChildren(...children: Element[]) { this.children = children; }
     prepend(...children: Element[]) { this.children.unshift(...children); }
     select() {}
@@ -291,7 +299,7 @@ it('顶栏与文档核对复用同一轮查询，切换笔记时迟到结果不�
     publicationId, documentId: target.id, notebookId: target.notebookId }]);
   documentShares = [{ publicationId, revisionId: '00000000-0000-4000-8000-000000000022', rootDocumentId: target.id,
     notebookId: target.notebookId, rootTitle: 'Power BI 课程', remark: '校外版', shareUrl: sharedUrl,
-    visibility: 'link', burnAfterRead: false, historyPaused: false, hasDirectory: false, position: 0, memberCount: 1,
+    visibility: 'link', burnAfterRead: false, historyPaused: false, hasDirectory: false, position: 0, memberCount: 100,
     updatedAt: 1, memberUpdatedAt: null, latestFailure: null }];
   const release = new Map<string, () => void>();
   const gates = new Map([target.id, otherId].map(id => [id, new Promise<void>(resolve => release.set(id, resolve))]));
@@ -332,7 +340,24 @@ it('顶栏与文档核对复用同一轮查询，切换笔记时迟到结果不�
   await vi.waitFor(() => expect(home.element.querySelector('[data-home-blog-status]')?.textContent)
     .toBe(zh_CN.homeBlogUnpublished));
   expect(counts.get(target.id)).toBe(1);
+  // 去向摘要足以渲染首屏，切篇也不应提前下载整套成员或准备发布。
+  expect(home.element.querySelector('[data-home-direct]').children.map(row => row.dataset.publicationId)).toEqual([publicationId]);
+  const paths = host.request.mock.calls.map(([url]) => new URL(String(url)).pathname);
+  const details = ['/api/device/related-shares/', '/api/device/shares/', '/api/publish/'];
+  expect(paths.filter(path => details.some(prefix => path.startsWith(prefix)))).toEqual([]);
+  expect(host.exportSelected).not.toHaveBeenCalled();
+  expect(host.previewShare).not.toHaveBeenCalled();
   expect(host.getTopBarElement()?.title).toBe(zh_CN.reviewFixed);
+});
+
+it('文档树多选时不注入单篇命令，也不读取发布或草稿状态', () => {
+  const addItem = vi.fn();
+  host.menuHandlers['open-menu-doctree']!({ detail: {
+    type: 'doc', items: [target, { ...target, id: '20261204120000-doc0002' }], menu: { addItem },
+  } });
+  expect(addItem).not.toHaveBeenCalled();
+  expect(host.readDraft).not.toHaveBeenCalled();
+  expect(host.request).not.toHaveBeenCalled();
 });
 
 it('草稿菜单立即出现并在状态读取后更新', async () => {
@@ -362,6 +387,11 @@ it('草稿菜单立即出现并在状态读取后更新', async () => {
   resolveDraft(false);
   await vi.waitFor(() => expect(draft!.label).toBe('标记为博客草稿'));
   expect(draft!.disabled).toBe(false);
+  // 允许现有分享状态查询逐步降到零，不能让新增命令各自预取数据。
+  const requests = host.request.mock.calls.map(([url]) => String(url));
+  expect(requests.length).toBeLessThanOrEqual(1);
+  for (const url of requests) expect(url).toBe(`https://share.example.test/api/device/shares/${target.id}`);
+  expect(host.dialogs).toHaveLength(0);
   draft!.click();
   await vi.waitFor(() => expect(host.setDraft).toHaveBeenCalledWith(target.id, true, expect.any(Function)));
 });
@@ -688,6 +718,8 @@ it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博�
   const notebookId = '20261204120000-noteb00';
 
   handler({ detail: { type: 'doc', items: [{ id: target.id, notebookId }], menu } });
+  // 仅限制公共菜单占位，后续把博客操作收入子菜单时可继续减少。
+  expect(menuItems.length).toBeLessThanOrEqual(6);
   const share = menuItems.find((item) => item.label === '分享');
   expect(share).toBeDefined();
   share!.click();
