@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { IMenu } from 'siyuan';
 import SiyuanPublish from '../src/index.js';
 import zh_CN from '../src/i18n/zh_CN.json' with { type: 'json' };
-import type { DocTreeTarget } from '../src/blog-root.js';
+import { resolveBlogRootSource, type DocTreeTarget } from '../src/blog-root.js';
 import type { DeviceState } from '../src/site.js';
 import { appendDynamicPreview } from '../src/dynamic-preview.js';
 import { autoSharesFile, autoShareStatusFile } from '../src/auto-share.js';
@@ -52,6 +53,8 @@ const host = vi.hoisted(() => {
     }
     replaceChildren(...children: Element[]) { this.children = children; }
     prepend(...children: Element[]) { this.children.unshift(...children); }
+    focused = false;
+    focus() { this.focused = true; }
     select() {}
     click() { this.clicked = true; this.onclick?.(); }
   }
@@ -98,7 +101,7 @@ const host = vi.hoisted(() => {
   let activeEditor: unknown;
   return { Element, Dialog, Plugin, dialogs, menuHandlers, petal, getTopBar: () => topBar, getTopBarElement: () => topBarElement,
     getActiveEditor: () => activeEditor, setActiveEditor: (value: unknown) => { activeEditor = value; },
-    showMessage: vi.fn(), request: vi.fn<typeof fetch>(),
+    closeMenu: vi.fn(), showMessage: vi.fn(), request: vi.fn<typeof fetch>(),
     frontend: vi.fn(() => 'desktop'),
     readDraft: vi.fn(async (_id: string) => false), setDraft: vi.fn(async (_id: string, _draft: boolean) => undefined),
     exportSelected: vi.fn(), previewShare: vi.fn(), fetchDrafts: vi.fn(async () => new Set<string>()) };
@@ -117,8 +120,8 @@ vi.mock('../src/blog-root.js', async (importOriginal) => {
     resolvePublishRoot: async () => ({ documentId: '20261204120000-doc0001', notebookId: 'notebook',
       hpath: '/笔记', path: '/20261204120000-doc0001' }),
     // 菜单与首页入口只关心标题，标题读取走替身，避免额外模拟内核请求。
-    resolveBlogRootSource: async (source: DocTreeTarget) => ({ notebookId: source.notebookId, path: '/',
-      navName: source.kind === 'notebook' ? '博客笔记本' : '笔记', hpath: '/笔记' }),
+    resolveBlogRootSource: vi.fn(async (source: DocTreeTarget) => ({ notebookId: source.notebookId, path: '/',
+      navName: source.kind === 'notebook' ? '博客笔记本' : '笔记', hpath: '/笔记' })),
   };
 });
 vi.mock('../src/blog-tree.js', () => ({
@@ -170,6 +173,35 @@ let plugin: { publishTree(target: DocTreeTarget): Promise<void>; blogBusy: boole
 let openedLinks: host.Element[];
 const callsTo = (path: string) => host.request.mock.calls.filter(([url]) => String(url).split('?')[0]!.endsWith(path));
 
+function treeMenu() {
+  type Entry = { label: string; disabled: boolean; type?: IMenu['type']; submenu?: Entry[]; click: () => unknown };
+  const items: Entry[] = [];
+  const roots: Entry[] = [];
+  const remove = host.closeMenu;
+  const bind = (item: IMenu): Entry => {
+    const element = new host.Element();
+    const label = element.querySelector('.b3-menu__label');
+    label.textContent = item.label ?? '';
+    element.disabled = !!item.disabled;
+    const entry: Entry = {
+      get label() { return label.textContent; },
+      get disabled() { return element.disabled; },
+      type: item.type,
+      click: () => {
+        if (element.disabled) return;
+        const result = item.click?.(element as unknown as HTMLElement, new Event('click') as MouseEvent);
+        if (item.click && (!result || result instanceof Promise)) remove();
+        return result;
+      },
+      submenu: item.submenu?.map(bind),
+    };
+    items.push(entry);
+    item.bind?.(element as unknown as HTMLElement);
+    return entry;
+  };
+  return { roots, items, addItem: (item: IMenu) => roots.push(bind(item)) };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   host.request.mockReset();
@@ -203,7 +235,7 @@ beforeEach(() => {
     removeItem: (key: string) => { storage.delete(key); },
     get length() { return storage.size; },
     key: (index: number) => [...storage.keys()][index] ?? null });
-  vi.stubGlobal('window', { siyuan: { config: { lang: 'zh_CN' } } });
+  vi.stubGlobal('window', { siyuan: { config: { lang: 'zh_CN' }, menus: { menu: { remove: host.closeMenu } } } });
   vi.stubGlobal('document', { createTextNode: (text: string) => {
     const node = new host.Element(); node.textContent = text; return node;
   }, createElement: () => {
@@ -365,21 +397,9 @@ it('草稿菜单立即出现并在状态读取后更新', async () => {
   const readDraft = host.readDraft.getMockImplementation();
   if (readDraft) host.readDraft.mockImplementation((...args) => readDraft(...args));
   host.readDraft.mockReturnValueOnce(new Promise<boolean>((resolve) => { resolveDraft = resolve; }));
-  const menuItems: { label: string; disabled: boolean; click: () => void }[] = [];
-  const handler = host.menuHandlers['open-menu-doctree']!;
-  handler({ detail: { type: 'doc', items: [{ id: target.id, notebookId: target.notebookId }],
-    menu: { addItem: (item: { label: string; disabled?: boolean; click: () => void;
-      bind?: (element: HTMLElement) => void }) => {
-      const label = { textContent: item.label };
-      const element = {
-        querySelector: () => label,
-        setAttribute: () => { entry.disabled = true; },
-        removeAttribute: () => { entry.disabled = false; },
-      };
-      const entry = { get label() { return label.textContent!; }, disabled: Boolean(item.disabled), click: item.click };
-      menuItems.push(entry);
-      item.bind?.(element as unknown as HTMLElement);
-    } } } });
+  const menu = treeMenu();
+  const menuItems = menu.items;
+  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [target], menu } });
 
   const draft = menuItems.find((item) => item.label === '正在读取博客草稿状态…');
   expect(draft, JSON.stringify(menuItems.map((item) => item.label))).toBeDefined();
@@ -387,10 +407,7 @@ it('草稿菜单立即出现并在状态读取后更新', async () => {
   resolveDraft(false);
   await vi.waitFor(() => expect(draft!.label).toBe('标记为博客草稿'));
   expect(draft!.disabled).toBe(false);
-  // 允许现有分享状态查询逐步降到零，不能让新增命令各自预取数据。
-  const requests = host.request.mock.calls.map(([url]) => String(url));
-  expect(requests.length).toBeLessThanOrEqual(1);
-  for (const url of requests) expect(url).toBe(`https://share.example.test/api/device/shares/${target.id}`);
+  expect(host.request).not.toHaveBeenCalled();
   expect(host.dialogs).toHaveLength(0);
   draft!.click();
   await vi.waitFor(() => expect(host.setDraft).toHaveBeenCalledWith(target.id, true, expect.any(Function)));
@@ -398,24 +415,14 @@ it('草稿菜单立即出现并在状态读取后更新', async () => {
 
 it('草稿状态读取失败后可从菜单重试', async () => {
   host.readDraft.mockRejectedValueOnce(new Error('读取失败')).mockResolvedValueOnce(false);
-  const menuItems: { label: string; disabled: boolean; click: () => void }[] = [];
-  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [{ id: target.id, notebookId: target.notebookId }],
-    menu: { addItem: (item: { label: string; disabled?: boolean; click: () => void;
-      bind?: (element: HTMLElement) => void }) => {
-      const label = { textContent: item.label };
-      const element = {
-        querySelector: () => label,
-        setAttribute: () => { entry.disabled = true; },
-        removeAttribute: () => { entry.disabled = false; },
-      };
-      const entry = { get label() { return label.textContent!; }, disabled: Boolean(item.disabled), click: item.click };
-      menuItems.push(entry);
-      item.bind?.(element as unknown as HTMLElement);
-    } } } });
+  const menu = treeMenu();
+  const menuItems = menu.items;
+  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [target], menu } });
 
   const draft = menuItems.find((item) => item.label === '正在读取博客草稿状态…')!;
   await vi.waitFor(() => expect(draft.label).toBe('重试读取博客草稿状态'));
   draft.click();
+  expect(host.closeMenu).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(draft.label).toBe('标记为博客草稿'));
   expect(draft.disabled).toBe(false);
   expect(host.readDraft).toHaveBeenCalledTimes(2);
@@ -706,26 +713,123 @@ it('打开文档时首页显示标题，分享入口带入该文档', () => {
   host.setActiveEditor(undefined);
 });
 
+it('右键面板同步出现，关闭重开后迟到的标题不会覆盖新目标', async () => {
+  let resolveTitle!: (value: Awaited<ReturnType<typeof resolveBlogRootSource>>) => void;
+  host.setActiveEditor({ protyle: { block: { rootID: '20261204120000-doc0002' }, notebookId: target.notebookId } });
+  const menu = treeMenu();
+  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [target], menu } });
+  vi.mocked(resolveBlogRootSource).mockReturnValueOnce(new Promise(resolve => { resolveTitle = resolve; }));
+  menu.items.find(item => item.label === zh_CN.shareAndPublish)!.click();
+  const first = host.dialogs.at(-1)!;
+  expect(first.options.title).toBe(zh_CN.publishHome);
+  expect(first.element.querySelector('[data-home-document]').textContent).toContain(target.id);
+  expect(first.element.querySelector('[data-home-action="share"]').focused).toBe(true);
+  expect(host.closeMenu).toHaveBeenCalledTimes(1);
+  first.destroy();
+
+  const nextTarget = { ...target, id: '20261204120000-doc0003' };
+  const nextMenu = treeMenu();
+  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [nextTarget], menu: nextMenu } });
+  nextMenu.items.find(item => item.label === zh_CN.shareAndPublish)!.click();
+  const next = host.dialogs.at(-1)!;
+  await vi.waitFor(() => expect(next.element.querySelector('[data-home-document]').textContent).toBe('当前文档：笔记'));
+  resolveTitle({ notebookId: target.notebookId, path: '/', navName: '迟到的旧标题', hpath: '/迟到的旧标题' });
+  await Promise.resolve();
+  expect(first.destroyed).toBe(true);
+  expect(next.destroyed).toBe(false);
+  expect(next.element.querySelector('[data-home-document]').textContent).toBe('当前文档：笔记');
+  expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+});
+
+it.each(['me', 'protection', 'destinations', 'posts'])('首页的 %s 慢响应只等待关联区域，同篇在途查询复用', async (slow) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const original = host.request.getMockImplementation()!;
+  const suffix = (name: string) => `/api/device/${name === 'me' ? 'me' : `${name}/${target.id}`}`;
+  host.request.mockImplementation(async (url, options) => {
+    if (new URL(String(url)).pathname === suffix(slow)) await gate;
+    return original(url, options);
+  });
+  host.setActiveEditor({ protyle: { block: { rootID: target.id }, notebookId: target.notebookId } });
+  host.menuHandlers['switch-protyle']!({});
+  plugin.openForCurrentDocument();
+  let panel = host.dialogs.at(-1)!;
+  try {
+    if (slow !== 'destinations') {
+      await vi.waitFor(() => expect(panel.element.querySelector('[data-home-direct-status]').textContent).toBe(zh_CN.homeNoDirect));
+    }
+    if (slow !== 'posts') {
+      await vi.waitFor(() => expect(panel.element.querySelector('[data-home-blog-status]').textContent).toBe(zh_CN.homeBlogUnpublished));
+    }
+    if (slow === 'me') expect(host.getTopBarElement()?.dataset.protection).toBe('checking');
+    if (slow === 'posts') {
+      panel.destroy();
+      plugin.openForCurrentDocument();
+      panel = host.dialogs.at(-1)!;
+      await vi.waitFor(() => expect(panel.element.querySelector('[data-home-direct-status]').textContent).toBe(zh_CN.homeNoDirect));
+    }
+    for (const name of ['me', 'protection', 'destinations', 'posts']) expect(callsTo(suffix(name))).toHaveLength(1);
+    expect(host.exportSelected).not.toHaveBeenCalled();
+    expect(host.previewShare).not.toHaveBeenCalled();
+    expect(callsTo('/api/publish/jobs')).toHaveLength(0);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-home-blog-status]').textContent).toBe(zh_CN.homeBlogUnpublished));
+  await vi.waitFor(() => expect(panel.element.querySelector('[data-home-direct-status]').textContent).toBe(zh_CN.homeNoDirect));
+});
+
+it('设备核实尚未结束时，手动刷新会重新读取已返回的状态', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const original = host.request.getMockImplementation()!;
+  let paused = false;
+  const protectionPath = `/api/device/protection/${target.id}`;
+  host.request.mockImplementation(async (url, options) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/device/me') await gate;
+    if (path === protectionPath) return Response.json({ code: 0, data: { documentId: target.id, version: paused ? 2 : 1, paused } });
+    return original(url, options);
+  });
+  host.setActiveEditor({ protyle: { block: { rootID: target.id }, notebookId: target.notebookId } });
+  host.getTopBar()!.callback();
+  const protection = host.dialogs.at(-1)!.element.querySelector('[data-protection]');
+  const button = (label: string) => protection.children.find(child =>
+    child.textContent === label || child.children.some(node => node.textContent === label));
+  try {
+    await vi.waitFor(() => expect(button(zh_CN.reviewPause)).toBeDefined());
+    paused = true;
+    button(zh_CN.refreshRecords)!.click();
+    await vi.waitFor(() => expect(button(zh_CN.reviewResume)).toBeDefined());
+    expect(callsTo(protectionPath)).toHaveLength(2);
+    expect(callsTo(`/api/device/destinations/${target.id}`)).toHaveLength(2);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => expect(host.getTopBarElement()?.dataset.protection).toBe('paused'));
+});
+
 it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博客操作', async () => {
-  const menuItems: { label: string; click: () => void }[] = [];
-  const menu = { addItem: (item: { label: string; click: () => void; bind?: (element: HTMLElement) => void }) => {
-    const label = { textContent: item.label };
-    const entry = { get label() { return label.textContent!; }, click: item.click };
-    menuItems.push(entry);
-    item.bind?.({ querySelector: () => label, removeAttribute: () => undefined } as unknown as HTMLElement);
-  } };
+  const menu = treeMenu();
+  const menuItems = menu.items;
   const handler = host.menuHandlers['open-menu-doctree']!;
   const notebookId = '20261204120000-noteb00';
 
   handler({ detail: { type: 'doc', items: [{ id: target.id, notebookId }], menu } });
-  // 仅限制公共菜单占位，后续把博客操作收入子菜单时可继续减少。
-  expect(menuItems.length).toBeLessThanOrEqual(6);
-  const share = menuItems.find((item) => item.label === '分享');
+  expect(menu.roots.map(item => item.label)).toEqual([zh_CN.shareAndPublish, zh_CN.blogActions]);
+  const blogItems = menu.roots[1]!.submenu!;
+  expect(blogItems.map(item => item.type === 'separator' ? 'separator' : item.label)).toEqual([
+    zh_CN.publishBlogTree, zh_CN.updateBlog, 'separator', zh_CN.setBlogRoot, zh_CN.enableAutoUpdate, zh_CN.readingBlogDraft,
+  ]);
+  expect(blogItems.every(item => !item.submenu)).toBe(true);
+  const share = menuItems.find((item) => item.label === zh_CN.shareAndPublish);
   expect(share).toBeDefined();
   share!.click();
-  await vi.waitFor(() => expect(host.dialogs.at(-1)?.options.title).toBe('发布'));
+  expect(host.closeMenu).toHaveBeenCalledTimes(1);
   const shareDialog = host.dialogs.at(-1)!;
-  expect(shareDialog.element.querySelector('[data-home-document]').textContent).toBe('当前文档：笔记');
+  expect(shareDialog.options.title).toBe(zh_CN.publishHome);
+  expect(shareDialog.element.querySelector('[data-home-action="share"]').focused).toBe(true);
+  await vi.waitFor(() => expect(shareDialog.element.querySelector('[data-home-document]').textContent).toBe('当前文档：笔记'));
   expect(shareDialog.options.content).toContain(zh_CN.homeDirectoryLinks);
 
   expect(menuItems.filter((item) => ['发到博客', '发布到博客（含子文档）'].includes(item.label))
@@ -770,11 +874,11 @@ it('文档树右键分享会打开并带入所选笔记，笔记本仍保留博�
   expect(callsTo('/api/publish/preview')).toHaveLength(2);
   await vi.waitFor(() => expect(plugin.blogBusy).toBe(false));
 
-  const notebookItems: { label: string; click: () => void }[] = [];
-  handler({ detail: { type: 'notebook', items: [{ id: notebookId, notebookId }],
-    menu: { addItem: (item: { label: string; click: () => void }) => notebookItems.push(item) } } });
-  expect(notebookItems.some((item) => item.label === '分享')).toBe(false);
-  const publishNotebook = notebookItems.find((item) => item.label === '发布到博客（含子文档）')!;
+  const notebookMenu = treeMenu();
+  handler({ detail: { type: 'notebook', items: [{ id: notebookId, notebookId }], menu: notebookMenu } });
+  expect(notebookMenu.roots.map(item => item.label)).toEqual([zh_CN.blogActions]);
+  expect(notebookMenu.items.some(item => item.label === zh_CN.shareAndPublish || item.label === zh_CN.readingBlogDraft)).toBe(false);
+  const publishNotebook = notebookMenu.items.find((item) => item.label === zh_CN.publishBlogTree)!;
   expect(publishNotebook).toBeDefined();
   publishNotebook.click();
   const notebookDialog = host.dialogs.at(-1)!;
@@ -1482,9 +1586,10 @@ it('新建分享仅核对后开放读者预览，密码单独复制且不落入�
 });
 it.each(['mobile', 'browser-mobile'])('手机端 %s 可以手动分享和发布博客，不引导本机后台更新', async frontend => {
   host.frontend.mockReturnValue(frontend);
-  const labels: string[] = [];
-  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [target],
-    menu: { addItem: (item: { label: string }) => labels.push(item.label) } } });
+  const menu = treeMenu();
+  host.menuHandlers['open-menu-doctree']!({ detail: { type: 'doc', items: [target], menu } });
+  const labels = menu.items.map(item => item.label);
+  expect(menu.roots.map(item => item.label)).toEqual([zh_CN.shareAndPublish, zh_CN.blogActions]);
   expect(labels).toContain(zh_CN.publishBlogTree);
   expect(labels).not.toContain(zh_CN.enableAutoUpdate);
   const panel = newSharePanel();

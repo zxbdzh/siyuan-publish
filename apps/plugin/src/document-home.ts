@@ -19,6 +19,12 @@ export type AutomaticState = {
   destinations: PromiseSettledResult<DestinationPage>;
   blogState?: PromiseSettledResult<BlogState>;
 };
+export type DocumentInspection = {
+  automatic: Promise<AutomaticState>;
+  protection: Promise<ProtectionState>;
+  destinations: Promise<DestinationPage>;
+  blogState: () => Promise<BlogState>;
+};
 /** 按钮图标只引用思源图标集里现存的 symbol（如 iconShare 不存在，缺名会渲染空白）。 */
 const icon = (name: string) => `<svg class="syp-button-icon" aria-hidden="true"><use xlink:href="#${name}"></use></svg>`;
 /** 改按钮文字时先取出图标，写完再放回最前，避免 textContent 把图标一起清掉。 */
@@ -84,7 +90,7 @@ type HomeActions = {
   signal: AbortSignal;
   retry: string[];
   copy: (url: string) => void;
-  automatic: () => Promise<AutomaticState>;
+  inspect: (refresh?: boolean) => DocumentInspection;
   indicator: (message: string, state: IndicatorState) => void;
   manage: (share: WorkflowShare) => void;
   settings: (share: WorkflowShare) => void;
@@ -116,7 +122,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
   const rows = new Map<string, Destination>();
   const labels = new Map<string, HTMLElement>();
   let state: Awaited<ReturnType<PublishSite['protection']>> | undefined;
-  let automatic: Awaited<ReturnType<HomeActions['automatic']>> | undefined;
+  let automatic: AutomaticState | undefined;
   let blogPaused = false, readingShares = true, readingBlog = true;
   let cursor: string | undefined;
   let legacy = false, updating = false, reviewing = false, busy = false, incomplete = false;
@@ -171,7 +177,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
           (uncertain ? t('reviewUnavailable') : messageAfterResume())), action(t('cancel'), risk),
           action(t('reviewSubmitResume'), () => void changeProtection(previous), true));
       });
-      toggle.disabled = previous.paused && (readingShares || readingBlog);
+      toggle.disabled = previous.paused && (readingShares || readingBlog || !automatic);
       protection.append(toggle);
     }
     protection.append(action(t('refreshRecords'), () => void refresh()));
@@ -207,7 +213,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     view.scrollTop = 0;
     showReview(view, { target, t, device, site, transport: actions.transport, error: actions.error, active: actions.alive,
       signal: lifecycle.signal, destinations: [...rows.values()], selected: valid, direct: direct && !!state && !state.paused, copy: actions.copy,
-      paused: !!state?.paused, incomplete: incomplete || !!cursor || !automatic,
+      paused: !!state?.paused, incomplete: incomplete || !!cursor || !automatic || readingShares || readingBlog || !state,
       ...(resume ? { resume: async () => {
         if (!reviewing || lifecycle.signal.aborted) return;
         cancel();
@@ -308,7 +314,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     (directLink ? direct : containing).append(row);
   }
 
-  async function readShares(after?: string, initial?: PromiseSettledResult<DestinationPage>) {
+  async function readShares(after?: string, initial?: Promise<DestinationPage>) {
     const request = ++generation;
     readingShares = true;
     const current = () => available() && generation === request;
@@ -321,8 +327,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
       legacy = false;
     }
     try {
-      if (initial?.status === 'rejected') throw initial.reason;
-      const page = initial?.status === 'fulfilled' ? initial.value : await site.destinations(device, target.id, after);
+      const page = await (initial ?? site.destinations(device, target.id, after));
       if (!current()) return;
       for (const item of page.shares) renderShare(item);
       cursor = page.next ?? undefined;
@@ -352,7 +357,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     containingStatus.textContent = containing.childElementCount || cursor ? '' : t('homeNoContaining');
   }
 
-  async function readBlog(initial?: PromiseSettledResult<BlogState>) {
+  async function readBlog(initial?: Promise<BlogState>) {
     const request = ++blogGeneration;
     readingBlog = true;
     blogPaused = false;
@@ -362,8 +367,7 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     setLabel(blogAction, t('publishBlogCurrent'));
     for (const [id, item] of rows) if (item.kind === 'post') rows.delete(id);
     try {
-      if (initial?.status === 'rejected') throw initial.reason;
-      const post = initial?.status === 'fulfilled' ? initial.value : await site.getPostState(device, target.id);
+      const post = await (initial ?? site.getPostState(device, target.id));
       if (!available() || request !== blogGeneration) return;
       blogStatus.textContent = t(!post ? 'homeBlogUnpublished' : post.readable ? 'homeBlogOnline' :
         post.status === 'withdrawn' ? 'recordStatusWithdrawn' : 'homeBlogUnknown');
@@ -408,19 +412,32 @@ export function loadDocumentHome(root: HTMLElement, target: DocumentTarget, site
     readingShares = readingBlog = true;
     directStatus.textContent = t('readingShareLinks');
     blogStatus.textContent = t('homeBlogLoading');
-    let inspection: AutomaticState;
-    try { inspection = await actions.automatic(); }
-    catch (reason) {
-      const failed = { status: 'rejected' as const, reason };
-      inspection = { shares: new Set(), blog: false, unknown: ['reviewUnknownSite'], protection: failed,
-        destinations: failed, blogState: failed };
-    }
-    if (!available() || request !== protectionGeneration) return;
-    automatic = inspection;
-    state = inspection.protection.status === 'fulfilled' ? inspection.protection.value : undefined;
-    if (!state) homeStatus.textContent = t('reviewRisk');
-    await Promise.all([readShares(undefined, inspection.destinations), readBlog(inspection.blogState)]);
-    if (!available() || request !== protectionGeneration) return;
+    const inspection = actions.inspect(request > 1);
+    const current = () => available() && request === protectionGeneration;
+    await Promise.all([
+      readShares(undefined, inspection.destinations),
+      readBlog(inspection.blogState()),
+      inspection.protection.then((value) => {
+        if (!current()) return;
+        state = value;
+        risk();
+      }, () => {
+        if (!current()) return;
+        homeStatus.textContent = t('reviewRisk');
+        risk();
+      }),
+      inspection.automatic.then((value) => {
+        if (!current()) return;
+        automatic = value;
+        risk();
+      }, (reason) => {
+        if (!current()) return;
+        const failed = { status: 'rejected' as const, reason };
+        automatic = { shares: new Set(), blog: false, unknown: ['reviewUnknownSite'], protection: failed, destinations: failed };
+        risk();
+      }),
+    ]);
+    if (!current()) return;
     risk();
     if (retry.length) {
       while (cursor && retry.some(id => !rows.has(id)) && !incomplete && available()) await readShares(cursor);

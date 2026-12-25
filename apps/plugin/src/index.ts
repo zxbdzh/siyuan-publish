@@ -1,4 +1,4 @@
-import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage } from 'siyuan';
+import { Dialog, getActiveEditor, getFrontend, Plugin, showMessage, type IMenu } from 'siyuan';
 import { MAX_PUBLISH_FILES, SHARE_SOURCE_MIB, postAliasSchema, shareAccessInputSchema, type ShareAccessInput, type PublishManifest } from '@siyuan-publish/shared';
 import { blogRootConfirmUrl, docTreeTarget, resolveBlogRootSource, resolvePublishRoot, type DocTreeTarget } from './blog-root.js';
 import { autoShareFlags, autoSharesFile, autoShareStatusFile, readAutoShares, setAutoShareFlags, type AutoShareEntry } from './auto-share.js';
@@ -9,7 +9,7 @@ import { hasBlogBody, preparePostBatch, prepareShareBatch, selectChangedSources,
 import { DeviceSession } from './session.js';
 import { readShareStatus } from './background-status.js';
 import { changelog, changelogReadKey, newEntries, type ChangelogEntry } from './changelog.js';
-import { documentHomeMarkup, loadDocumentHome, type AutomaticState, type IndicatorState } from './document-home.js';
+import { documentHomeMarkup, loadDocumentHome, type AutomaticState, type DocumentInspection, type IndicatorState } from './document-home.js';
 import { renderTasks, showSharePreview } from './review-panel.js';
 import { manage, pager, showInbox, showSiteSummary, showStatistics, type Inbox } from './management.js';
 import { showTopics } from './topics.js';
@@ -244,13 +244,14 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 export default class SiyuanPublish extends Plugin {
   private topBar: HTMLElement | undefined;
   private indicatorRequest = 0;
-  private readonly automaticInspections = new WeakMap<Device, Map<string, Promise<AutomaticState>>>();
+  private readonly automaticInspections = new WeakMap<Device, Map<string, DocumentInspection>>();
 
   private indicate(documentId: string, message: string, state: IndicatorState) {
-    if (!this.topBar || getActiveEditor()?.protyle.block.rootID !== documentId) return;
+    if (!this.topBar || getActiveEditor()?.protyle.block.rootID !== documentId) return false;
     this.topBar.setAttribute('aria-label', this.t(labelKey) + ' · ' + message);
     this.topBar.title = message;
     this.topBar.dataset.protection = state;
+    return true;
   }
 
   private clearIndicator() {
@@ -260,23 +261,31 @@ export default class SiyuanPublish extends Plugin {
     this.topBar.dataset.protection = 'fixed';
   }
 
-  private automaticFor(target: DocumentTarget, site: PublishSite, device: Device): Promise<AutomaticState> {
+  private automaticFor(target: DocumentTarget, site: PublishSite, device: Device, refresh = false): DocumentInspection {
     const key = `${site.origin}\0${target.notebookId}\0${target.id}`;
-    const cache = this.automaticInspections.get(device) ?? new Map<string, Promise<AutomaticState>>();
+    const cache = this.automaticInspections.get(device) ?? new Map<string, DocumentInspection>();
     this.automaticInspections.set(device, cache);
-    const pending = cache.get(key);
+    const pending = refresh ? undefined : cache.get(key);
     if (pending) return pending;
-    const request = this.readAutomaticFor(target, site, device);
-    cache.set(key, request);
-    void request.then(() => { if (cache.get(key) === request) cache.delete(key); },
-      () => { if (cache.get(key) === request) cache.delete(key); });
-    return request;
+    let blogState: ReturnType<PublishSite['getPostState']> | undefined;
+    const reads = {
+      protection: site.protection(device, target.id),
+      destinations: site.destinations(device, target.id),
+      blogState: () => blogState ??= site.getPostState(device, target.id),
+    };
+    const inspection = { ...reads, automatic: this.readAutomaticFor(target, site, device, reads) };
+    cache.set(key, inspection);
+    const forget = () => { if (cache.get(key) === inspection) cache.delete(key); };
+    // 首页可能仍在等待博客详情，已开始的查询全部结束后再清除缓存。
+    void inspection.automatic.then(() => blogState, () => blogState).then(forget, forget);
+    return inspection;
   }
 
-  private async readAutomaticFor(target: DocumentTarget, site: PublishSite, device: Device): Promise<AutomaticState> {
+  private async readAutomaticFor(target: DocumentTarget, site: PublishSite, device: Device,
+    reads: Omit<DocumentInspection, 'automatic'>): Promise<AutomaticState> {
     const unknown = new Set<MessageKey>();
     const [deviceResult, storedResult, protection, destinations] = await Promise.allSettled([
-      site.getDevice(device), this.loadData(autoSharesFile), site.protection(device, target.id), site.destinations(device, target.id),
+      site.getDevice(device), this.loadData(autoSharesFile), reads.protection, reads.destinations,
     ]);
     const shares = new Set<string>();
     if (storedResult.status === 'fulfilled' && Array.isArray(storedResult.value)) {
@@ -308,7 +317,7 @@ export default class SiyuanPublish extends Plugin {
       } else if (postDevice !== null) unknown.add('reviewUnknownBlogDevice');
     }
     if (blog) {
-      [blogState] = await Promise.allSettled([site.getPostState(device, target.id)]);
+      [blogState] = await Promise.allSettled([reads.blogState()]);
       if (blogState.status === 'rejected') unknown.add('reviewUnknownBlogState');
     }
     return { shares, blog, unknown: [...unknown], protection, destinations, ...(blogState && { blogState }) };
@@ -324,7 +333,7 @@ export default class SiyuanPublish extends Plugin {
     this.indicate(target.id, this.t('reviewAutoChecking'), 'checking');
     let automatic: AutomaticState | undefined;
     const uncertainty = new Set<MessageKey>();
-    try { automatic = await this.automaticFor(target, site, device); }
+    try { automatic = await this.automaticFor(target, site, device).automatic; }
     catch { uncertainty.add('reviewUnknownSite'); }
     if (request !== this.indicatorRequest) return;
     automatic?.unknown.forEach(reason => uncertainty.add(reason));
@@ -418,56 +427,61 @@ export default class SiyuanPublish extends Plugin {
     this.eventBus.on('open-menu-doctree', (event) => {
       const target = docTreeTarget(event.detail);
       if (!target) return;
+      const menu = event.detail.menu;
+      const closeAndRun = (action: () => void) => () => {
+        window.siyuan.menus?.menu.remove();
+        action();
+        // 已收起菜单，返回 true 跳过宿主回调后的自动关闭。
+        return true;
+      };
       if (target.kind === 'doc') {
-        let shareItem: HTMLElement | undefined;
-        event.detail.menu.addItem({ label: this.t('share'), icon: 'iconForward',
-          bind: (element: HTMLElement) => { shareItem = element; }, click: () => this.shareFromTree(target) });
-        void this.documentShares(target.id)?.then((shares) => {
-          const label = shareItem?.querySelector('.b3-menu__label');
-          if (shares.length && label) label.textContent = this.t('shareUpdate');
-        }).catch(() => {});
+        menu.addItem({ label: this.t('shareAndPublish'), icon: 'iconForward',
+          click: closeAndRun(() => this.shareFromTree(target)) });
       }
-      event.detail.menu.addItem({ label: this.t('setBlogRoot'), icon: 'iconFile', click: () => void this.addBlogRoot(target) });
-      event.detail.menu.addItem({ label: this.t('publishBlogTree'), icon: 'iconUpload',
-        click: () => this.openBlogFromTree(target) });
-      // 「更新博客」与「发布」分开：更新只上线新增和修改，清单外旧文章留待作者确认撤下。
-      event.detail.menu.addItem({ label: this.t('updateBlog'), icon: 'iconRefresh',
-        click: () => void this.publishTree(target, 'update') });
+      const blogItems: IMenu[] = [
+        { label: this.t('publishBlogTree'), icon: 'iconUpload', click: closeAndRun(() => this.openBlogFromTree(target)) },
+        { label: this.t('updateBlog'), icon: 'iconRefresh', click: closeAndRun(() => void this.publishTree(target, 'update')) },
+        { type: 'separator' },
+        { label: this.t('setBlogRoot'), icon: 'iconFile', click: closeAndRun(() => void this.addBlogRoot(target)) },
+      ];
       if (!getFrontend().includes('mobile')) {
         let autoItem: HTMLElement | undefined;
-        event.detail.menu.addItem({ label: this.t('enableAutoUpdate'), icon: 'iconClock',
+        blogItems.push({ label: this.t('enableAutoUpdate'), icon: 'iconClock',
           bind: (element: HTMLElement) => { autoItem = element; },
-          click: () => void this.toggleAutoUpdate(target) });
+          click: closeAndRun(() => void this.toggleAutoUpdate(target)) });
         void this.readAutoUpdate(target).then((enabled) => {
           const label = autoItem?.querySelector('.b3-menu__label');
           if (label) label.textContent = this.t(enabled ? 'disableAutoUpdate' : 'enableAutoUpdate');
         }).catch(() => {});
       }
-      if (target.kind !== 'doc') return;
-      // 思源只在事件同步阶段生成菜单 DOM，草稿状态稍后回填到已绑定的菜单项。
-      let draft: boolean | undefined;
-      let item: HTMLElement | undefined;
-      const updateItem = (labelKey: MessageKey, disabled: boolean) => {
-        if (!item) return;
-        const label = item.querySelector('.b3-menu__label');
-        if (label) label.textContent = this.t(labelKey);
-        if (disabled) item.setAttribute('disabled', '');
-        else item.removeAttribute('disabled');
-      };
-      const read = () => void readDraft(target.id, this.transport).then((value) => {
-        draft = value;
-        updateItem(draft ? 'unmarkBlogDraft' : 'markBlogDraft', false);
-      }).catch((error) => {
-        updateItem('retryBlogDraftRead', false);
-        showMessage(this.errorText(error), 4_000, 'error');
-      });
-      event.detail.menu.addItem({ label: this.t('readingBlogDraft'), icon: 'iconEdit', disabled: true,
-        bind: (element: HTMLElement) => { item = element; },
-        click: () => {
-          if (draft !== undefined) void this.toggleDraft(target.id, !draft);
-          else read();
-        } });
-      read();
+      if (target.kind === 'doc') {
+        // 同步建项，异步回填草稿状态，重试期间保持菜单可用。
+        let draft: boolean | undefined;
+        let item: HTMLElement | undefined;
+        const updateItem = (labelKey: MessageKey, disabled: boolean) => {
+          if (!item) return;
+          const label = item.querySelector('.b3-menu__label');
+          if (label) label.textContent = this.t(labelKey);
+          if (disabled) item.setAttribute('disabled', '');
+          else item.removeAttribute('disabled');
+        };
+        const read = () => void readDraft(target.id, this.transport).then((value) => {
+          draft = value;
+          updateItem(draft ? 'unmarkBlogDraft' : 'markBlogDraft', false);
+        }).catch((error) => {
+          updateItem('retryBlogDraftRead', false);
+          showMessage(this.errorText(error), 4_000, 'error');
+        });
+        blogItems.push({ label: this.t('readingBlogDraft'), icon: 'iconEdit', disabled: true,
+          bind: (element: HTMLElement) => { item = element; },
+          click: () => {
+            if (draft !== undefined) return closeAndRun(() => void this.toggleDraft(target.id, !draft))();
+            read();
+            return true;
+          } });
+        read();
+      }
+      menu.addItem({ label: this.t('blogActions'), icon: 'iconPublish', submenu: blogItems });
     });
     this.announceChangelog();
   }
@@ -645,6 +659,7 @@ export default class SiyuanPublish extends Plugin {
     for (const button of root.querySelectorAll<HTMLButtonElement>('[data-home-action]')) {
       button.onclick = () => this.onHomeAction(button.dataset.homeAction as PublishHomeAction, target);
     }
+    root.querySelector<HTMLButtonElement>('[data-home-action="share"]')?.focus();
     root.querySelector<HTMLButtonElement>('[data-home-settings]')!.onclick = () => this.switchDialog(() =>
       this.open(this.session.current.device ? undefined : { title: target.title, afterBinding: () => this.openHome(target) }));
     root.querySelector<HTMLButtonElement>('[data-home-changelog]')!.onclick =
@@ -659,8 +674,8 @@ export default class SiyuanPublish extends Plugin {
     const background = this.loadData(autoShareStatusFile).catch(() => undefined);
     loadDocumentHome(root, target, site, device, (key, params) => this.t(key, params), {
       transport: this.transport, retry, signal: lifecycle.signal, copy: url => void this.copyRecordLink(url),
-      indicator: (message, state) => { this.indicatorRequest++; this.indicate(target.id, message, state); },
-      automatic: () => this.automaticFor(target, site, device),
+      indicator: (message, state) => { if (this.indicate(target.id, message, state)) this.indicatorRequest++; },
+      inspect: (refresh) => this.automaticFor(target, site, device, refresh),
       alive, manage: (share) => this.switchDialog(() => this.open({ id: share.rootDocumentId,
         notebookId: share.notebookId, title: share.rootTitle }, share.shareUrl, 'manage', share)),
       settings: (share) => this.openWorkflowSettings(target, share, site, device),
@@ -1021,19 +1036,19 @@ export default class SiyuanPublish extends Plugin {
     else showMessage(this.t('saveSiteAddressFirst'), 4_000, 'error');
   }
 
-  /** 文档树右键的分享入口：先用内核标题补齐 DocumentTarget，再打开单篇发布面板。 */
+  /** 先显示所选文档的面板，标题回填只更新仍在打开的这一篇。 */
   private shareFromTree(target: DocTreeTarget) {
     if (target.kind !== 'doc') return;
-    void (async () => {
-      let title = this.t('unnamedDocument');
-      try {
-        const { navName } = await resolveBlogRootSource(target, this.transport, this.t('unnamedDocument'));
-        title = navName;
-      } catch {
-        // 标题读取失败不影响分享：面板仍用文档 ID 发布，标题只用于显示。
-      }
-      this.switchDialog(() => this.openHome({ id: target.id, notebookId: target.notebookId, title }));
-    })();
+    const selected = { id: target.id, notebookId: target.notebookId, title: target.id };
+    this.switchDialog(() => this.openHome(selected));
+    const dialog = this.dialog;
+    if (!dialog) return;
+    void resolveBlogRootSource(target, this.transport, this.t('unnamedDocument')).then(({ navName }) => {
+      if (this.dialog !== dialog) return;
+      selected.title = navName;
+      const label = dialog.element.querySelector<HTMLElement>('[data-home-document]');
+      if (label) label.textContent = this.t('currentDocumentWithTitle', { title: navName });
+    }).catch(() => {});
   }
 
   /**
