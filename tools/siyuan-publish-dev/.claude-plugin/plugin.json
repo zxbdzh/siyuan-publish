@@ -1,0 +1,5 @@
+{
+  "name": "siyuan-publish-dev",
+  "version": "1.0.0",
+  "description": "思源发布项目的菜单、弹窗、性能回归验证与只读卡顿诊断技能。"
+}

@@ -1,6 +1,6 @@
 # 思源发布插件的菜单与性能技能评估
 
-2026-12-25 · 对照仓库 `b0c4c01`、[插件 0.3.2](apps/plugin/plugin.json) 和两张桌面截图。本文记录调研建议，未安装技能、变更开发规则或在真实思源里计时。
+2026-12-25 · 调研基线为 `b0c4c01`、[插件 0.3.2](apps/plugin/plugin.json) 和两张桌面截图。四项技能现已按思源宿主适配，开发时按 [AGENTS.md](AGENTS.md) 选择。本文保留接入前的静态分析，不作为实机性能报告。
 
 **优先试用 `ux-menus` 和 `performance-regression-verification`。** 前者用于改文档树入口，后者用于验证用户实际等待了多久。涉及弹窗或持续卡顿时，再分别查阅另外两项。四项都属于开发辅助，不需要打进插件包。
 
@@ -17,7 +17,7 @@
 
 ## 截图对应的验收建议
 
-以下是针对本插件的取舍，尚未成为仓库强制规则。
+以下菜单文案和分组方案供改版时验证，已启用的约束见 [ux-menus](tools/siyuan-publish-dev/skills/ux-menus/SKILL.md) 与 [ux-modals-and-dialogs](tools/siyuan-publish-dev/skills/ux-modals-and-dialogs/SKILL.md)。
 
 1. **控制宿主菜单占用。** 桌面单篇文档目前在「插件」下增加 [6 个同级命令](apps/plugin/src/index.ts#L418-L470)。建议先试「分享与发布…」和「博客操作 ›」两个入口。前者直达现有面板，后者分组放「发布到博客（含子文档）…」「仅更新新增和修改…」及根目录、自动更新、草稿操作。保留[完整发布与增量更新的区别](apps/plugin/src/index.ts#L1549-L1552)及撤下确认。先用真实操作频率验证顺序，避免让常用分享再多点一级。
 2. **保留目标和状态边界。** [笔记本不显示单篇分享与草稿，多选不注入](apps/plugin/src/blog-root.ts#L17-L29)，移动端不展示桌面自动更新开关。文档树选中 B、编辑器打开 A 时，所有操作仍指向 B。异步返回不重排当前菜单，状态未知时不显示相反的确定动作，读取失败能重试。收起菜单或切文档后，迟到结果不能改写新界面。
@@ -39,4 +39,16 @@
 
 ## 引入范围
 
-建议通过 Magpie Library 按项目分发，仓库保留独立于客户端的验收条款和测试。现有 `product-ui` 可继续做视觉与截图自检，`diagnosing-bugs` 可用于复现。优先补足菜单结构和性能对照两项。技能能指导开发与评审，自动阻止回退要靠接入 CI 的测试和可复现的实机测量。
+[项目技能包](tools/siyuan-publish-dev/skills/)包含四份中文适配版及各自的上游版本、许可。应用性能诊断仅保留只读方法，不分发 Python、清理脚本或跨会话配置。更新规则时以仓库中的源文件为准。
+
+支持项目指令的客户端可按 [AGENTS.md](AGENTS.md) 直接读取。需要 Magpie 在当前检出目录列出这些技能时，在仓库根目录按需执行以下命令，已登记的项目或已导入的包跳过对应步骤。
+
+```sh
+magpie library project add .
+magpie library project main-only . on
+magpie library plugin import ./tools/siyuan-publish-dev agents=none
+magpie library project plugin on . siyuan-publish-dev
+magpie library project skills . --json
+```
+
+当本机已从该目录导入时，修改后执行 `magpie library plugin update siyuan-publish-dev` 更新分发副本，核对项目技能列表与源文件一致。无需改动思源插件的构建或安装。
