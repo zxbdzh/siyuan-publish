@@ -4,13 +4,14 @@ import { documentIdSchema } from '@siyuan-publish/shared';
 import type { AppDatabase } from '../db.js';
 import { authenticateDevice } from '../http/device-auth.js';
 import { shareOriginOf } from '../share-links.js';
-import { readShareMembers } from './auto-share.js';
+import { describeShareMembers, readShareMembers, readShareMembersBatch } from './auto-share.js';
 
 const MAX_REMARK = 200;
 const MAX_EXCLUDED_IDS = 2_000;
 const MAX_BASELINE_IDS = 10_000;
 // 一次最多返回的相关链接；个人站点链接量小，超出时按最近更新截断。
 const MAX_RELATED_SHARES = 500;
+const DESTINATION_PAGE_SIZE = 50;
 // 内部文档树路径只含思源文档 ID，与发布清单的 treePath 同一格式。
 const treePathPattern = /^(?:\/\d{14}-[a-z0-9]{7})+$/;
 const publicationIdSchema = z.string().uuid().transform((value) => value.toLowerCase());
@@ -220,7 +221,23 @@ export function checkFollowAppend(db: AppDatabase, input: FollowAppendInput): st
  * 备注名只随设备接口返回，读者页和 meta 完全不读取这张表。
  */
 export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabase, shareUrl: string | undefined) {
-  const relatedShares = db.prepare(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId,
+  // 用根文档和目录成员两条索引缩小范围。候选可以重复或过时，最终仍须核对当前版本、权限和成员。
+  const candidates = db.prepare(`SELECT id FROM publications WHERE document_id = ? AND kind = 'share'
+    UNION ALL SELECT r.publication_id FROM share_revision_documents m JOIN revisions r ON r.id = m.revision_id
+      WHERE m.document_id = ? AND r.state = 'active' LIMIT ${DESTINATION_PAGE_SIZE + 1}`).pluck();
+  function prepareShareList(query: string, order: string) {
+    const scoped = db.prepare(`${query} AND p.id IN (SELECT value FROM json_each(@ids)) ${order}`);
+    const unscoped = db.prepare(`${query} ${order}`);
+    return (params: { documentId: string; now: number; after?: string }, selected?: string) => {
+      const ids = selected ? [selected] : candidates.all(params.documentId, params.documentId);
+      if (!ids.length) return [];
+      // 超过一页时让原查询在完整范围内排序和分页，不能把预查上限当成实际结果上限。
+      if (ids.length > DESTINATION_PAGE_SIZE) return unscoped.all(params);
+      return scoped.all({ ...params, ids: JSON.stringify(ids) });
+    };
+  }
+
+  const relatedShares = prepareShareList(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId,
       d.notebook_id AS notebookId, r.id AS revisionId, r.title AS rootTitle, r.created_at AS updatedAt,
       r.share_directory_count AS directoryCount, s.short_id AS shortId, s.visibility,
       w.enabled AS workflowEnabled, w.scope AS workflowScope, w.root_path AS workflowRootPath,
@@ -233,28 +250,29 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     JOIN documents d ON d.id = p.document_id
     LEFT JOIN share_workflows w ON w.publication_id = p.id
     WHERE p.kind = 'share' AND r.state = 'active'
-      AND (? IS NULL OR p.id = ?)
-      AND s.revoked_at IS NULL AND s.burned_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
-      AND (p.document_id = ? OR EXISTS (
-        SELECT 1 FROM share_revision_documents sd WHERE sd.revision_id = r.id AND sd.document_id = ?))
-    ORDER BY r.created_at DESC, p.id LIMIT ${MAX_RELATED_SHARES}`);
+      AND s.revoked_at IS NULL AND s.burned_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > @now)
+      AND (p.document_id = @documentId OR EXISTS (
+        SELECT 1 FROM share_revision_documents sd WHERE sd.revision_id = r.id AND sd.document_id = @documentId))`,
+    `ORDER BY r.created_at DESC, p.id LIMIT ${MAX_RELATED_SHARES}`);
 
-  // 失败原因只取发布任务真实记录；没有真实失败终态时不返回该字段。
-  const latestJob = db.prepare(`SELECT id AS jobId, state, error_code AS code, error_message AS message,
-      updated_at AS occurredAt, document_id AS documentId FROM publish_jobs WHERE publication_id = ?
-    ORDER BY created_at DESC, rowid DESC LIMIT 1`);
-
-  const latestFailure = (publicationId: string) => {
-    const job = latestJob.get(publicationId) as { jobId: string; state: string; code: string | null;
-      message: string | null; occurredAt: number; documentId: string | null } | undefined;
-    if (!job || (job.state !== 'failed' && job.state !== 'interrupted') || !job.code) return null;
-    // 晚于服务端当前时间的记录不是可信证据（时钟异常或数据被改写），不展示。
-    if (job.occurredAt > Date.now()) return null;
-    // 入队时只在能确认单篇时写入 document_id；这里照实回读，不再读上传清单或推断。
-    const documentId = typeof job.documentId === 'string' && documentIdSchema.safeParse(job.documentId).success
-      ? job.documentId : undefined;
-    return { jobId: job.jobId, code: job.code, message: (job.message ?? '').slice(0, 500),
-      occurredAt: job.occurredAt, ...(documentId ? { documentId } : {}) };
+  // 先按索引定位每条链接最后入队的任务，再判断失败。不能遍历所有历史或跳过后来的成功任务。
+  const latestJobs = db.prepare(`SELECT j.publication_id AS publicationId, j.id AS jobId, j.error_code AS code,
+      j.error_message AS message, j.updated_at AS occurredAt, j.document_id AS documentId
+    FROM json_each(?) target CROSS JOIN publish_jobs j ON j.rowid = (
+      SELECT rowid FROM publish_jobs WHERE publication_id = target.value ORDER BY created_at DESC, rowid DESC LIMIT 1)
+    WHERE j.state IN ('failed','interrupted') AND j.error_code IS NOT NULL AND j.error_code <> '' AND j.updated_at <= ?`);
+  const latestFailures = (rows: { publicationId: string }[], now: number) => {
+    const failures = new Map<string, { jobId: string; code: string; message: string; occurredAt: number; documentId?: string }>();
+    if (!rows.length) return failures;
+    const jobs = latestJobs.all(JSON.stringify(rows.map(row => row.publicationId)), now) as Array<{
+      publicationId: string; jobId: string; code: string; message: string | null; occurredAt: number; documentId: string | null }>;
+    for (const job of jobs) {
+      // 入队时只有单篇任务能确认文档身份，不能从目录或基线猜测。
+      const documentId = documentIdSchema.safeParse(job.documentId);
+      failures.set(job.publicationId, { jobId: job.jobId, code: job.code, message: (job.message ?? '').slice(0, 500),
+        occurredAt: job.occurredAt, ...(documentId.success ? { documentId: documentId.data } : {}) });
+    }
+    return failures;
   };
 
   const target = db.prepare(`SELECT p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
@@ -309,7 +327,7 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     return { code: 0, message: '', requestId: request.id, data: { targets } };
   });
   // 首屏只返回当前成员，详情点击时再对整套成员与跟随策略进行完整校验。
-  const summaries = db.prepare(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
+  const summaries = prepareShareList(`SELECT p.id AS publicationId, p.document_id AS rootDocumentId, d.notebook_id AS notebookId,
       r.id AS revisionId, r.title AS rootTitle, r.created_at AS updatedAt, s.visibility,
       (SELECT paused FROM history_pauses WHERE scope = p.id) AS historyPaused,
       CASE WHEN sd.document_id IS NULL THEN r.created_at ELSE sd.changed_at END AS memberUpdatedAt,
@@ -319,24 +337,28 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     JOIN shares s ON s.publication_id = p.id
     JOIN revisions r ON r.id = p.current_revision_id AND r.publication_id = p.id
     LEFT JOIN share_workflows w ON w.publication_id = p.id
-    LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = ?
+    LEFT JOIN share_revision_documents sd ON sd.revision_id = r.id AND sd.document_id = @documentId
     WHERE p.kind = 'share' AND r.state = 'active' AND s.revoked_at IS NULL AND s.burned_at IS NULL
-      AND (s.expires_at IS NULL OR s.expires_at > ?) AND p.id > ?
-      AND ((r.share_directory_count = 0 AND p.document_id = ?) OR
+      AND (s.expires_at IS NULL OR s.expires_at > @now) AND p.id > @after
+      AND ((r.share_directory_count = 0 AND p.document_id = @documentId) OR
         (sd.document_id IS NOT NULL AND r.share_directory_count =
-          (SELECT COUNT(*) FROM share_revision_documents WHERE revision_id = r.id)))
-    ORDER BY p.id LIMIT 51`);
+          (SELECT COUNT(*) FROM share_revision_documents WHERE revision_id = r.id)))`,
+    `ORDER BY p.id LIMIT ${DESTINATION_PAGE_SIZE + 1}`);
   app.get<{ Params: { documentId: string }; Querystring: { after?: string } }>('/api/device/destinations/:documentId', async (request, reply) => {
     if (!requireDevice(db, request, reply)) return;
     const id = documentIdSchema.safeParse(request.params.documentId);
     const after = publicationIdSchema.optional().safeParse(request.query.after);
     if (!id.success || !after.success) return fail(request, reply, 400, 'BAD_REQUEST', '文档或翻页位置无效。');
-    const rows = summaries.all(id.data, Date.now(), after.data ?? '', id.data) as Array<{ publicationId: string; burnAfterRead: number; historyPaused: number | null }>;
-    const shares = rows.slice(0, 50).map(row => ({ ...row, burnAfterRead: !!row.burnAfterRead,
+    const now = Date.now();
+    const rows = summaries({ documentId: id.data, now, after: after.data ?? '' }) as Array<{
+      publicationId: string; burnAfterRead: number; historyPaused: number | null }>;
+    const visibleRows = rows.slice(0, DESTINATION_PAGE_SIZE);
+    const failures = latestFailures(visibleRows, now);
+    const shares = visibleRows.map(row => ({ ...row, burnAfterRead: !!row.burnAfterRead,
       historyPaused: !!row.historyPaused,
-      latestFailure: latestFailure(row.publicationId) }));
+      latestFailure: failures.get(row.publicationId) ?? null }));
     return { code: 0, message: '', requestId: request.id, data: { shares, shareOrigin: shareOriginOf(shareUrl),
-      next: rows.length > 50 ? shares.at(-1)!.publicationId : null, verifiedAt: Date.now() } };
+      next: rows.length > DESTINATION_PAGE_SIZE ? shares.at(-1)!.publicationId : null, verifiedAt: Date.now() } };
   });
 
   app.get<{ Params: { documentId: string }; Querystring: { publicationId?: string } }>('/api/device/related-shares/:documentId', async (request, reply) => {
@@ -345,12 +367,16 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
     if (!parsed.success) return fail(request, reply, 400, 'BAD_REQUEST', '文档 ID 无效。');
     const selected = publicationIdSchema.optional().safeParse(request.query.publicationId);
     if (!selected.success) return fail(request, reply, 400, 'BAD_REQUEST', '分享标识无效。');
-    const rows = relatedShares.all(selected.data ?? null, selected.data ?? null, Date.now(), parsed.data, parsed.data) as RelatedRow[];
+    const now = Date.now();
+    const rows = relatedShares({ documentId: parsed.data, now }, selected.data) as RelatedRow[];
+    const membersByRevision = readShareMembersBatch(db, rows.map(row => row.revisionId));
+    const failures = latestFailures(rows, now);
     // 同一条链接可能同时命中「根直接」和「目录成员」两个条件；按 publication 去重，避免列表重复。
     const seen = new Set<string>();
     const shares = rows.flatMap((row) => {
       if (seen.has(row.publicationId)) return [];
-      const members = readShareMembers(db, row.revisionId, row.rootDocumentId, row.rootTitle, row.directoryCount);
+      const members = describeShareMembers(membersByRevision.get(row.revisionId) ?? [],
+        row.rootDocumentId, row.rootTitle, row.directoryCount);
       // 成员残缺时无法断言链接包含哪些文档，宁可不出现在列表里，也不返回猜测的范围。
       if (!members.membersComplete || !members.members.some((member) => member.documentId === parsed.data)) return [];
       // 只核对成员身份与路径格式/唯一性；整本分享允许成员分布在多个顶层目录，不能要求都在 root 子树下。
@@ -386,7 +412,7 @@ export function registerShareWorkflowRoutes(app: FastifyInstance, db: AppDatabas
           remark: row.workflowRemark ?? '',
           updatedAt: row.updatedAt,
         }),
-        latestFailure: latestFailure(row.publicationId),
+        latestFailure: failures.get(row.publicationId) ?? null,
       }];
     });
     // 分享域名与记录、分享列表一致，由插件据此还原完整地址。

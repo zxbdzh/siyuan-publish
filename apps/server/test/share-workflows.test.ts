@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { load } from 'cheerio';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
@@ -22,6 +23,7 @@ const shortIncomplete = 'defghijklmnopqrstuvwxy';
 
 let dataDir: string;
 let db: AppDatabase;
+let config: Config;
 let app: ReturnType<typeof buildApp>;
 let device: { id: string; authorization: string };
 let directoryShare: { publicationId: string; revisionId: string };
@@ -78,7 +80,7 @@ function related(documentId: string) {
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'siyuan-share-workflows-'));
   db = await openDatabase(dataDir);
-  const config: Config = {
+  config = {
     nodeEnv: 'test', host: '127.0.0.1', port: 8080, dataDir, logLevel: 'silent',
     siteUrl: 'https://publish.example.test', githubClientId: 'fixture-client', githubClientSecret: 'fixture-secret',
   };
@@ -146,6 +148,70 @@ describe('相关分享列表', () => {
       latestFailure: { jobId: failedJobId, code: 'EXPORT_FAILED', message: '子文档正文导出失败',
         occurredAt: 5_000, documentId: childId } });
     expect(single.members).toEqual([{ documentId: childId, title: '接口说明', treePath: null, position: 0 }]);
+  });
+
+  it('去向跨页不漏不重，三种分享列表都不逐条查询', async () => {
+    const ids = [directoryShare.publicationId, db.prepare('SELECT publication_id FROM publish_jobs WHERE id = ?')
+      .pluck().get(failedJobId) as string];
+    db.transaction(() => {
+      for (let i = 0; i < 50; i++) {
+        const publicationId = randomUUID();
+        ids.push(publicationId);
+        seedShare({ publicationId, revisionId: randomUUID(), shortId: `bench${String(i).padStart(17, '0')}`,
+          rootDocumentId: childId, directoryCount: 0, title: `版本 ${i}`, html: '<p>正文</p>', createdAt: 6000 + i });
+      }
+    })();
+    // 只统计实际执行次数（包括预编译语句），不用耗时作 CI 门槛，也不记录 SQL 参数。
+    let queries = 0;
+    const traced = new Database(db.name, { verbose: () => { queries++; } });
+    const server = buildApp({ config, db: traced, setupToken: 'fixture-setup', logger: false });
+    const read = async (path: string) => {
+      queries = 0;
+      const response = await server.inject({ url: `/api/device/${path}`, headers: { authorization: device.authorization } });
+      expect(response.statusCode).toBe(200);
+      expect(queries).toBeLessThanOrEqual(6);
+      return response.json().data;
+    };
+    try {
+      await server.ready();
+      expect((await read(`destinations/${otherId}`)).shares).toEqual([]);
+      expect((await read(`related-shares/${otherId}`)).shares).toEqual([]);
+      const first = await read(`destinations/${childId}`);
+      expect(first.shares).toHaveLength(50);
+      expect(first.next).toBe(first.shares[49].publicationId);
+      const second = await read(`destinations/${childId}?after=${first.next}`);
+      expect(second.next).toBeNull();
+      const all = [...first.shares, ...second.shares];
+      expect(all.map(item => item.publicationId)).toEqual(ids.sort());
+      expect(all.filter(item => item.latestFailure).map(item => item.latestFailure.jobId)).toEqual([failedJobId]);
+      const full = await read(`related-shares/${childId}`);
+      expect(full.shares).toHaveLength(52);
+      expect(full.shares[0].members).toEqual([{ documentId: childId, title: '版本 49', treePath: null, position: 0 }]);
+      expect((await read(`shares/${childId}`)).shares).toHaveLength(51);
+    } finally {
+      await server.close();
+      traced.close();
+    }
+  });
+
+  it('指定去向仍须命中当前成员；同一时间入队的成功任务覆盖旧失败，不能串到其他链接', async () => {
+    const singleId = db.prepare('SELECT publication_id FROM publish_jobs WHERE id = ?').pluck().get(failedJobId);
+    const select = async (id: string, publicationId: string) => (await app.inject({
+      url: `/api/device/related-shares/${id}?publicationId=${publicationId}`,
+      headers: { authorization: device.authorization },
+    })).json().data.shares;
+    expect(await select(otherId, directoryShare.publicationId)).toEqual([]);
+    expect(await select(childId, directoryShare.publicationId)).toMatchObject([{ publicationId: directoryShare.publicationId }]);
+    db.prepare(`INSERT INTO publish_jobs (id, publication_id, device_epoch, state, created_at, updated_at)
+      SELECT ?, publication_id, 0, 'done', created_at, updated_at FROM publish_jobs WHERE id = ?`)
+      .run(randomUUID(), failedJobId);
+    const interrupted = randomUUID();
+    db.prepare(`INSERT INTO publish_jobs (id, publication_id, device_epoch, state, error_code, created_at, updated_at)
+      VALUES (?, ?, 0, 'interrupted', 'STOPPED', 6000, 6000)`).run(interrupted, directoryShare.publicationId);
+    expect((await related(childId)).json().data.shares).toMatchObject([
+      { publicationId: singleId, latestFailure: null },
+      { publicationId: directoryShare.publicationId, latestFailure: { jobId: interrupted, code: 'STOPPED' } },
+    ]);
   });
 
   it('同一链接同时满足根直接与目录成员时只返回一次，且成员路径身份必须可验证', async () => {

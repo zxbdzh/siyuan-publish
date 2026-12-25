@@ -8,7 +8,7 @@ import { AUTO_SHARE_PROTOCOL_VERSION, isAutomaticPostProtocol, documentIdSchema,
 import { checkProtection, protectionMessages } from './document-protection.js';
 import { markMemberChanges } from './share-members.js';
 import { checkAutoPost } from './auto-post.js';
-import { checkAutoShare, readShareMembers } from './auto-share.js';
+import { checkAutoShare, describeShareMembers, readShareMembers, readShareMembersBatch } from './auto-share.js';
 import { checkShareChange, getShareChangeTarget, sameShareFiles, shareChangeErrorMessage } from './share-change.js';
 import { checkManualShareExclusions } from './share-workflows.js';
 import { copyShareDynamicScopes, saveDynamicScope, saveShareDynamicScopes } from './dynamic-scope.js';
@@ -76,10 +76,11 @@ export function registerShareJobs(app: FastifyInstance, db: AppDatabase, dataDir
     const rows = documentShares.all(parsed.data, Date.now()) as Array<{ publicationId: string; shareUrl: string;
       revisionId: string; title: string; visibility: 'link' | 'public' | 'password'; hasPassword: number;
       burnAfterRead: number; expiresAt: number | null; directoryCount: number | null }>;
+    const members = readShareMembersBatch(db, rows.map(row => row.revisionId));
     return { code: 0, message: '', data: {
       shares: rows.map(({ title, directoryCount, hasPassword, burnAfterRead, ...row }) => ({
         ...row, hasPassword: hasPassword === 1, burnAfterRead: burnAfterRead === 1,
-        ...readShareMembers(db, row.revisionId, parsed.data, title, directoryCount),
+        ...describeShareMembers(members.get(row.revisionId) ?? [], parsed.data, title, directoryCount),
       })),
       automaticShare: true,
       shareOrigin: shareOriginOf(shareUrl),
