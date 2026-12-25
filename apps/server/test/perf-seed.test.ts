@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -25,6 +26,48 @@ beforeEach(async () => {
 afterEach(async () => {
   db.close();
   await rm(dataDir, { recursive: true, force: true });
+});
+
+it('重复访问公开首页不重查文章，撤下、改名和停用目录后立即更新', async () => {
+  seedSyntheticBlog({ db, count: 30 });
+  let queries = 0;
+  const traced = new Database(db.name, { verbose: () => { queries++; } });
+  const app = buildApp({ config: { ...config, homeDocumentId: '20260101000000-0000000' },
+    db: traced, setupToken: 'fixture-setup', logger: false });
+  const home = async () => {
+    queries = 0;
+    const response = await app.inject('/');
+    expect(response.statusCode).toBe(200);
+    const nonce = /'nonce-([^']+)'/.exec(String(response.headers['content-security-policy']))?.[1];
+    expect(nonce).toBeTruthy();
+    expect(response.body).toContain(`nonce="${nonce}"`);
+    return { body: response.body, nonce };
+  };
+  try {
+    const first = await home();
+    expect(first.body).toContain('基准文章 29：');
+    const next = await home();
+    expect(next.nonce).not.toBe(first.nonce);
+    expect(next.body).not.toContain(first.nonce);
+    expect(next.body).toContain('基准文章 29：');
+    expect(next.body).toContain('合成正文 0。');
+    // 允许站点初始化检查和版本核对，不允许重读目录、正文、专题和两组列表。
+    expect(queries).toBeLessThanOrEqual(3);
+
+    traced.prepare("UPDATE posts SET status = 'withdrawn' WHERE alias = 'bench-29'").run();
+    expect((await home()).body).not.toContain('基准文章 29：');
+    // 另一个连接提交的变更不会增加当前连接的写入计数。
+    db.prepare("UPDATE blog_roots SET nav_name = '新目录名称'").run();
+    expect((await home()).body).toContain('新目录名称');
+    db.prepare('UPDATE blog_roots SET enabled = 0').run();
+    const hidden = await home();
+    expect(hidden.body).not.toContain('新目录名称');
+    expect(hidden.body).not.toContain('基准文章 28：');
+    expect(hidden.body).not.toContain('合成正文 0。');
+  } finally {
+    await app.close();
+    traced.close();
+  }
 });
 
 it('合成文章可以走真实的首页、文章、搜索、标签和归档查询', async () => {

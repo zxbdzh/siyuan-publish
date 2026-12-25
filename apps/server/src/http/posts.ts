@@ -76,7 +76,7 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     return entries.map((entry) => ({ ...entry, tags: tags.get(entry.publicationId) ?? [] }));
   };
 
-  function homePage(nonce: string, preview?: Topic) {
+  function homeContent(preview?: Topic) {
     const roots = discovery.roots();
     // 只取最近 20 篇；1 万篇时全量加载元数据会让首页明显变慢。
     const featured = config.homeDocumentId ? discovery.entryByDocument(config.homeDocumentId) : undefined;
@@ -93,12 +93,31 @@ export function registerPostRoutes(app: FastifyInstance, db: AppDatabase, page: 
     const selections = topics.list(preview);
     const listing = homeListing(links, withTags(discovery.recent(recentLimit)), withTags(discovery.revised(8)), topicShelf(selections, true));
     const body = html === undefined ? undefined : prepareArticleHtml(html);
+    return { hasTopics: !!selections.length, listing, html: body?.html ?? null,
+      ...(body ? { features: body.features } : {}) };
+  }
+
+  // 目录版本不包含专题、标签和根目录开关。两种计数分别覆盖本连接写入与其他连接提交。
+  const localWrites = db.prepare('SELECT total_changes()').pluck();
+  const externalVersion = db.prepare('PRAGMA data_version').pluck();
+  let cachedHome: { writes: number; version: number; content: ReturnType<typeof homeContent> } | undefined;
+  function publicHome() {
+    const writes = localWrites.get() as number;
+    const version = externalVersion.get() as number;
+    if (!cachedHome || cachedHome.writes !== writes || cachedHome.version !== version) {
+      cachedHome = { writes, version, content: homeContent() };
+    }
+    return cachedHome.content;
+  }
+
+  function homePage(nonce: string, preview?: Topic) {
+    // 草稿预览不读写公开缓存，带 nonce 的页面外壳始终按请求生成。
     return renderArticlePage({ ...page, nonce, title: page.siteName ?? defaultTitle, trackVisits: !preview,
-      hasTopics: !!selections.length,
       blog: { section: 'home', note: config.siteDescription || '从最近的文章读起，也可以翻阅目录，寻找感兴趣的主题。' },
-      ...(body ? { features: body.features } : {}), html: body?.html ?? null, listing,
+      ...(preview ? homeContent(preview) : publicHome()),
     });
   }
+
   function topicPage(topic: Topic, nonce: string, trackVisits = true) {
     return renderArticlePage({ ...page, nonce, title: topic.title, html: null, hasTopics: true, trackVisits,
       blog: { section: 'topics', note: `共 ${topic.articles.length} 篇`, parent: { url: '/topics', label: '全部专题' } },

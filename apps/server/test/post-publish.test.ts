@@ -201,6 +201,7 @@ it('专题草稿、连读与分享推荐按当前可见文章解析，失效时�
   const preview = (await get('/' + id + '/preview')).json().data;
   expect(preview.home).toContain('交付 &lt;专题&gt;');
   expect(preview.page).not.toContain('/api/visits');
+  expect((await app.inject('/')).body).not.toContain('交付 &lt;专题&gt;');
   db.prepare("UPDATE posts SET discoverable=0 WHERE publication_id=?").run(a);
   expect((await post('/' + id + '/publish', { version, proof: preview.proof })).statusCode).toBe(409);
   db.prepare("UPDATE posts SET discoverable=1 WHERE publication_id=?").run(a);
