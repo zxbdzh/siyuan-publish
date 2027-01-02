@@ -23,6 +23,29 @@ export function rewriteDocumentLinks(html: string, assets: readonly Pick<AssetRe
   // M1 没有标签公开配置，按 D40 隐藏正文中的标签。
   $('[data-type~="tag"]').remove();
 
+  // 嵌入占位只接受本篇已上传且存在的 .html 附件，拒绝外部地址或未声明路径。
+  $('div[data-syp-html-block]').each((_, element) => {
+    const node = $(element);
+    let path = '';
+    try { path = decodeURIComponent(node.attr('data-syp-html-block') ?? ''); } catch { path = ''; }
+    const hash = sha256HexSchema.safeParse(path.toLowerCase().endsWith('.html') ? resources.get(path) : undefined);
+    if (!hash.success) {
+      node.remove();
+      return;
+    }
+    const filename = path.slice(path.lastIndexOf('/') + 1);
+    const frame = $('<iframe></iframe>').attr({
+      class: 'syp-html-block',
+      src: `/assets/${hash.data}/${encodeURIComponent(filename)}?embed=1`,
+      sandbox: 'allow-scripts',
+      referrerpolicy: 'no-referrer',
+      loading: 'lazy',
+    });
+    const style = node.attr('style');
+    if (style) frame.attr('style', style);
+    node.replaceWith(frame);
+  });
+
   // 仅链接分享不可自动发现，思源引用保留原文。
   const blockRefs = '[data-type~="block-ref"]';
   $(`a[href^="siyuan:"], ${blockRefs}, ${blockRefs} a, a:has(${blockRefs})`).each((_, element) => {

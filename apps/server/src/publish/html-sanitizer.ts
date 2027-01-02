@@ -34,6 +34,7 @@ export function sanitizeDocumentHtml(html: string): string {
     allowedAttributes: {
       '*': ['class', 'style', 'data-node-id', 'data-type', 'data-subtype', 'data-content', 'data-task',
         'data-language', 'data-ref-id'],
+      div: ['data-syp-html-block'],
       h1: ['id'], h2: ['id'], h3: ['id'], h4: ['id'], h5: ['id'], h6: ['id'],
       a: ['href', 'title'], img: ['src', 'alt', 'title', 'width', 'height'],
       td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan', 'scope'], ol: ['start'],

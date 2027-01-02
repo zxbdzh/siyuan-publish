@@ -342,10 +342,10 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
     });
   });
 
-  app.get<{ Params: { hash: string; filename: string }; Querystring: { share?: unknown; preview?: unknown } }>(
+  app.get<{ Params: { hash: string; filename: string }; Querystring: { share?: unknown; preview?: unknown; embed?: unknown } }>(
     '/assets/:hash/:filename', async (request, reply) => {
       const { hash, filename } = request.params;
-      const { share, preview } = request.query;
+      const { share, preview, embed } = request.query;
       privateResponse(reply).header('content-security-policy', "default-src 'none'; sandbox");
       const missing = () => reply.code(404).type('text/plain; charset=utf-8').send('资源不可用');
       if (!sha256HexSchema.safeParse(hash).success) return missing();
@@ -368,6 +368,12 @@ export function registerShareRoutes(app: FastifyInstance, db: AppDatabase, dataD
         throw error;
       }
       // 用户上传的 HTML、SVG 等主动内容只能下载，文件名只用于下载提示。
+      if (embed === '1' && resolved.mime === 'text/html') {
+        return reply.type('text/html; charset=utf-8')
+          .header('content-disposition', 'inline')
+          .header('content-security-policy', "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self' data: https:; media-src 'self' https: http:; connect-src 'none'; frame-src https: http:; form-action 'none'; base-uri 'none'")
+          .send(file.createReadStream());
+      }
       const inline = inlineImages.has(resolved.mime);
       const encoded = encodeURIComponent(filename).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`);
       return reply.type(inline ? resolved.mime : 'application/octet-stream').header('content-length', resolved.size)

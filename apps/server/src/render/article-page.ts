@@ -231,6 +231,7 @@ body { margin: 0; font-family: var(--b3-font-family, 'PingFang SC', 'Microsoft Y
 .protyle { max-inline-size: 100%; }
 .protyle-wysiwyg { outline: none; }
 .protyle-wysiwyg img { max-inline-size: 100%; height: auto; }
+.protyle-wysiwyg iframe.syp-html-block { display: block; width: 100%; max-width: 100%; min-height: 320px; height: 480px; border: 0; background: transparent; }
 .protyle-wysiwyg .table-scroll { overflow-x: auto; }
 .protyle-wysiwyg .katex-display { overflow-x: auto; overflow-y: hidden; }
 /* 思源只给 KaTeX 行加了左侧弹性占位；没有右侧占位时整条公式会被推到行尾，补对称占位让它居中。 */

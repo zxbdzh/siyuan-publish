@@ -9,7 +9,7 @@ export function blogBodyMetadata(html: string) {
     .map((element) => plainText($(element).text())).find(Boolean);
   return {
     // 无文字的图片、图表和分隔线仍然是正文，空编辑器占位则只是目录。
-    hasBody: Number(Boolean(bodyText || $('img[src], hr, [data-content]:not([data-content=""])').length)),
+    hasBody: Number(Boolean(bodyText || $('img[src], hr, [data-content]:not([data-content=""]), iframe.syp-html-block[src]').length)),
     autoSummary: firstParagraph ? [...firstParagraph].slice(0, 160).join('') + ([...firstParagraph].length > 160 ? '…' : '') : null,
     // 搜索索引与短词 LIKE 兜底都读这份纯文本，避免每次查询再从 HTML 里剥标签。
     text: bodyText,

@@ -24,11 +24,11 @@ export function prepareArticleHtml(html: string, options: { share?: string } = {
 
   if (options.share) {
     // 附件地址必须携带当前分享凭据，内容哈希本身不代表访问权限。
-    for (const [tag, attr] of [['img', 'src'], ['a', 'href']] as const) {
+    for (const [tag, attr] of [['img', 'src'], ['a', 'href'], ['iframe.syp-html-block', 'src']] as const) {
       $(`${tag}[${attr}^="/assets/"]`).each((_, element) => {
         const node = $(element);
         const value = node.attr(attr)!;
-        if (!value.includes('?')) node.attr(attr, `${value}?share=${options.share}`);
+        if (!/[?&]share=/.test(value)) node.attr(attr, `${value}${value.includes('?') ? '&' : '?'}share=${options.share}`);
       });
     }
   }

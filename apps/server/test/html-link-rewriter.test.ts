@@ -75,3 +75,18 @@ it('缺失或格式无效的资源降级，原始 HTML 不能指定站内路由'
 
   expect(output).toBe('<a>站内地址</a><img alt="未声明"><a>目录格式无效</a><img alt="无效地址"><a>未入库</a><p>正文</p>');
 });
+
+it('嵌入占位只匹配已声明的 HTML 附件并生成沙箱 iframe，普通 iframe 仍删除', () => {
+  const output = rewriteDocumentLinks([
+    '<div data-syp-html-block="assets%2Fdemo.html" style="height: 320px"></div>',
+    '<div data-syp-html-block="embeds%2F20261203120000-abcdefg.html"></div>',
+    '<div data-syp-html-block="https%3A%2F%2Fevil.test%2Fa.html"></div>',
+    '<div data-syp-html-block="assets%2Fmissing.html"></div>',
+    '<iframe src="https://evil.test/"></iframe>',
+  ].join(''), [
+    { path: 'assets/demo.html', hash: attachmentHash },
+    { path: 'assets/other.html', hash: imageHash },
+  ]);
+
+  expect(output).toBe(`<iframe class="syp-html-block" src="/assets/${attachmentHash}/demo.html?embed=1" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" style="height:320px"></iframe>`);
+});

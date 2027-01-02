@@ -317,5 +317,6 @@ export function registerHistoryRoutes(app: FastifyInstance, db: AppDatabase,
  * 预览页把附件地址标记上版本号，由作者会话单独授权。
  */
 function withPreviewAssets(html: string, revisionId: string): string {
-  return html.replace(/(\/assets\/[0-9a-f]{64}\/[^"'\s<>)]+)/g, (match) => `${match}?preview=${revisionId}`);
+  return html.replace(/\/assets\/[0-9a-f]{64}\/[^"'\s<>)]+/g, (match) =>
+    `${match}${match.includes('?') ? '&' : '?'}preview=${revisionId}`);
 }

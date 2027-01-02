@@ -96,6 +96,12 @@ it('分享凭据只补到站内资源地址上', () => {
   expect(result.html).toContain('href="https://example.test"');
 });
 
+it('嵌入 iframe 在分享页同时携带 embed 标记和分享凭据', () => {
+  const result = prepareArticleHtml('<iframe class="syp-html-block" src="/assets/abc/demo.html?embed=1" sandbox="allow-scripts"></iframe>', { share: 'share-id-123' });
+  expect(result.html).toContain('src="/assets/abc/demo.html?embed=1&amp;share=share-id-123"');
+  expect(result.html).toContain('sandbox="allow-scripts"');
+});
+
 it('收集正文 h1—h4 的锚点，生成目录数据', () => {
   const result = prepareArticleHtml('<h1 id="article-top">总标题</h1><p>x</p>'
     + '<h2 id="article-one">第一节</h2><h3 id="article-two">小节</h3>'

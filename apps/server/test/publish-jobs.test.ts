@@ -720,6 +720,26 @@ it('附件仅对有权限的当前分享可用，撤销后页面和附件立即�
   expect(download.rawPayload).toEqual(attachment.bytes);
   expect((await app.inject(imageUrl.split('?')[0]!)).statusCode).toBe(404);
 
+  const embedPage = fixture();
+  const embedBody = Buffer.from('<div data-syp-html-block="assets%2Fnotes.html" style="height: 400px"></div><p>正文</p>');
+  embedPage.documents[0]!.digest = digest(embedBody);
+  embedPage.documents[0]!.assets = [{ path: attachment.path, size: attachment.bytes.length, hash: digest(attachment.bytes), mime: attachment.type }];
+  expect((await upload(embedPage, [{ ...files[0]!, bytes: embedBody }, attachment])).statusCode).toBe(202);
+  const embedResult = await finished(embedPage.jobId);
+  expect(embedResult.state).toBe('done');
+  const embedHtml = (await app.inject(new URL(embedResult.shareUrl).pathname)).body;
+  const frameSrc = /<iframe[^>]*src="([^"]+)"/.exec(embedHtml)?.[1]?.replace(/&amp;/g, '&');
+  expect(frameSrc).toMatch(/^\/assets\/[a-f0-9]{64}\/notes\.html\?embed=1&share=/);
+  expect(embedHtml).toContain('sandbox="allow-scripts"');
+  const framed = await app.inject(frameSrc!);
+  expect(framed.statusCode).toBe(200);
+  expect(framed.headers['content-type']).toContain('text/html');
+  expect(framed.headers['content-security-policy']).toContain('sandbox allow-scripts');
+  expect(framed.headers['content-security-policy']).toContain("connect-src 'none'");
+  expect((await app.inject(frameSrc!.replace(/&share=.*/, ''))).statusCode).toBe(404);
+  // 未带 embed=1 的 HTML 附件仍强制下载。
+  expect((await app.inject(`${frameSrc!.split('?')[0]}?${frameSrc!.split('?')[1]!.replace('embed=1&', '')}`)).headers['content-disposition']).toContain('attachment');
+
   const other = fixture();
   other.documents[0]!.assets = [];
   expect((await upload(other, [files[0]!])).statusCode).toBe(202);
