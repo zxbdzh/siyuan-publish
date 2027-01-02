@@ -130,6 +130,7 @@ export function hasBlogBody(source: Pick<SourceDocument, 'html' | 'assets'>): bo
     const attrs = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
     if (attrs.class?.split(/\s+/).some((name) => /^(?:protyle-attr|protyle-icons|protyle-action__(?!language$)[-\w]+)$/.test(name)) ||
         attrs['data-type']?.split(/\s+/).includes('tag')) continue;
+    if (node.tagName === 'div' && attrs['data-syp-html-block']) return true;
     if (node.tagName === 'hr' || attrs['data-content']) return true;
     if (node.tagName === 'img' && attrs.src) {
       const address = attrs.src.replace(/[\t\r\n]/g, '').trim();

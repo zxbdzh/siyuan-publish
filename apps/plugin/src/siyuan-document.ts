@@ -37,6 +37,105 @@ const nonBodyTags = new Set(['script', 'style', 'textarea', 'option', 'xmp', 'no
 
 type AssetLink = { encoded: string; boxScoped: boolean };
 
+type HtmlEmbed = { id: string; sourcePath?: string; html?: string; style?: string };
+
+const htmlAssetPattern = /\.html$/i;
+
+// 导出预览走 PDF 分支，会把 iframe 块转成超链接；从源 AST 取回原始块内容，避免丢失交互 HTML。
+function findHtmlEmbeds(raw: string): HtmlEmbed[] {
+  const embeds: HtmlEmbed[] = [];
+  const stack: unknown[] = [JSON.parse(raw)];
+  while (stack.length) {
+    const node = stack.pop();
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+      continue;
+    }
+    if (!node || typeof node !== 'object') continue;
+    const record = node as Record<string, unknown>;
+    const id = typeof record.ID === 'string' ? record.ID : '';
+    const props = record.Properties && typeof record.Properties === 'object'
+      ? record.Properties as Record<string, unknown> : {};
+    const style = typeof props.style === 'string' ? props.style : undefined;
+    if (record.Type === 'NodeHTMLBlock' && typeof record.Data === 'string' && record.Data.trim() && siyuanId.test(id)) {
+      embeds.push({ id, html: record.Data, ...(style ? { style } : {}) });
+    } else if (record.Type === 'NodeIFrame' && typeof record.Data === 'string' && siyuanId.test(id)) {
+      const frame = parseFragment(record.Data).childNodes.find(
+        (child): child is DefaultTreeAdapterTypes.Element => 'tagName' in child && child.tagName === 'iframe');
+      const src = frame?.attrs.find((attr) => attr.name === 'src')?.value.trim();
+      if (!src) continue;
+      const [location = ''] = src.split(/[?#]/, 1);
+      if (/^(?:\.\/|\/)?assets\//.test(src)) {
+        let path: string | undefined;
+        try {
+          const candidate = decodeURIComponent(location.replace(/^(?:\.\/|\/)/, ''));
+          if (assetPath(location.replace(/^(?:\.\/|\/)/, '')) && htmlAssetPattern.test(candidate)) path = candidate;
+        } catch { /* 非安全路径按不可嵌入处理。 */ }
+        if (path) {
+          embeds.push({ id, sourcePath: path, ...(style ? { style } : {}) });
+          continue;
+        }
+      }
+      if (/^https?:\/\//i.test(src) && URL.canParse(src)) {
+        const safeSrc = src.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+        const safeStyle = (style ?? 'width:100%;aspect-ratio:16/9;border:0').replace(/[<>"]/g, '');
+        embeds.push({ id,
+          html: `<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe src="${safeSrc}" style="${safeStyle}" allowfullscreen loading="lazy"></iframe></body>`,
+          ...(style ? { style } : {}) });
+      }
+    }
+    if (Array.isArray(record.Children)) {
+      for (let i = record.Children.length - 1; i >= 0; i--) stack.push(record.Children[i]);
+    }
+  }
+  return embeds;
+}
+
+// 只把宽高等几何样式交给嵌入框架，其余布局样式仍留在正文容器上。
+function frameSizeStyle(style: string | undefined): string | undefined {
+  if (!style) return undefined;
+  const allowed = /^(?:width|height|min-height|max-height|aspect-ratio)$/i;
+  const declarations = style.split(';').map((part) => part.trim()).filter((part) => {
+    const [name, value = ''] = part.split(':', 2).map((item) => item.trim());
+    return Boolean(name && allowed.test(name) && value && !/url\(|expression\(|javascript:|!important/i.test(value));
+  });
+  return declarations.length ? declarations.join(';') : undefined;
+}
+
+function replaceHtmlEmbedBlocks(html: string, embeds: readonly HtmlEmbed[],
+  blockPath: (embed: HtmlEmbed) => string): string {
+  if (!embeds.length) return html;
+  const byId = new Map(embeds.map((embed) => [embed.id, embed]));
+  const root = parseFragment(html, { sourceCodeLocationInfo: true });
+  const edits: { start: number; end: number; value: string }[] = [];
+  const stack: DefaultTreeAdapterTypes.ChildNode[] = [...root.childNodes];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (!('tagName' in node)) continue;
+    const id = node.attrs.find((attr) => attr.name === 'data-node-id')?.value;
+    const embed = id ? byId.get(id) : undefined;
+    if (embed) {
+      const location = node.sourceCodeLocation;
+      const path = blockPath(embed);
+      const size = frameSizeStyle(embed.style);
+      // 属性值仅含安全相对路径，直接写入占位属性供服务端校验映射。
+      if (location) edits.push({ start: location.startOffset, end: location.endOffset,
+        value: `<div data-syp-html-block="${encodeURIComponent(path)}"${size ? ` style="${size}"` : ''}></div>` });
+      continue;
+    }
+    for (const child of node.childNodes) stack.push(child);
+  }
+  const parts: string[] = [];
+  let offset = 0;
+  for (const { start, end, value } of edits.sort((a, b) => a.start - b.start)) {
+    if (start < offset) continue;
+    parts.push(html.slice(offset, start), value);
+    offset = end;
+  }
+  parts.push(html.slice(offset));
+  return parts.join('');
+}
+
 function assetPath(encoded: string): string | undefined {
   try {
     // 与服务端一致：逐段解码一次，分隔符必须出现在原始路径中。
@@ -289,10 +388,15 @@ export async function exportDocument(documentId: string, notebookId: string, tra
 /** 分享和博客取同一份源稿。题头图不在正文中时只能进入博客，不能凭文件名跨去向补图。 */
 export async function freezeDocument(documentId: string, notebookId: string, transport: PublishTransport, blog: boolean, untitled: string) {
   const snapshot = await readExport(documentId, notebookId, transport, blog, untitled);
-  const { source, content, raw, path, paths, directory } = snapshot;
+  const { source, content, raw, path, paths, inlinePaths, fileEmbeds, directory } = snapshot;
   const shared = collectAssets(content, notebookId, false);
+  const keepPaths = new Set<string>();
+  for (const assetPath of [...inlinePaths, ...fileEmbeds.keys()]) {
+    if (shared.html.includes(`data-syp-html-block="${encodeURIComponent(assetPath)}"`)) keepPaths.add(assetPath);
+  }
   const share: SourceDocument = { documentId, notebookId, title: source.title, hpath: source.hpath,
-    sourceUpdatedAt: source.sourceUpdatedAt, html: shared.html, assets: source.assets.filter(asset => shared.paths.has(asset.path)),
+    sourceUpdatedAt: source.sourceUpdatedAt, html: shared.html,
+    assets: source.assets.filter(asset => shared.paths.has(asset.path) || keepPaths.has(asset.path)),
     ...(source.av ? { av: source.av } : {}), dynamicScope: source.dynamicScope ?? [] };
   const unchanged = async () => {
     if (await documentPath(documentId, notebookId, transport) !== path ||
@@ -304,8 +408,11 @@ export async function freezeDocument(documentId: string, notebookId: string, tra
           JSON.stringify(dynamic.av) !== JSON.stringify(source.av)) return false;
     }
     for (const asset of source.assets) {
-      const fresh = await readAsset(transport, asset.path, paths.get(asset.path)!, notebookId, directory, maxAsset, SHARE_SOURCE_MIB);
-      if (fresh.size !== asset.blob.size || fresh.type !== asset.blob.type) return false;
+      const link = paths.get(asset.path);
+      // 内联 HTML 块字节来自 raw（上面已核对未变）；磁盘文件与 HTML 嵌入都复核字节内容。
+      if (!link || (inlinePaths.includes(asset.path))) continue;
+      const fresh = await readAsset(transport, asset.path, link, notebookId, directory, maxAsset, SHARE_SOURCE_MIB);
+      if (fresh.size !== asset.blob.size || (!fileEmbeds.has(asset.path) && fresh.type !== asset.blob.type)) return false;
       const bytes = new Uint8Array(await fresh.arrayBuffer());
       const before = new Uint8Array(await asset.blob.arrayBuffer());
       if (!bytes.every((value, index) => before[index] === value)) return false;
@@ -346,11 +453,29 @@ async function readExport(documentId: string, notebookId: string, transport: Pub
     throw pluginError('errorSiyuanDocumentTreeChanged', '导出期间源文档已变化，请重新预览。');
   }
   const encoder = new TextEncoder();
-  if (encoder.encode(content).byteLength > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
-  const { html, paths } = collectAssets(content, notebookId, blog);
+  const embeds = findHtmlEmbeds(raw);
+  const inlineBytes = new Map<string, string>();
+  const fileEmbeds = new Map<string, AssetLink>();
+  for (const embed of embeds) {
+    const assetPath = embed.sourcePath ?? `embeds/${embed.id}.html`;
+    if (embed.html !== undefined) inlineBytes.set(assetPath, embed.html);
+    else fileEmbeds.set(assetPath, { encoded: assetPath.split('/').map(encodeURIComponent).join('/'), boxScoped: false });
+  }
+  const contentHtml = replaceHtmlEmbedBlocks(content, embeds,
+    (embed) => embed.sourcePath ?? `embeds/${embed.id}.html`);
+  // collectAssets 会收集普通 a[href]，占位块已替换完原链接，不会重复收集嵌入 HTML 附件。
+  const { html, paths } = collectAssets(contentHtml, notebookId, blog);
   const htmlBytes = encoder.encode(html).byteLength;
   if (htmlBytes > maxHtml) throw pluginError('errorSiyuanDocumentBodyTooLarge', '思源正文超过 4 MiB。');
-  if (paths.size > maxAssets) {
+  const activeFileEmbeds = new Map<string, AssetLink>();
+  for (const [assetPath, link] of fileEmbeds) {
+    if (!html.includes(`data-syp-html-block="${encodeURIComponent(assetPath)}"`)) continue;
+    activeFileEmbeds.set(assetPath, link);
+    if (!paths.has(assetPath)) paths.set(assetPath, link);
+  }
+  const inlinePaths = [...inlineBytes.keys()].filter((assetPath) =>
+    html.includes(`data-syp-html-block="${encodeURIComponent(assetPath)}"`));
+  if (paths.size + inlinePaths.length > maxAssets) {
     throw pluginError('errorSiyuanTooManyAssets', '思源附件数量超过 99 个。', { limit: 99 });
   }
   // 题头图通常不在正文里出现过，需要单独并入本篇附件一起上传，服务端才能取到它。
@@ -359,7 +484,7 @@ async function readExport(documentId: string, notebookId: string, transport: Pub
     paths.set(titleImage, { encoded: titleImage.split('/').map(encodeURIComponent).join('/'), boxScoped: false });
   }
   // 批次预算包含每篇正文和独立附件，在读取下一批附件前就检查剩余空间。
-  if (budget && paths.size + 1 > budget.files) throw tooManyShareFiles();
+  if (budget && paths.size + inlinePaths.length + 1 > budget.files) throw tooManyShareFiles();
   if (budget && htmlBytes > budget.bytes) throw shareTooLarge();
   const directory = `${notebookId}${path.slice(0, path.lastIndexOf('/'))}`;
   const assets: SourceDocument['assets'] = [];
@@ -368,10 +493,17 @@ async function readExport(documentId: string, notebookId: string, transport: Pub
   // 整批剩余额度低于单篇上限时，超限是批次装不下而不是这一篇太大，提示要指向减少勾选。
   const batchLimited = batchBytes < sourceLimitMib * mib;
   let remaining = Math.min(sourceLimitMib * mib, batchBytes) - htmlBytes;
+  for (const assetPath of inlinePaths) {
+    const blob = new Blob([inlineBytes.get(assetPath)!], { type: 'text/html' });
+    remaining -= blob.size;
+    if (remaining < 0) throw shareTooLarge();
+    assets.push({ path: assetPath, blob });
+  }
   for (const [path, link] of paths) {
     let blob: Blob;
     try {
       blob = await readAsset(transport, path, link, notebookId, directory, remaining, sourceLimitMib);
+      if (activeFileEmbeds.has(path)) blob = new Blob([await blob.arrayBuffer()], { type: 'text/html' });
     } catch (error) {
       if (batchLimited && error instanceof PluginMessageError && error.key === 'errorSiyuanDocumentTotalTooLarge') {
         throw pluginError('errorSiyuanShareBatchTooLarge', `本次选择的正文与附件合计超过 ${SHARE_SOURCE_MIB} MiB。`,
@@ -384,7 +516,7 @@ async function readExport(documentId: string, notebookId: string, transport: Pub
   }
   const source = { documentId, notebookId, title, hpath, sourceUpdatedAt: sourceTimestamp(preview.attrs?.updated), html, assets,
     ...(dynamic ? { av: dynamic.av, dynamicScope: dynamic.dynamicScope } : {}) };
-  const finish = (source: SourceDocument) => ({ source, raw, path, paths, directory, content });
+  const finish = (source: SourceDocument) => ({ source, raw, path, paths, inlinePaths, fileEmbeds: activeFileEmbeds, directory, content });
   if (!blog) return finish(budget ? { ...source, treePath: path.slice(0, -3) } : source);
   const attrs = preview.attrs;
   const summary = typeof attrs?.['custom-blog-summary'] === 'string' ? attrs['custom-blog-summary'].trim().slice(0, 2_000) : undefined;

@@ -7,13 +7,13 @@ const parentId = '20261203113000-opqrstu';
 const hpath = '/父文档/A & B <示例> &amp;';
 const content = '<p>正文 &amp; 示例</p>';
 
-function kernel(html = content, preview: Record<string, unknown> = {}, readAsset?: typeof fetch) {
+function kernel(html = content, preview: Record<string, unknown> = {}, readAsset?: typeof fetch, children: unknown[] = []) {
   return vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input);
     if (url.startsWith('/assets/') && readAsset) return readAsset(input, init);
     expect(init?.method).toBe('POST');
     const body = JSON.parse(String(init?.body));
-    if (url === '/api/file/getFile') return Response.json({ ID: documentId, Type: 'NodeDocument', Children: [] });
+    if (url === '/api/file/getFile') return Response.json({ ID: documentId, Type: 'NodeDocument', Children: children });
     expect(body.id).toBe(documentId);
     const success = (data: unknown) => Response.json({ code: 0, msg: '', data });
     switch (url) {
@@ -54,6 +54,46 @@ it('从根文档导出纯文本标题、正文和本地 IAL 更新时间', async
     expect(String(url)).toMatch(/^\/api\//);
     expect(init).toMatchObject({ mode: 'same-origin', credentials: 'same-origin', redirect: 'error' });
   }
+});
+
+it('HTML 块和 iframe 块按块 ID 转为嵌入附件占位，不误收链接查询串', async () => {
+  const htmlBlockId = '20261203120100-aaaaaaa';
+  const frameBlockId = '20261203120200-bbbbbbb';
+  const frameHtml = '<!doctype html><script>let n = 1;</script><p>互动组件</p>';
+  const exportHtml = [
+    `<div data-node-id="${htmlBlockId}" data-type="NodeHTMLBlock" class="render-node"><protyle-html></protyle-html></div>`,
+    `<div data-node-id="${frameBlockId}" class="p"><div class="protyle-attr"></div><p><a href="assets/demo.html?iframe=true">assets/demo.html?iframe=true</a></p></div>`,
+  ].join('');
+  const children = [
+    { ID: htmlBlockId, Type: 'NodeHTMLBlock', Data: frameHtml, Properties: { style: 'height: 300px; position: fixed' } },
+    { ID: frameBlockId, Type: 'NodeIFrame',
+      Data: '<iframe src="assets/demo.html?iframe=true"></iframe>',
+      Properties: { style: 'width: 100%; height: 480px' } },
+  ];
+  const readAsset = vi.fn<typeof fetch>(async () =>
+    new Response('<p>磁盘互动文件</p>', { headers: { 'content-type': 'application/octet-stream' } }));
+  const result = await exportDocument(documentId, notebookId, kernel(exportHtml, {}, readAsset, children));
+
+  expect(result.html).toContain(`data-syp-html-block="embeds%2F${htmlBlockId}.html"`);
+  expect(result.html).toContain('style="height: 300px"');
+  expect(result.html).not.toContain('position: fixed');
+  expect(result.html).toContain('data-syp-html-block="assets%2Fdemo.html"');
+  expect(result.html).toContain('style="width: 100%;height: 480px"');
+  expect(result.html).not.toContain('<a ');
+  expect(result.assets.map((asset) => asset.path).sort()).toEqual([`embeds/${htmlBlockId}.html`, 'assets/demo.html'].sort());
+  const inlineAsset = result.assets.find((asset) => asset.path.startsWith('embeds/'))!;
+  expect(await inlineAsset.blob.text()).toBe(frameHtml);
+  expect(inlineAsset.blob.type).toBe('text/html');
+  expect(readAsset).toHaveBeenCalledTimes(1);
+});
+
+it('普通附件链接即使指向 .html 也不会被当作嵌入 iframe', async () => {
+  const html = '<p><a href="assets/manual.html">普通下载</a></p>';
+  const readAsset = vi.fn<typeof fetch>(async () => new Response('普通文件'));
+  const result = await exportDocument(documentId, notebookId, kernel(html, {}, readAsset));
+  expect(result.html).toContain('href="assets/manual.html"');
+  expect(result.html).not.toContain('data-syp-html-block');
+  expect(result.assets).toHaveLength(1);
 });
 
 it('只读取正文引用的本地附件，并为服务端保留可解码的相对地址', async () => {

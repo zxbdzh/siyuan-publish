@@ -49,10 +49,22 @@ function frame(title: string, html: string, files: Map<string, string>, missing:
   output.referrerPolicy = 'no-referrer';
   const template = element('template');
   template.innerHTML = html;
-  template.content.querySelectorAll('meta,base,link,iframe,script,object,embed,form').forEach(node => node.remove());
+  template.content.querySelectorAll('meta,base,link,iframe,script,object,embed,form').forEach(node => {
+    if (node.tagName === 'IFRAME' && node.classList.contains('syp-html-block')) return;
+    node.remove();
+  });
   template.content.querySelectorAll('[href]').forEach(node => node.removeAttribute('href'));
+  const embeds = template.content.querySelectorAll<HTMLIFrameElement>('iframe.syp-html-block');
+  for (const embed of embeds) {
+    const hash = /^\/assets\/([a-f0-9]{64})\//.exec(embed.getAttribute('src') ?? '')?.[1];
+    const url = hash ? files.get(hash) : undefined;
+    embed.setAttribute('sandbox', 'allow-scripts');
+    embed.setAttribute('referrerpolicy', 'no-referrer');
+    if (url) embed.src = url;
+    else embed.remove();
+  }
   const images = template.content.querySelectorAll('img');
-  output.setAttribute('sandbox', images.length ? 'allow-same-origin' : '');
+  output.setAttribute('sandbox', images.length || embeds.length ? 'allow-same-origin' : '');
   for (const image of images) {
     const hash = /^\/assets\/([a-f0-9]{64})\//.exec(image.getAttribute('src') ?? '')?.[1];
     image.removeAttribute('srcset');
@@ -77,9 +89,10 @@ function frame(title: string, html: string, files: Map<string, string>, missing:
   // 样式只能留在当前 style 内；离线预览用浏览器自身的 MathML，不重复显示 KaTeX 的两份公式。
   const style = css?.replaceAll('<', '\\3c ') ?? 'body{font:15px/1.8 system-ui;margin:16px}';
   output.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; frame-src blob:; base-uri 'none'; form-action 'none'">
     <style>${style}
     body{overflow-wrap:anywhere}img{max-width:100%}a{pointer-events:none}pre{overflow:auto}
+    iframe.syp-html-block{display:block;width:100%;max-width:100%;height:480px;min-height:320px;border:0}
     .katex-html,.share-directory:empty{display:none}*{animation:none!important}
     @media(max-width:760px){.share-side{display:none}}</style></head>
     <body inert class="${css ? page : ''}">${template.innerHTML}</body></html>`;
@@ -90,8 +103,10 @@ function localImages(doc: PublishManifest['documents'][number], source: SourceDo
   const files = new Map<string, string>();
   for (const [index, file] of doc.assets.entries()) {
     const blob = source.assets[index]?.blob;
-    if (!blob || !/^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(blob.type)) continue;
-    const url = URL.createObjectURL(blob);
+    if (!blob) continue;
+    const html = /^text\/html$/i.test(blob.type);
+    if (!html && !/^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(blob.type)) continue;
+    const url = URL.createObjectURL(html ? new Blob([blob], { type: 'text/html' }) : blob);
     urls.push(url);
     files.set(file.hash, url);
   }
