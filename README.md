@@ -85,7 +85,7 @@ pnpm plugin:install -- --workspace "F:/SiYuan-note" --kernel http://127.0.0.1:68
 
 代码位于 `apps/server`（发布服务）和 `apps/plugin`（思源插件），共享协议在 `packages/shared`。
 
-[查看 0.3.2 更新说明](./docs/release-0.3.2.md)：修复后台在分享状态未变时反复触发云同步。[0.3.1 更新说明](./docs/release-0.3.1.md)记录更新本篇的简化流程、顶栏自动更新提示和无效查询的去除；[0.2.0 验收记录](./docs/verification-0.2.0-rc1.md)保留原地址核对、18 个场景与性能对照。
+[查看 0.3.3 更新说明](./docs/release-0.3.3.md)：在独立沙箱中显示文档里的 HTML 块与 iframe，正文和站点权限保持隔离。[0.3.2 更新说明](./docs/release-0.3.2.md)修复后台在分享状态未变时反复触发云同步；[0.3.1 更新说明](./docs/release-0.3.1.md)记录更新本篇的简化流程、顶栏自动更新提示和无效查询的去除。
 
 ## 开发
 
